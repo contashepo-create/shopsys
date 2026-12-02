@@ -69,5 +69,11 @@
   },
   "main": "dist-desktop/main.cjs",
   "description": "تَحَكَّم — نظام إدارة ومحاسبة متكامل للأنشطة (نسخة ويب + سطح المكتب SQLite)",
-  "author": "م / محمد عبدة"
+  "author": "م / محمد عبدة",
+  "overrides": {
+    "node-gyp": "git+https://github.com/nodejs/node-gyp.git#2fa51a3c4de3353195ff9f3bf37965365314110b",
+    "tar": "8.0.5",
+    "minimatch@^9.0.3": "11.0.10",
+    "minimatch@^10.2.5": "11.0.10"
+  }
 }
