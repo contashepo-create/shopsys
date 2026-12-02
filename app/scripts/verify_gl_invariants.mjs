@@ -87,7 +87,8 @@ console.log('🛒 المشتريات')
 S().postPurchase({ supplierId: sup.id, date: '2026-09-01', lines: [
   { itemId: rice.id, qty: 100, unitPriceMinor: 1500, expiryDate: null },
   { itemId: oil.id, qty: 50, unitPriceMinor: 5000, expiryDate: null },
-  { itemId: milk.id, qty: 60, unitPriceMinor: 1200, expiryDate: '2026-12-01' },
+  // This accounting journey requires a non-expired batch regardless of the run date.
+  { itemId: milk.id, qty: 60, unitPriceMinor: 1200, expiryDate: new Date(Date.now() + 366 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10) },
 ], expenses: [{ nameAr: 'شحن', amountMinor: 21000, method: 'value' }], paidMinor: 200000, treasury: '1101', notes: '' })
 invariants('شراء 3 أصناف بمصاريف موزعة ودفع جزئي')
 ok('المورد دائن بالباقي', bal('2101') === -(100 * 1500 + 50 * 5000 + 60 * 1200 + 21000 - 200000))
