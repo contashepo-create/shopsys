@@ -33,6 +33,20 @@ it('يعيد فحص التوقف بعد انتظار قفل الترحيل', asy
  expect(S().projectCosts).toHaveLength(0)
  expect(S().journal).toHaveLength(0)
 })
+it('يطلب مرجع الفاتورة وتأكيد أهلية خصم ضريبة مصروف المشروع', async () => {
+ const setup = { ...useAppStore.getState().setup, countryCode: 'SA', vatPercent: 15, taxRegistrationStatus: 'registered' as const }
+ useAppStore.setState({ setup, companySetup: setup })
+ const button = open()
+ fireEvent.change(document.querySelector('[data-expense-paid-now]')!, { target: { value: '115' } })
+ fireEvent.click(button)
+ await waitFor(() => expect(screen.getByText(/أكد أهلية خصم/)).toBeTruthy())
+ expect(S().projectCosts).toHaveLength(0)
+ fireEvent.change(screen.getByPlaceholderText('مثال: INV-8821'), { target: { value: 'INV-42' } })
+ fireEvent.click(screen.getByRole('checkbox', { name: /أؤكد أهلية خصم ضريبة المدخلات/ }))
+ fireEvent.click(button)
+ await waitFor(() => expect(S().projectCosts).toHaveLength(1))
+ expect(S().projectCosts[0]).toMatchObject({ amountMinor: 10000, vatMinor: 1500, invoiceRef: 'INV-42', recoverableVatConfirmed: true })
+})
 it('يمنع تكرار المصروف عند تعذر تأكيد الحفظ', async () => {
  mock.failAfter = true
  const button = open(); fireEvent.click(button)

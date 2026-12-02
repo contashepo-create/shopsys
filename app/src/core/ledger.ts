@@ -62,7 +62,7 @@ export function allocateJournalLine(line: JournalLine, weights: CostCenterAlloca
 }
 
 export type SourceType =
-  | 'sale' | 'sale_return' | 'purchase' | 'purchase_return'
+  | 'sale' | 'sale_return' | 'purchase' | 'purchase_return' | 'purchase_expense_cancel'
   | 'wallet_service'
   | 'receipt_voucher' | 'payment_voucher' | 'adjustment'
   | 'payroll' | 'rental_contract' | 'logistics_trip' | 'maintenance_ticket' | 'trade_in'
@@ -93,6 +93,16 @@ export interface JournalEntry {
   description: string
   sourceType: SourceType
   sourceId: number | null
+  /** تأكيد مستقل لإلغاء استحقاق مصروف فترة غير مسدد؛ اللقطات تحفظ أساسه للمراجعة. */
+  purchaseExpenseCancellation?: {
+    purchaseId: number
+    expenseIndex: number
+    originEntryId: number
+    evidenceReference: string
+    reason: string
+    expenseSnapshot: unknown
+    payableSnapshot: unknown
+  }
   /** اسم مجموعة المستند المالكة عندما يحتمل sourceType أكثر من نوع مستند. */
   sourceCollection?: string
   /** ضريبة مدخلات مُثبتة لمصروف عهدة مباشر (لتمييزه عن سداد ضريبة بسند صرف). */

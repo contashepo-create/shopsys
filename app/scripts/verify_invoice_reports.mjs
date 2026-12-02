@@ -102,7 +102,7 @@ assert.equal(allTime.rows.length, 4, 'بلا فترة يجب أن يعرض كل 
 ok('البحث بالرقم/المرجع/الطرف + «كل الفواتير» بلا فلترة تاريخ')
 
 const salesCsv = salesInvoiceReportCsv(salesReport.rows)
-assert.ok(salesCsv.startsWith('"التاريخ","رقم الفاتورة"'), 'ترويسة CSV العربية مفقودة')
+assert.ok(salesCsv.startsWith('"التاريخ (دون تسويات أو مرتجعات لاحقة)","رقم الفاتورة"') && salesCsv.includes('وحدة صغرى'), 'ترويسة CSV وحدودها أو وحدة المبالغ مفقودة')
 assert.equal(salesCsv.split('\n').length, 4, 'صفوف CSV لا تطابق الفواتير')
 ok('تصدير CSV لتقرير المبيعات (ترويسة عربية + صف لكل فاتورة)')
 
@@ -127,7 +127,7 @@ assert.equal(purchaseReport.summary.paidMinor, 1800, 'المسدد للمورد�
 assert.equal(purchaseReport.summary.dueMinor, 1000, 'المتبقي للموردين خاطئ')
 assert.equal(purchaseReport.rows[0].receiptStatusLabel, 'استلام جزئي')
 const purchaseCsv = purchaseInvoiceReportCsv(purchaseReport.rows)
-assert.ok(purchaseCsv.startsWith('"التاريخ","رقم الفاتورة"'), 'ترويسة CSV للمشتريات مفقودة')
+assert.ok(purchaseCsv.startsWith('"التاريخ (دون تسويات أو مرتجعات لاحقة)","رقم الفاتورة"') && purchaseCsv.includes('وحدة صغرى'), 'ترويسة CSV للمشتريات أو حدودها مفقودة')
 assert.equal(purchaseCsv.split('\n').length, 3)
 ok('تقرير المشتريات: كل فاتورة + مستحق المورد/المدفوع/المتبقي + حالة الاستلام + CSV')
 

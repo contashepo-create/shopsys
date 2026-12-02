@@ -23,6 +23,7 @@ import { resolveDocumentPrintSettings } from '../print/branchPrint.ts'
 import { openPrintPreview } from '../components/printPreviewStore.ts'
 import { usePrintSwitches } from '../hooks/usePrintSwitches.ts'
 import { todayLocalIso } from '../../core/time.ts'
+import { FinancialDataReviewError } from '../../core/financialDataReview.ts'
 
 const useCur = () => {
   const { setup } = useAppStore()
@@ -54,7 +55,12 @@ export function BoqPage() {
   const items = boqItems.filter((b) => projectId !== '' && b.projectId === projectId)
   const hasFinal = projectId !== '' && projectExtracts.some(extract => extract.projectId === projectId && extract.isFinal)
   const total = items.reduce((s, b) => s + boqItemTotal(b), 0)
-  const wip = projectId !== '' && projects.find((p) => p.id === projectId) ? getProjectWip(projectId as number) : null
+  let wipNeedsReview = false
+  const wip = (() => {
+    if (projectId === '' || !projects.find((p) => p.id === projectId)) return null
+    try { return getProjectWip(projectId) }
+    catch (error) { if (!(error instanceof FinancialDataReviewError)) throw error; wipNeedsReview = true; return null }
+  })()
 
   const save = () => {
     try {
@@ -99,11 +105,14 @@ export function BoqPage() {
       </div>
       {hasFinal && <p className="text-sm text-amber-700" role="status">صدر مستخلص ختامي؛ تعديل أساس الكميات والتقدم وإضافة البنود أو حذفها يتطلب مراجعة إعادة الفتح.</p>}
 
-      {wip && (
+      {wipNeedsReview && <p role="alert" className="text-sm text-amber-700">تحتاج بيانات تكاليف المشروع أو مستخلصاته أو توزيع الرواتب للمراجعة قبل عرض التقديرات.</p>}
+      {wip && !wip.hasCostEstimate && <p role="status" className="text-sm text-amber-700">لا تتوفر موازنة تكلفة أو تقديرات تكلفة مكتملة لبنود العقد؛ لا يُعرض تقدير الإيراد أو الفوترة من سعر البيع بديلاً عن التكلفة.</p>}
+      {wip && wip.hasCostEstimate && <p role="note" className="text-sm text-amber-700">تقدير إداري مبسط مبني على موازنة التكلفة، وليس إيراداً مرحّلاً أو أصلاً أو التزام عقد معتمداً وفق IFRS 15. يتطلب الاعتراف مراجعة شروط العقد والأداء والتقديرات.</p>}
+      {wip && wip.hasCostEstimate && (
         <div className={`${card} p-4 grid grid-cols-2 md:grid-cols-5 gap-3 text-center anim-up`}>
           <div><div className="text-[11px] text-slate-400 font-bold">قيمة العقد الفعلية</div><div className="font-black">{fmt(wip.contractMinor)}</div></div>
           <div><div className="text-[11px] text-slate-400 font-bold">نسبة الإنجاز (تكلفة)</div><div className="font-black text-orange-500">{Math.round(wip.percentComplete * 100)}٪</div></div>
-          <div><div className="text-[11px] text-slate-400 font-bold">الإيراد المكتسب</div><div className="font-black">{fmt(wip.earnedRevenueMinor)}</div></div>
+          <div><div className="text-[11px] text-slate-400 font-bold">إيراد تقديري غير مرحّل</div><div className="font-black">{fmt(wip.earnedRevenueMinor)}</div></div>
           <div><div className="text-[11px] text-slate-400 font-bold">{wip.underBillingMinor >= 0 ? 'فوترة ناقصة (لك)' : 'فوترة زائدة (عليك)'}</div>
             <div className={`font-black ${wip.underBillingMinor >= 0 ? 'text-emerald-600' : 'text-rose-500'}`}>{fmt(Math.abs(wip.underBillingMinor))}</div></div>
           <div><div className="text-[11px] text-slate-400 font-bold">تكلفة متبقية للإكمال</div><div className="font-black">{fmt(wip.costToCompleteMinor)}</div></div>

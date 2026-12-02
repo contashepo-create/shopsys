@@ -167,7 +167,7 @@ describe('قسم مصروفات المشروعات المستقل + قسم ال�
     fireEvent.change(priceInputs[0], { target: { value: '11400' } })
     fireEvent.click(document.querySelector('[data-expense-tax-mode] button[aria-pressed="false"]:last-child')!)
 
-    // إضافة بند ثانٍ: بدون ضريبة (3,000)
+    // إضافة بند ثانٍ بنفس إعداد الضريبة الشاملة (3,000)
     fireEvent.click(document.querySelector('[data-add-expense-line]')!)
     const descInputs2 = document.querySelectorAll('[data-expense-line-desc]')
     const priceInputs2 = document.querySelectorAll('[data-expense-line-price]')
@@ -180,7 +180,9 @@ describe('قسم مصروفات المشروعات المستقل + قسم ال�
     expect(document.querySelector('[data-expense-total-gross]')?.textContent).toContain('14,400')
     fireEvent.change(document.querySelector('[data-expense-paid-now]')!, { target: { value: '14400' } })
 
-    // حفظ الفاتورة
+    // إثبات المستند وتأكيد أهلية الخصم قبل حفظ الفاتورة
+    fireEvent.change(screen.getByPlaceholderText('مثال: INV-8821'), { target: { value: 'INV-123' } })
+    fireEvent.click(screen.getByRole('checkbox', { name: /أؤكد أهلية خصم ضريبة المدخلات/ }))
     fireEvent.click(document.querySelector('[data-save-project-expense]')!)
 
     expect(S().projectCosts.length).toBe(1)

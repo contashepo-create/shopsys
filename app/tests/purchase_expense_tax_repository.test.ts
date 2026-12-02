@@ -1,5 +1,10 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import { useDataStore } from '../src/data/repo.ts'
+import { assertPurchaseExpenseCancellationsSafe } from '../src/core/purchaseExpenseCancellationGuard.ts'
+import { mergeConcurrentSnapshots, newJournalEntries } from '../src/data/persistentStorage.ts'
+import { assertJournalSnapshotSafe } from '../src/core/ledgerSnapshotGuard.ts'
+import { useAppStore } from '../src/stores/app.store.ts'
+import { todayLocalIso } from '../src/core/time.ts'
 
 const original = useDataStore.getState()
 const item = { id: 901, nameAr: 'صنف اختبار', sku: 'TAX-901', barcodes: [], categoryId: 1, baseUnit: 'قطعة', extraUnits: [], costMinor: 0, stockQty: 0, priceMinor: 20000, minQty: 0, trackExpiry: false, trackSerial: false, warrantyMonths: 0, soldByWeight: false, variantColors: [], variantSizes: [], isActive: true, isService: false }
@@ -121,6 +126,77 @@ describe('ترحيل ضريبة مصروف الشراء في المستودع', 
     expect(entry.lines.filter(line => line.accountCode === '2102').reduce((sum, line) => sum + line.debit, 0)).toBe(140)
     expect(entry.lines.find(line => line.accountCode === '5108')?.debit).toBe(1000)
     expect(purchase.supplierDueMinor).toBe(10000)
+  })
+
+  it('يلغي استحقاق مصروف فترة واحد مؤكد بقيد مستقل دون المساس بالآخر أو تسجيل قبض', () => {
+    const purchase = useDataStore.getState().postPurchase({ supplierId: 801, date: '2026-09-24', lines: [{ itemId: 901, qty: 1, unitPriceMinor: 10000 }], expenses: [
+      { nameAr: 'خدمة أ', amountMinor: 1000, method: 'value', paidBy: 'payable', costTreatment: 'period', beneficiaryName: 'الجهة أ', payableAccountCode: '2117' },
+      { nameAr: 'خدمة ب', amountMinor: 2000, method: 'value', paidBy: 'payable', costTreatment: 'period', beneficiaryName: 'الجهة ب', payableAccountCode: '2117' },
+    ], paidMinor: 0, notes: '' })
+    const before = useDataStore.getState()
+    const [first, second] = before.purchaseExpensePayables.filter(row => row.purchaseId === purchase.id)
+    const args = { payableId: first.id, evidenceReference: 'إشعار الجهة 123', reason: 'إلغاء الخدمة', confirmed: true }
+    expect(() => before.cancelPurchaseExpensePayable({ ...args, confirmed: false })).toThrow(/أكد/)
+    expect(useDataStore.getState().journal).toBe(before.journal)
+    useDataStore.setState({ loggedOut: true })
+    expect(() => useDataStore.getState().cancelPurchaseExpensePayable(args)).toThrow(/تسجيل الدخول/)
+    useDataStore.setState({ loggedOut: false })
+    const entry = before.cancelPurchaseExpensePayable(args)
+    expect(entry.lines).toEqual([{ accountCode: '2117', debit: 1000, credit: 0 }, { accountCode: '5108', debit: 0, credit: 1000 }])
+    expect(entry.purchaseExpenseCancellation).toMatchObject({ purchaseId: purchase.id, expenseIndex: 0, evidenceReference: 'إشعار الجهة 123' })
+    const after = useDataStore.getState()
+    expect(after.items).toBe(before.items)
+    expect(after.purchases).toBe(before.purchases)
+    expect(after.vouchers).toBe(before.vouchers)
+    expect(after.purchaseExpensePayables.find(row => row.id === second.id)).toEqual(second)
+    expect(() => after.cancelPurchaseExpensePayable(args)).toThrow(/بالفعل/)
+    expect(() => after.settlePurchaseExpensePayable({ payableId: first.id, amountMinor: 1000, treasury: '1101', date: '2026-09-25' })).toThrow(/ملغى/)
+    const paid = after.settlePurchaseExpensePayable({ payableId: second.id, amountMinor: 1000, treasury: '1101', date: '2026-09-25' })
+    expect(paid.status).toBe('partial')
+    assertPurchaseExpenseCancellationsSafe(useDataStore.getState() as never)
+    // حذف الإثبات أو إلحاق سداد به عبر لقطة لا يُقبل حتى لو بقي القيد متوازناً.
+    const snapshot = JSON.parse(JSON.stringify(useDataStore.getState()))
+    expect(() => assertJournalSnapshotSafe(structuredClone(snapshot))).not.toThrow()
+    const altered = structuredClone(snapshot)
+    altered.purchaseExpensePayables.find((row: { id: number }) => row.id === first.id).paidMinor = 500
+    expect(() => assertPurchaseExpenseCancellationsSafe(altered)).toThrow(/غير متطابق/)
+    expect(() => assertJournalSnapshotSafe(structuredClone(altered))).toThrow(/غير متطابق/)
+    expect(() => newJournalEntries(JSON.stringify({ state: altered }), JSON.stringify({ state: snapshot }))).toThrow(/غير متطابق/)
+    const removed = structuredClone(snapshot)
+    removed.journal = removed.journal.filter((row: { id: number }) => row.id !== entry.id)
+    expect(() => newJournalEntries(JSON.stringify({ state: removed }), JSON.stringify({ state: snapshot }))).toThrow(/النسخة|الدفتر/)
+    const changedProof = structuredClone(snapshot)
+    changedProof.journal.find((row: { id: number }) => row.id === entry.id).purchaseExpenseCancellation.reason = 'سبب آخر'
+    expect(() => newJournalEntries(JSON.stringify({ state: changedProof }), JSON.stringify({ state: snapshot }))).toThrow(/تغيّر بيانات القيد/)
+    const concurrent = structuredClone(snapshot)
+    concurrent.vouchers.push({ id: 9000, purchaseExpensePayableId: first.id })
+    expect(() => mergeConcurrentSnapshots(JSON.stringify({ state: before }), JSON.stringify({ state: snapshot }), JSON.stringify({ state: concurrent }))).toThrow()
+  })
+
+  it('يرفض إلغاء الاستحقاق بعد سداد جزئي أو في سنة مقفلة دون أي أثر', () => {
+    const purchase = useDataStore.getState().postPurchase({ supplierId: 801, date: '2026-01-01', lines: [{ itemId: 901, qty: 1, unitPriceMinor: 10000 }], expenses: [{ nameAr: 'خدمة', amountMinor: 1000, method: 'value', paidBy: 'payable', costTreatment: 'period', beneficiaryName: 'الجهة', payableAccountCode: '2117' }], paidMinor: 0, notes: '' })
+    const payable = useDataStore.getState().purchaseExpensePayables.find(row => row.purchaseId === purchase.id)!
+    const args = { payableId: payable.id, evidenceReference: 'إشعار 123', reason: 'إلغاء', confirmed: true }
+    const savedYears = useAppStore.getState().fiscalYears
+    const day = todayLocalIso(), year = Number(day.slice(0, 4))
+    useAppStore.setState({ fiscalYears: [{ id: 1, nameAr: 'سنة مقفلة', startDate: `${year}-01-01`, endDate: `${year}-12-31`, status: 'closed' }] })
+    const journal = useDataStore.getState().journal
+    try { expect(() => useDataStore.getState().cancelPurchaseExpensePayable(args)).toThrow(/مقفلة/) } finally { useAppStore.setState({ fiscalYears: savedYears }) }
+    expect(useDataStore.getState().journal).toBe(journal)
+    const savedSetup = useAppStore.getState().companySetup
+    useAppStore.setState({ companySetup: { ...savedSetup, allowNegativeTreasury: true } })
+    try { useDataStore.getState().settlePurchaseExpensePayable({ payableId: payable.id, amountMinor: 500, treasury: '1101', date: day }) } finally { useAppStore.setState({ companySetup: savedSetup }) }
+    const before = useDataStore.getState()
+    expect(() => before.cancelPurchaseExpensePayable(args)).toThrow(/غير مسدد/)
+    expect(useDataStore.getState().journal).toBe(before.journal)
+  })
+
+  it('يرفض إلغاء المصروف الضريبي أو المسدد ولا يكتب قيداً', () => {
+    const taxed = postDirectExpense('payable')
+    const payable = useDataStore.getState().purchaseExpensePayables.find(row => row.purchaseId === taxed.id)!
+    const before = useDataStore.getState()
+    expect(() => before.cancelPurchaseExpensePayable({ payableId: payable.id, evidenceReference: '123', reason: 'إلغاء', confirmed: true })).toThrow(/مصروف فترة معفى/)
+    expect(useDataStore.getState().journal).toBe(before.journal)
   })
 
   it('لا يحذف أو يغير مصروف المورد تلقائياً عند تعديل الفاتورة', () => {

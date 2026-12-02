@@ -26,6 +26,7 @@ import { inputCls } from '../components/ui.tsx'
 
 const card = 'rounded-2xl bg-white dark:bg-card-dark border border-slate-200 dark:border-slate-800'
 const esc = (value: string) => value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+const INVOICE_HISTORY_NOTICE = 'قيم الفواتير وحالة الدفع وقت إصدارها فقط؛ لا تشمل سندات السداد أو المرتجعات والتسويات اللاحقة، ولا تمثل أرصدة الأطراف الحالية. راجع كشف الحساب والدفتر.'
 
 const STATUS_OPTIONS: { value: 'all' | InvoiceReportStatus; label: string }[] = [
   { value: 'all', label: 'كل الحالات' },
@@ -109,14 +110,15 @@ function RangeFilterBar({
       </div>
       <div className="ms-auto flex items-center gap-2">
         <span className="text-[11px] font-bold text-slate-400">{resultCount} فاتورة</span>
-        <button type="button" onClick={onCsv} className="px-3 py-2 rounded-xl text-[12px] font-bold bg-slate-100 dark:bg-slate-800 text-slate-500 hover:text-emerald-600 flex items-center gap-1.5"><FileSpreadsheet size={13} /> CSV</button>
-        <button type="button" onClick={onPrint} className="px-3 py-2 rounded-xl text-[12px] font-bold bg-slate-100 dark:bg-slate-800 text-slate-500 hover:text-sky-600 flex items-center gap-1.5"><Printer size={13} /> طباعة</button>
+        <button type="button" disabled={Boolean(from && to && from > to)} onClick={onCsv} className="px-3 py-2 rounded-xl text-[12px] font-bold bg-slate-100 dark:bg-slate-800 text-slate-500 hover:text-emerald-600 disabled:opacity-40 flex items-center gap-1.5"><FileSpreadsheet size={13} /> CSV</button>
+        <button type="button" disabled={Boolean(from && to && from > to)} onClick={onPrint} className="px-3 py-2 rounded-xl text-[12px] font-bold bg-slate-100 dark:bg-slate-800 text-slate-500 hover:text-sky-600 disabled:opacity-40 flex items-center gap-1.5"><Printer size={13} /> طباعة</button>
       </div>
       {from && to && from > to && (
         <div className="w-full rounded-lg bg-rose-500/10 px-3 py-1.5 text-[11px] font-bold text-rose-600" role="alert">
-          تاريخ «من» بعد تاريخ «إلى» — لا توجد فواتير مطابقة. صحّح الفترة.
+          تاريخ «من» بعد تاريخ «إلى» — صحّح الفترة قبل عرض التقرير أو طباعته أو تصديره.
         </div>
       )}
+      <div className="w-full text-[11px] font-bold text-amber-700">{INVOICE_HISTORY_NOTICE}</div>
     </div>
   )
 }
@@ -185,7 +187,7 @@ export function SalesInvoicesReportTab({ cur, companyName, initialFrom, initialT
       companyName,
       logoDataUrl: receipt.logoDataUrl,
       settings: reportPrint,
-      bodyHtml: body,
+      bodyHtml: `<p>${INVOICE_HISTORY_NOTICE}</p>${body}`,
     }))
   }
 
@@ -197,13 +199,14 @@ export function SalesInvoicesReportTab({ cur, companyName, initialFrom, initialT
         search={search} setSearch={setSearch} status={status} setStatus={setStatus}
         resultCount={rows.length} onCsv={() => downloadCsv('sales-invoices-report.csv', salesInvoiceReportCsv(rows))} onPrint={print}
       />
+      {!(from && to && from > to) && <>
       <SummaryCards
         cur={cur}
         cards={[
           { label: 'عدد الفواتير', value: summary.count, tone: 'text-sky-600', isCount: true, hint: `${summary.paidCount} مدفوعة · ${summary.partialCount} جزئية · ${summary.unpaidCount} آجلة` },
           { label: 'إجمالي المبيعات', value: summary.totalMinor, hint: `ضريبة ${fmt(summary.taxMinor)} ${cur.symbol}` },
-          { label: 'المحصّل', value: summary.paidMinor, tone: 'text-emerald-600' },
-          { label: 'المتبقي على العملاء', value: summary.dueMinor, tone: summary.dueMinor > 0 ? 'text-rose-500' : 'text-emerald-600' },
+          { label: 'المحصّل عند إصدار الفاتورة', value: summary.paidMinor, tone: 'text-emerald-600' },
+          { label: 'المتبقي عند الإصدار', value: summary.dueMinor, tone: summary.dueMinor > 0 ? 'text-rose-500' : 'text-emerald-600' },
         ]}
       />
       <div className={`${card} overflow-hidden`}>
@@ -237,6 +240,7 @@ export function SalesInvoicesReportTab({ cur, companyName, initialFrom, initialT
           </div>
         )}
       </div>
+      </>}
     </div>
   )
 }
@@ -292,7 +296,7 @@ export function PurchasesInvoicesReportTab({ cur, companyName, initialFrom, init
       companyName,
       logoDataUrl: receipt.logoDataUrl,
       settings: reportPrint,
-      bodyHtml: body,
+      bodyHtml: `<p>${INVOICE_HISTORY_NOTICE}</p>${body}`,
     }))
   }
 
@@ -304,13 +308,14 @@ export function PurchasesInvoicesReportTab({ cur, companyName, initialFrom, init
         search={search} setSearch={setSearch} status={status} setStatus={setStatus}
         resultCount={rows.length} onCsv={() => downloadCsv('purchase-invoices-report.csv', purchaseInvoiceReportCsv(rows))} onPrint={print}
       />
+      {!(from && to && from > to) && <>
       <SummaryCards
         cur={cur}
         cards={[
           { label: 'عدد الفواتير', value: summary.count, tone: 'text-sky-600', isCount: true, hint: `${summary.paidCount} مدفوعة · ${summary.partialCount} جزئية · ${summary.unpaidCount} آجلة` },
           { label: 'إجمالي المشتريات', value: summary.totalMinor, hint: `مستحق المورد ${fmt(summary.supplierDueMinor)} ${cur.symbol}` },
-          { label: 'المسدد للموردين', value: summary.paidMinor, tone: 'text-emerald-600' },
-          { label: 'المتبقي على الموردين', value: summary.dueMinor, tone: summary.dueMinor > 0 ? 'text-rose-500' : 'text-emerald-600' },
+          { label: 'المسدد للمورد عند الإصدار', value: summary.paidMinor, tone: 'text-emerald-600' },
+          { label: 'المتبقي عند الإصدار', value: summary.dueMinor, tone: summary.dueMinor > 0 ? 'text-rose-500' : 'text-emerald-600' },
         ]}
       />
       <div className={`${card} overflow-hidden`}>
@@ -346,6 +351,7 @@ export function PurchasesInvoicesReportTab({ cur, companyName, initialFrom, init
           </div>
         )}
       </div>
+      </>}
     </div>
   )
 }

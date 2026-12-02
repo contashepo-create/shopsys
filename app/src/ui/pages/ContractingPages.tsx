@@ -1674,11 +1674,12 @@ export function ProjectsPage() {
               الدفعة المقدمة التزام (2109) لا إيراد — لأن الأعمال لم تُنفَّذ بعد. تُسترد تدريجياً من المستخلصات القادمة.
               {getAdvanceBalance(advanceFor.id) > 0 && <> الرصيد الحالي: <b>{fmt(getAdvanceBalance(advanceFor.id))}</b></>}
             </div>
+            {setup.countryCode === 'SA' && <p role="alert" className="rounded-xl bg-amber-500/10 p-3 text-sm text-amber-700">تسجيل دفعة مشروع جديدة متوقف مؤقتاً في السعودية؛ يلزم استكمال معالجة استحقاق الضريبة عند القبض والمستند وتسوية المستخلص. راجع المحاسب.</p>}
             <Field label="تاريخ الدفعة" hint="يُحفظ في الدفعة والقيد؛ تحصيل الماكينة بتاريخ اليوم فقط. التواريخ السابقة لا تسبق دفعات أو مستخلصات مسجلة."><input type="date" max={todayLocalIso()} disabled={advSaving} aria-label="تاريخ الدفعة" value={advDate} onChange={event => setAdvDate(event.target.value)} className={inputCls} /></Field>
             <Field label={`قيمة الدفعة (${cur.symbol})`}><input value={advAmount} disabled={advSaving} onChange={(e) => setAdvAmount(e.target.value)} inputMode="decimal" className={inputCls} /></Field>
             <Field label="طريقة التحصيل"><fieldset disabled={advSaving} className="space-y-2"><PaymentMethodPicker value={{treasury:advTreasury,terminalPayment:advTerminal}} onChange={value=>{setAdvTreasury(value.treasury);setAdvTerminal(value.terminalPayment)}} operation="receipt"/></fieldset></Field>
             <DocOutcome>الأثر: <b>الخزينة</b> أو حساب تسوية الماكينة مديناً بالمحصَّل · <b>2109 دفعات مقدمة من العملاء</b> دائناً بنفس القيمة — التزام لا إيراد، يُسترد تدريجياً من المستخلصات القادمة.</DocOutcome>
-            <Btn onClick={saveAdvance} shortcut="F9" className="w-full" disabled={!advAmount || !advDate || advSaving}>استلام الدفعة</Btn>
+            <Btn onClick={saveAdvance} shortcut="F9" className="w-full" disabled={setup.countryCode === 'SA' || !advAmount || !advDate || advSaving}>استلام الدفعة</Btn>
           </div>
         )}
       </Modal>

@@ -198,7 +198,7 @@ console.log('\n═══ ② فحص المستودع والقيود: خصم صا
     projectId: prj.id,
     payment: 'credit',
     supplierId: supplier.id,
-    invoiceRef: 'SUP-INV-77',
+    invoiceRef: 'SUP-INV-77', confirmRecoverableVat: true,
     lines: [
       { description: 'حديد تسليح شامل الضريبة', kind: 'materials', qty: 1, unitPriceMinor: 11400000, taxMode: 'inclusive', vatPercent: 14 },
       { description: 'يوميات حدادين ونجارين غير شامل الضريبة', kind: 'labor', qty: 1, unitPriceMinor: 5000000, taxMode: 'exclusive', vatPercent: 14 },
@@ -225,7 +225,7 @@ console.log('\n═══ ② فحص المستودع والقيود: خصم صا
   const custodyFile = S().openCustodyFile({ employeeId: custodyEmployee.id, projectId: prj.id, reason: 'مصروف مشروع جزئي', notes: '' })
   S().fundCustodyFile({ fileId: custodyFile.id, amountMinor: 600000, treasury: '1101', description: 'تعزيز اختبار المصروف الجزئي' })
   const partiallyPaidCost = S().addProjectCost({
-    projectId: prj.id, kind: 'materials', amountMinor: 1000000, inputVatMinor: 140000,
+    projectId: prj.id, kind: 'materials', amountMinor: 1000000, inputVatMinor: 140000, invoiceRef: 'PARTIAL-INV-1', confirmRecoverableVat: true,
     payment: 'mixed', paidMinor: 500000, supplierId: supplier.id, description: 'توريد جزئي من العهدة',
     custodyFileId: custodyFile.id,
   })

@@ -30,6 +30,7 @@ const PAYMENT_METHODS: ReadonlySet<string> = new Set(['cash', 'credit', 'card', 
 import { computeTotals, buildSaleEntry, buildSaleEntryWithAllocations, baseQty, normalizeMovementQty, normalizeSaleMovementLine, exceedsCreditLimit, CreditLimitError, SALE_PARTY_RECEIVABLE, type CartLine, type PaymentMethod, type CartTotals } from '../core/pos.ts'
 import { cumulativeSaleReturnTotals, buildReturnLines, buildReturnLinesPerLine, buildReturnEntryAlloc, allocationOf, validateRefundAllocation, deriveTaxConfig, returnCashRefundMinor, returnCreditRefundMinor, damagedCostOf, type RefundMode, type RefundAllocation, type ReturnLine, type ReturnLineSpec } from '../core/returns.ts'
 import { saleEditBlocks } from '../core/invoiceEdit.ts'
+import { assertPurchaseExpenseCancellationsSafe } from '../core/purchaseExpenseCancellationGuard.ts'
 import { auditFromPatch, appendAudit, sanitizeText, validateIssue, verifyPin, isModernPinHash, hashPin, DEFAULT_OWNER_PROFILE, type OwnerProfile, type AuditEvent, type AppUser, type IssueReport, type IssueStatus } from '../core/audit.ts'
 import { userPrefsKey, type UserPreferences } from '../core/userPreferences.ts'
 import { effectivePermissionsFor, rolesWithOverrides } from '../core/permissions.ts'
@@ -625,6 +626,8 @@ export interface ProjectCost {
   amountMinor: number
   /** ضريبة القيمة المضافة للمدخلات — تُقيد على 2102 عند وجودها */
   vatMinor?: number
+  /** تأكيد المستخدم لأهلية خصم الضريبة بالاستناد للمستند، وليس تحققاً من الهيئة. */
+  recoverableVatConfirmed?: boolean
   /** الإجمالي الشامل للضريبة (amountMinor + vatMinor) */
   grossMinor?: number
   /** بنود الفاتورة التفصيلية (كل بند بسعره وهل هو شامل الضريبة أم لا) */
@@ -2077,6 +2080,7 @@ interface DataState {
   cheques: Cheque[] // أوراق القبض والدفع (الشيكات)
   purchases: PurchaseInvoice[]
   purchaseExpensePayables: PurchaseExpensePayable[]
+  cancelPurchaseExpensePayable: (args: { payableId: number; evidenceReference: string; reason: string; confirmed: boolean }) => JournalEntry
   settlePurchaseExpensePayable: (args: { payableId: number; amountMinor: number; treasury: TreasuryAccount; date: string }) => PurchaseExpensePayable
   purchaseReturns: PurchaseReturn[]
   stocktakes: Stocktake[]
@@ -3061,7 +3065,7 @@ interface DataState {
   /** مستخلص أعمال: قيد متوازن 1101|1104 + 1105 محتجز ← 4107 + 2102 */
   addProjectExtract: (args: { projectId: number; date?: string; grossMinor?: number; extractLines?: ExtractLineInput[]; extractQtyLines?: QuantityExtractInput[]; acceptEstimatedPrior?: boolean; sourceSurveyDraft?: boolean; vatPercent: number; payment: 'cash' | 'credit'; description: string; treasury?: string; advanceRecoveryMinor?: number; creditLimitOverrideBy?: string | null; isFinal?: boolean; terminalPayment?: { terminalId: string; providerReference: string; cardLast4?: string } }) => ProjectExtract
   /** تكلفة على المشروع ببند: 5110 ← 1101|2101 */
-  addProjectCost: (args: { projectId: number; kind?: CostKind; amountMinor?: number; payment: 'cash' | 'credit' | 'mixed'; paidMinor?: number; supplierId?: number | null; description?: string; treasury?: string; custodyFileId?: number | null; inputVatMinor?: number; costCenterId?: number | null; lines?: ProjectExpenseLineInput[]; invoiceRef?: string; defaultVatPercent?: number; date?: string }) => ProjectCost
+  addProjectCost: (args: { projectId: number; kind?: CostKind; amountMinor?: number; payment: 'cash' | 'credit' | 'mixed'; paidMinor?: number; supplierId?: number | null; description?: string; treasury?: string; custodyFileId?: number | null; inputVatMinor?: number; costCenterId?: number | null; lines?: ProjectExpenseLineInput[]; invoiceRef?: string; confirmRecoverableVat?: boolean; defaultVatPercent?: number; date?: string }) => ProjectCost
   /** إضافة تصنيف مصروف مشروع حر لقائمة المنشأة (منع التكرار بالاسم المطبّع — يعيد الموجود) */
   addProjectExpenseCategory: (nameAr: string, kind?: CostKind) => ProjectExpenseCategory
   /** موازنة تكاليف المشروع بالفئات (نمط pro-acc) — تحل محل السابقة لنفس المشروع */
@@ -3272,7 +3276,7 @@ interface DataState {
   /** سطور سلة جاهزة لباقات العرض (تفكيك بأسعار موزعة بالقرش) — يرفض عرضاً غير سارٍ */
   getPromotionCartLines: (promotionId: number, count: number) => CartLine[]
   /** تقرير WIP لمشروع: نسبة الإنجاز والفوترة الزائدة/الناقصة */
-  getProjectWip: (projectId: number) => WipResult & { contractMinor: number; billedMinor: number; costsMinor: number }
+  getProjectWip: (projectId: number) => WipResult & { contractMinor: number; billedMinor: number; costsMinor: number; hasCostEstimate: boolean }
   /* ─── العيادة (القرار 27) ─── */
   addClinicPatient: (p: Omit<ClinicPatient, 'id'>) => ClinicPatient
   /** تحديث بيانات مريض (تاريخ مرضي منظم/ربط عميل/هاتف) */
@@ -7454,6 +7458,9 @@ export const useRawDataStore = create<DataState>()(
           ).map((event) => activeBranch ? { ...event, branchId: activeBranch.id } : event)
           if (events.length) finalPatch = { ...finalPatch, auditLog: appendAudit(state.auditLog ?? [], events) }
         }
+        if (patch && ['journal', 'purchases', 'purchaseExpensePayables', 'vouchers'].some(key => Object.prototype.hasOwnProperty.call(finalPatch, key))) {
+          assertPurchaseExpenseCancellationsSafe({ ...state, ...finalPatch } as unknown as Record<string, unknown>)
+        }
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         ;(rawSet as any)(finalPatch, replace)
       }) as typeof rawSet
@@ -8395,8 +8402,45 @@ export const useRawDataStore = create<DataState>()(
       cheques: [],
       purchases: [],
       purchaseExpensePayables: [],
+      cancelPurchaseExpensePayable: (args) => {
+        const state = get()
+        if (state.loggedOut) throw new Error('يلزم تسجيل الدخول لتأكيد إلغاء المصروف')
+        if (state.currentUserId != null) {
+          const scoped = getBranchScopedDataState(state)
+          const user = scoped.appUsers.find(row => row.id === state.currentUserId && row.active)
+          const roles = rolesWithOverrides(scoped.roleOverrides, scoped.customRoles, appSetupForState(state).activityId)
+          if (!user || !effectivePermissionsFor(user, roles).has('acc.journal.reverse')) throw new Error('إلغاء مصروف شراء يتطلب صلاحية عكس قيد')
+        }
+        if (args.confirmed !== true || typeof args.evidenceReference !== 'string' || !args.evidenceReference.trim() || typeof args.reason !== 'string' || !args.reason.trim()) throw new Error('أكد إلغاء الاستحقاق فعلياً واكتب مرجع المستند والسبب')
+        if (args.evidenceReference.length > 240 || args.reason.length > 500) throw new Error('مرجع المستند أو سبب الإلغاء طويل جداً')
+        const rows = state.purchaseExpensePayables.filter(row => row.id === args.payableId)
+        if (rows.length !== 1 || !getBranchScopedDataState(state).purchaseExpensePayables.some(row => row.id === args.payableId)) throw new Error('استحقاق المصروف غير موجود أو غير فريد في الفرع')
+        const payable = rows[0]
+        const invoices = state.purchases.filter(row => row.id === payable.purchaseId)
+        if (invoices.length !== 1 || !getBranchScopedDataState(state).purchases.some(row => row.id === payable.purchaseId)) throw new Error('فاتورة الشراء غير موجودة أو غير فريدة في الفرع')
+        const invoice = invoices[0]
+        const expense = invoice.expenses?.[payable.expenseIndex]
+        if (!expense || expense.paidBy !== 'payable' || expense.costTreatment !== 'period' || (expense.taxTreatment ?? 'exempt') !== 'exempt' || expense.late || expense.vehicleId != null || expense.costCenterId != null || (expense.accountCode ?? '5108') !== '5108' || payable.payableAccountCode !== '2117' || invoice.projectId != null || invoice.fx != null || payable.paidMinor !== 0 || payable.status !== 'open') throw new Error('الإلغاء الآلي متاح حالياً لمصروف فترة معفى غير مسدد على حسابي 5108 و2117 لجهة مستقلة، دون مشروع أو مركبة أو مركز تكلفة؛ الحالات الأخرى تحتاج مراجعة')
+        if (state.journal.some(row => row.sourceType === 'purchase_expense_cancel' && row.sourceId === payable.id)) throw new Error('أُلغي استحقاق هذا المصروف بالفعل')
+        const now = assertReturnPostingContext(state, invoice.date, [])
+        const id = nextId(state.journal)
+        const branchId = getEffectiveActiveBranch(state)?.id
+        const entry: JournalEntry = {
+          id, entryNumber: id, ...(branchId != null ? { branchId } : {}), date: now.slice(0, 10),
+          description: `إلغاء استحقاق مصروف ${expense.nameAr} — ${invoice.invoiceNumber} — ${args.reason.trim()}`,
+          sourceType: 'purchase_expense_cancel', sourceId: payable.id,
+          lines: [{ accountCode: payable.payableAccountCode, debit: payable.amountMinor, credit: 0 }, { accountCode: expense.accountCode ?? '5108', debit: 0, credit: payable.amountMinor }],
+          purchaseExpenseCancellation: { purchaseId: invoice.id, expenseIndex: payable.expenseIndex, originEntryId: invoice.journalEntryId!, evidenceReference: args.evidenceReference.trim(), reason: args.reason.trim(), expenseSnapshot: { ...expense }, payableSnapshot: { ...payable } },
+          createdBy: activeUserName(state), createdAt: now, reversedByEntryId: null, reversesEntryId: null,
+        }
+        assertPurchaseExpenseCancellationsSafe({ ...state, journal: [...state.journal, entry] } as unknown as Record<string, unknown>)
+        set({ journal: [...state.journal, entry] })
+        return entry
+      },
       settlePurchaseExpensePayable: (args) => {
         const state = get()
+        assertPurchaseExpenseCancellationsSafe(state as unknown as Record<string, unknown>)
+        if (state.journal.some(row => row.sourceType === 'purchase_expense_cancel' && row.sourceId === args.payableId)) throw new Error('استحقاق هذا المصروف ملغى — لا يمكن إصدار سند سداده')
         const payable = state.purchaseExpensePayables.find((row) => row.id === args.payableId)
         if (!payable) throw new Error('استحقاق المصروف غير موجود')
         const remaining = payable.amountMinor - payable.paidMinor
@@ -19288,6 +19332,11 @@ export const useRawDataStore = create<DataState>()(
         let resolvedDescription = args.description?.trim() ?? ''
         let computedLines: ProjectExpenseLineComputed[] | undefined
         if (args.lines && args.lines.length > 0) {
+          for (const line of args.lines) {
+            if (!['none', 'exclusive', 'inclusive'].includes(line.taxMode)) throw new Error('طريقة احتساب ضريبة المصروف غير صالحة')
+            const rate = line.vatPercent ?? args.defaultVatPercent ?? 14
+            if (line.taxMode !== 'none' && (!Number.isFinite(rate) || rate < 0 || rate > 100)) throw new Error('نسبة ضريبة المصروف يجب أن تكون بين صفر و100')
+          }
           // التصنيف الحر عند حضوره هو مرجع kind والاسم — لا نثق بما أرسلته الواجهة
           const resolvedLines = args.lines.map((line) => {
             if (line.categoryId == null) return line
@@ -19301,6 +19350,12 @@ export const useRawDataStore = create<DataState>()(
           resolvedKind = args.kind ?? inv.primaryKind
           resolvedDescription = resolvedDescription || inv.summaryDescription
           computedLines = inv.lines
+        }
+        if (!Number.isSafeInteger(netCostMinor) || netCostMinor <= 0 || !Number.isSafeInteger(vatCostMinor) || vatCostMinor < 0 || !Number.isSafeInteger(netCostMinor + vatCostMinor)) throw new Error('قيمة التكلفة أو ضريبة المدخلات غير صالحة')
+        if (vatCostMinor > 0) {
+          const setup = useAppStore.getState().setup
+          if (!resolveBusinessTax(setup.taxRegistrationStatus, setup.vatPercent).canRecoverInputTax) throw new Error('المنشأة غير مؤهلة لضريبة مدخلات قابلة للخصم وفق إعداداتها — راجع التكلفة والضريبة غير القابلة للخصم')
+          if (args.confirmRecoverableVat !== true || !args.invoiceRef?.trim()) throw new Error('أكد أهلية خصم ضريبة المدخلات وأدخل مرجع المستند الضريبي')
         }
         // مبلغ السداد صريح؛ إذا لم يصل من عميل قديم تبقى قاعدة التوافق النقدي/الآجل.
         const grossCostMinor = netCostMinor + vatCostMinor
@@ -19357,7 +19412,7 @@ export const useRawDataStore = create<DataState>()(
           ...(args.invoiceRef?.trim() ? { invoiceRef: args.invoiceRef.trim() } : {}),
           projectId: project.id, costCenterId: args.costCenterId ?? null, date: costDate, kind: resolvedKind,
           description: resolvedDescription, amountMinor: netCostMinor,
-          ...(vatCostMinor > 0 ? { vatMinor: vatCostMinor } : {}),
+          ...(vatCostMinor > 0 ? { vatMinor: vatCostMinor, recoverableVatConfirmed: true } : {}),
           grossMinor: grossCostMinor,
           ...(computedLines ? { lines: computedLines } : {}),
           treasury: custodyFile || paidCostMinor === 0 ? null : payAccount,
@@ -19553,9 +19608,12 @@ export const useRawDataStore = create<DataState>()(
         })
       },
       getProjectProfit: (projectId) => {
-        const state = getBranchScopedDataState(get())
+        const raw = get(), state = getBranchScopedDataState(raw)
         const project = state.projects.find((p) => p.id === projectId)
         if (!project) throw new Error('المشروع غير موجود')
+        // البطاقة تحسب صافي المستخلصات لا إيراد/تكلفة فواتير البيع الإضافية؛
+        // لا تعرض رقماً ناقصاً كربح المشروع ولا تستنتج من الفاتورة وحدها.
+        if (raw.sales.some(sale => sale.projectId === projectId && sale.projectBilling !== 'documentation')) throw new FinancialDataReviewError('ربح المشروع', 'فواتير المشروع الإضافية وتكاليفها لا تدخل حساب الربحية الحالي؛ يلزم مطابقة قيودها ومرتجعاتها قبل عرض الربح')
         const projectExtracts = state.projectExtracts.filter(e => e.projectId === projectId)
         const journal = customerReviewJournal(get())
         for (const extract of projectExtracts) assertProjectExtractOriginalIntegrity(extract, journal)
@@ -19732,6 +19790,10 @@ export const useRawDataStore = create<DataState>()(
         assertProjectCustomerBranch(state, project)
         if (project.status === 'completed') throw new Error('المشروع مقفل')
         assertProjectOperationalRunning(project)
+        // مسار الدفعات الحالي يثبت التزاماً فقط ولا يحدد طبيعة التوريد أو الضريبة
+        // المستحقة عند القبض؛ منعه في السعودية أفضل من إسقاط ضريبة أو تكرارها
+        // عند الاسترداد. السجلات السابقة لا تُعدّل تلقائياً.
+        if (useAppStore.getState().setup.countryCode === 'SA') throw new Error('استلام دفعة مشروع في السعودية متوقف مؤقتاً: المسار الحالي لا يثبت استحقاق الضريبة أو مستندها وتسوية المستخلص. راجع المحاسب قبل التسجيل')
         if (state.currentUserId != null) {
           const user = scoped.appUsers.find(row => row.id === state.currentUserId && row.active)
           if (!user || !effectivePermissionsFor(user, rolesWithOverrides(scoped.roleOverrides, scoped.customRoles, appSetupForState(state).activityId)).has('ops.activity.use')) throw new Error('لا تملك صلاحية تسجيل دفعة المشروع')
@@ -20953,14 +21015,20 @@ export const useRawDataStore = create<DataState>()(
         const project = state.projects.find((p) => p.id === projectId)
         if (!project) throw new Error('المشروع غير موجود')
         const contractMinor = effectiveContractValue(project.contractValueMinor, state.changeOrders.filter((o) => o.projectId === projectId))
-        const billedMinor = state.projectExtracts.filter((e) => e.projectId === projectId).reduce((s, e) => s + e.totals.grossMinor, 0)
-        const costsMinor = state.projectCosts.filter((c) => c.projectId === projectId).reduce((s, c) => s + c.amountMinor, 0)
-        // موازنة التكاليف بالأدق فالأعم: موازنة الفئات الصريحة ← تكاليف BOQ التقديرية ← إجمالي BOQ البيعي
-        const explicitBudget = state.projectBudgets.filter((b) => b.projectId === projectId).reduce((s, b) => s + b.amountMinor, 0)
+        // الربحية المتحقَّق منها تشمل صافي إشعارات المستخلص وتوزيعات الرواتب
+        // المثبتة، وتتوقف للمراجعة عند وجود فواتير إضافية غير مشمولة في الربح.
+        const profit = get().getProjectProfit(projectId)
+        const billing = get().getProjectBillingGuard(projectId)
+        const billedMinor = addMinor(profit.extractedMinor, billing.extraInvoicedNetMinor)
+        const costsMinor = profit.costsMinor
+        const explicitBudget = state.projectBudgets.filter((b) => b.projectId === projectId).reduce((s, b) => addMinor(s, b.amountMinor), 0)
         const projBoq = state.boqItems.filter((b) => b.projectId === projectId)
-        const estCostBudget = projBoq.reduce((s, b) => s + Math.round(b.qty * b.estCostMinor), 0)
-        const budget = explicitBudget > 0 ? explicitBudget : estCostBudget > 0 ? estCostBudget : projBoq.reduce((s, b) => s + boqItemTotal(b), 0)
-        return { contractMinor, billedMinor, costsMinor, ...computeWip({ contractMinor, budgetCostMinor: budget, costsIncurredMinor: costsMinor, billedMinor }) }
+        const estCostBudget = projBoq.reduce((s, b) => addMinor(s, Math.round(b.qty * b.estCostMinor)), 0)
+        const hasCostEstimate = explicitBudget > 0 || (projBoq.length > 0 && projBoq.every(b => b.estCostMinor > 0) && estCostBudget > 0)
+        // الحساب المتوافق مع الواجهات القديمة يبقى استرشادياً إذا غابت الموازنة،
+        // ولا يُعرض كتقدير إيراد في الشاشة عندما يكون أساس التكلفة مجهولاً.
+        const budget = explicitBudget > 0 ? explicitBudget : estCostBudget > 0 ? estCostBudget : projBoq.reduce((s, b) => addMinor(s, boqItemTotal(b)), 0)
+        return { contractMinor, billedMinor, costsMinor, hasCostEstimate, ...computeWip({ contractMinor, budgetCostMinor: budget, costsIncurredMinor: costsMinor, billedMinor }) }
       },
 
       /* ─── العيادة (القرار 27) ─── */

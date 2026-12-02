@@ -81,6 +81,7 @@ export function ProjectExpenseWindowView() {
   const [supplierId, setSupplierId] = useState<number>(0)
   const [date, setDate] = useState<string>(() => todayLocalIso())
   const [invoiceRef, setInvoiceRef] = useState('')
+  const [confirmRecoverableVat, setConfirmRecoverableVat] = useState(false)
   const [paidNow, setPaidNow] = useState('')
   const [paySource, setPaySource] = useState<PaySourceValue>(DEFAULT_PAY_SOURCE)
   const [costCenterId, setCostCenterId] = useState<number | null>(null)
@@ -233,6 +234,7 @@ export function ProjectExpenseWindowView() {
     const scope = { branch: useRawDataStore.getState().activeBranchId, user: useRawDataStore.getState().currentUserId }
     let committed = false
     try {
+      if (taxMode !== 'none' && (!vatPercent.trim() || !Number.isFinite(Number(vatPercent)) || Number(vatPercent) < 0 || Number(vatPercent) > 100)) throw new Error('أدخل نسبة ضريبة صحيحة بين صفر و100')
       const grossMinor = computedPreview.grossMinor
       const paidMinor = paidNowMinor
       if (!Number.isInteger(paidMinor) || paidMinor < 0 || paidMinor > grossMinor) {
@@ -255,6 +257,7 @@ export function ProjectExpenseWindowView() {
         supplierId: supplierId || null,
         description: generalNotes.trim() || undefined,
         invoiceRef: invoiceRef.trim() || undefined,
+        confirmRecoverableVat,
         treasury: paidMinor > 0 && paySource.kind === 'treasury' ? paySource.treasury : undefined,
         custodyFileId: paidMinor > 0 && paySource.kind === 'custody' ? paySource.custodyFileId : null,
         costCenterId,
@@ -543,6 +546,7 @@ export function ProjectExpenseWindowView() {
         )}
         <span className="text-[11.5px] text-slate-500">عدد البنود الفعالة: <b>{computedPreview.valid.length}</b></span>
       </div>
+      {computedPreview.vatMinor > 0 && <label className="flex gap-2 text-xs text-amber-700"><input type="checkbox" checked={confirmRecoverableVat} onChange={e => { setConfirmRecoverableVat(e.target.checked); touch() }} />أؤكد أهلية خصم ضريبة المدخلات بناءً على المستند الضريبي وبياناته؛ يلزم إدخال مرجع المستند أعلاه. لا يتحقق النظام من أهلية الخصم لدى الهيئة.</label>}
 
       {/* الإجماليات الفورية وأثرها على ربح المشروع */}
       <div className="space-y-3 rounded-2xl border-2 border-rose-500/30 bg-rose-500/5 p-4" data-expense-summary-box>

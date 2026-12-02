@@ -32,6 +32,14 @@ describe.each(['on_hold', 'cancelled', 'finished'] as const)('الحالة ال�
   expect(S().addProjectExtract({ projectId: project.id, grossMinor: 1000, vatPercent: 0, payment: 'credit', description: 'أعمال' })).toBeTruthy()
  })
 })
+it('لا يعرض ربحاً ناقصاً إذا وجدت فاتورة إضافية لا تدخل حساب ربح المشروع', () => {
+ const project = S().projects[0], itemId = S().items[0].id, customer = S().customers[0]
+ expect(S().getProjectProfit(project.id).profitMinor).toBe(0)
+ S().postSale({ projectId: project.id, projectBilling: 'extra', customerId: customer.id, payment: 'credit', invoiceDiscountPercent: 0, taxPercent: 0, taxInclusive: false, lines: [{ itemId, nameAr: 'أعمال إضافية', qty: 1, unitPriceMinor: 1000, unitCostMinor: 0, discountPercent: 0, soldByWeight: false }] })
+ expect(() => S().getProjectProfit(project.id)).toThrow(/فواتير المشروع الإضافية/)
+ expect(() => S().getProjectWip(project.id)).toThrow(/فواتير المشروع الإضافية/)
+})
+
 it('يرفض الحالة القديمة والسبب الفارغ وإعادة فتح الإقفال المالي', () => {
  const id = S().projects[0].id
  expect(() => S().setProjectOperationalStatus({ projectId: id, expected: 'on_hold', status: 'cancelled', reason: 'سبب' })).toThrow(/تغير/)

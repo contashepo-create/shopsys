@@ -20,7 +20,8 @@ import { PENDING_PART_ORDER_STATUS_AR, buildPartArrivedMessage } from '../../cor
 import { waChatLink, documentWaPhone } from '../../core/whatsapp.ts'
 import { returnReasonName } from '../../core/returns.ts'
 import { ACCOUNT_MODULE_MAP } from '../../core/coaVisibility.ts'
-import { MODULE_LABELS, isInvoiceFirst, effectiveModules } from '../../core/activities.ts'
+import { MODULE_LABELS, effectiveModules } from '../../core/activities.ts'
+import { FinancialDataReviewError } from '../../core/financialDataReview.ts'
 import { visibleReportTabs, type ReportTabId } from '../../core/reportTabs.ts'
 import { reportCentersForModules } from '../../core/moduleCatalog.ts'
 import { expiryAlerts, markdownSuggestions, expiryValueAtRisk, supplierReturnCandidates, undatedBatches } from '../../core/batches.ts'
@@ -53,6 +54,8 @@ const TAB_ICONS: Record<TabId, typeof BarChart3> = {
 }
 
 /** تسميات مصادر العمليات لتقرير المصروفات */
+const EXPENSE_DOCUMENT_NOTE = 'تحليل لقيم المستندات الأصلية وحالة التسوية وقت إنشائها؛ لا يخصم الإلغاءات أو التسويات اللاحقة ولا يمثل الرصيد الحالي. الضريبة محسوبة من بيانات المستند وليست إقراراً ضريبياً.'
+
 const EXP_SOURCE_LABELS: Record<string, string> = {
   sale: 'فاتورة بيع', purchase: 'فاتورة شراء', payment_voucher: 'سند صرف', payroll: 'رواتب',
   manual: 'قيد يدوي', depreciation: 'إهلاك', wastage: 'هالك', logistics_trip: 'نقلة',
@@ -75,10 +78,13 @@ export function ReportsPage() {
   const [presetId, setPresetId] = useState('month')
   const [customFrom, setCustomFrom] = useState('')
   const [customTo, setCustomTo] = useState('')
+  const periodError = presetId === 'custom'
+    ? (!customFrom || !customTo ? 'أدخل تاريخ البداية والنهاية لعرض التقارير.' : customFrom > customTo ? 'تاريخ البداية يجب ألا يتجاوز تاريخ النهاية.' : '')
+    : ''
   const period: Period = useMemo(() => {
-    if (presetId === 'custom' && customFrom && customTo) return { from: customFrom, to: customTo }
+    if (presetId === 'custom' && !periodError) return { from: customFrom, to: customTo }
     return presets.find((p) => p.id === presetId)?.period ?? presets[2].period
-  }, [presetId, customFrom, customTo, presets])
+  }, [presetId, customFrom, customTo, presets, periodError])
 
   const [tab, setTab] = useState<TabId>('sales')
   const [costProject, setCostProject] = useState<string>('all')
@@ -88,7 +94,15 @@ export function ReportsPage() {
   /* ─── الحسابات (كلها نواة خالصة) ─── */
   const summary = useMemo(() => salesSummary(sales, saleReturns, period), [sales, saleReturns, period])
   const daily = useMemo(() => dailySales(sales, period), [sales, period])
-  const top = useMemo(() => topItems(sales, saleReturns, period, 10), [sales, saleReturns, period])
+  const itemAnalysis = useMemo(() => {
+    try {
+      return { top: topItems(sales, saleReturns, period, 10), abc: abcAnalysis(sales, saleReturns, period), grade: gradeProfitReport(sales, saleReturns, items, period), error: '' }
+    } catch (error) {
+      if (!(error instanceof FinancialDataReviewError)) throw error
+      return { top: [], abc: [], grade: [], error: error.message }
+    }
+  }, [sales, saleReturns, period, items])
+  const top = itemAnalysis.top
   // الراكد (سد فجوة DEXEF): مخزون بلا حركة بيع — عتبة قابلة للتعديل (سد فجوة
   // فورية #1 — النشاط #7: قطع غيار): الدالة كانت تقبل عتبة فعلياً لكن الواجهة
   // تستدعيها بقيمة ثابتة 30 دائماً؛ الافتراضي يختلف حسب طبيعة النشاط (قطع
@@ -103,7 +117,7 @@ export function ReportsPage() {
    * يفصل الهامش بين الأصلي/البديل التجاري/المستعمل — الهدف المعلَن من حقل
    * `grade` أصلاً. يظهر فقط حين توجد أصناف عليها درجة مسجَّلة فعلياً.
    */
-  const gradeProfit = useMemo(() => gradeProfitReport(sales, saleReturns, items, period), [sales, saleReturns, items, period])
+  const gradeProfit = itemAnalysis.grade
   const hasGradedItems = useMemo(() => items.some((it) => it.grade), [items])
   // ركود التركيبات لون×مقاس (فجوة فورية ③ — نشاط الملابس): مكمِّل لتقرير ركود الصنف أعلاه
   const stagnantVariantRows = useMemo(
@@ -123,7 +137,7 @@ export function ReportsPage() {
   // أسباب الإرجاع (سد فجوة التوثيق — دليل الأغذية كان يَعِد بهذا التقرير دون وجوده فعلياً)
   const returnReasons = useMemo(() => returnReasonsSummary(saleReturns, period, returnReasonName), [saleReturns, period])
   // تحليل ABC (سد فجوة: لا تصنيف أصناف حسب مساهمتها بالإيراد — باريتو 80/95)
-  const abcRows = useMemo(() => abcAnalysis(sales, saleReturns, period), [sales, saleReturns, period])
+  const abcRows = itemAnalysis.abc
   // توقع طلب إحصائي (سد فجوة مستقبلية: تنبؤ ذكاء اصطناعي — نسخة إحصائية محلية بلا سحابة)
   const forecastRows = useMemo(() => demandForecast(sales, todayLocalIso(), 8), [sales])
   // اقتراح تسعير تصاعدي قرب الانتهاء (سد فجوة مستقبلية: تسعير ديناميكي)
@@ -198,11 +212,7 @@ export function ReportsPage() {
     }),
     [journal, period, revenueNames, revenueCodes, setup.modules],
   )
-  // عنوان البطاقة حسب طريقة بيع النشاط — «مبيعات» للكاشير، «إيراد» لغيره
-  const salesCardTitle = (() => {
-    const base = isInvoiceFirst(setup.activityId) ? 'إيراد الفواتير' : 'إيراد البيع (كاشير)'
-    return setup.modules.includes('pos') ? base : 'إيراد الفترة'
-  })()
+  const salesCardTitle = 'إجمالي فواتير البيع (شامل الضريبة، قبل المرتجعات)'
 
   const expAlerts = useMemo(
     () => expiryAlerts(batches, (id) => items.find((it) => it.id === id)?.nameAr ?? `صنف #${id}`, todayLocalIso()),
@@ -360,7 +370,7 @@ export function ReportsPage() {
     const costCenterName = (id: number | null) => id == null ? 'بدون مركز عام' : costCenters.find((center) => center.id === id)?.nameAr ?? `مركز #${id}`
     const body = `<table><thead><tr><th>المركز العام</th><th>المشروع</th><th>الحركات</th><th>مدفوع</th><th>مستحق</th><th>الإجمالي</th></tr></thead><tbody>${costCenterExpenses.rows.map((row) => `<tr><td>${esc(costCenterName(row.costCenterId ?? null))}</td><td>${esc(projectName(row.projectId))}</td><td class="num">${row.txCount}</td><td class="num">${fmt(row.paidMinor)}</td><td class="num">${fmt(row.accruedMinor)}</td><td class="num">${fmt(row.totalMinor)}</td></tr>`).join('')}<tr class="total"><td colspan="5">الإجمالي</td><td class="num">${fmt(costCenterExpenses.totalMinor)}</td></tr></tbody></table>`
     const { reportPrint, receipt } = useAppStore.getState()
-    printHtml(renderReportShell({ title: 'تحليل مصروفات الفواتير حسب مركز التكلفة', subtitle: `الفترة ${period.from} → ${period.to} · ${costSettlement === 'paid_now' ? 'مدفوع' : costSettlement === 'payable_later' ? 'مستحق' : 'كل حالات السداد'}`, companyName: setup.shopName || '', logoDataUrl: receipt.logoDataUrl, settings: reportPrint, bodyHtml: body }))
+    printHtml(renderReportShell({ title: 'تحليل مصروفات الفواتير حسب مركز التكلفة', subtitle: `الفترة ${period.from} → ${period.to} · ${costSettlement === 'paid_now' ? 'مدفوع' : costSettlement === 'payable_later' ? 'مستحق' : 'كل حالات السداد'}`, companyName: setup.shopName || '', logoDataUrl: receipt.logoDataUrl, settings: reportPrint, bodyHtml: `<p>${EXPENSE_DOCUMENT_NOTE}</p>${body}` }))
   }
 
   /**
@@ -387,7 +397,7 @@ export function ReportsPage() {
     const esc = (value: string) => value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
     const body = `<table><thead><tr><th>النوع</th><th>الحساب</th><th>الحركات</th><th>المراكز</th><th>مدفوع</th><th>مستحق</th><th>الضريبة</th><th>الإجمالي</th></tr></thead><tbody>${expenseCategories.rows.map((row) => `<tr><td>${esc(row.label)}</td><td class="num">${esc(row.accountCode)}</td><td class="num">${row.txCount}</td><td class="num">${row.costCenterCount}</td><td class="num">${fmt(row.paidMinor)}</td><td class="num">${fmt(row.accruedMinor)}</td><td class="num">${fmt(row.taxMinor)}</td><td class="num">${fmt(row.totalMinor)}</td></tr>`).join('')}<tr class="total"><td colspan="6">الإجمالي</td><td class="num">${fmt(expenseCategories.taxMinor)}</td><td class="num">${fmt(expenseCategories.totalMinor)}</td></tr></tbody></table>`
     const { reportPrint, receipt } = useAppStore.getState()
-    printHtml(renderReportShell({ title: 'تحليل أنواع مصروفات الفواتير', subtitle: `الفترة ${period.from} → ${period.to}`, companyName: setup.shopName || '', logoDataUrl: receipt.logoDataUrl, settings: reportPrint, bodyHtml: body }))
+    printHtml(renderReportShell({ title: 'تحليل أنواع مصروفات الفواتير', subtitle: `الفترة ${period.from} → ${period.to}`, companyName: setup.shopName || '', logoDataUrl: receipt.logoDataUrl, settings: reportPrint, bodyHtml: `<p>${EXPENSE_DOCUMENT_NOTE}</p>${body}` }))
   }
 
   const custName = (id: number) => customers.find((c) => c.id === id)?.nameAr ?? `عميل #${id}`
@@ -406,7 +416,7 @@ export function ReportsPage() {
     switch (id) {
       case 'sales': return daily.length > 0
       case 'salesInvoices': return sales.length > 0
-      case 'items': return top.length > 0
+      case 'items': return top.length > 0 || Boolean(itemAnalysis.error)
       case 'parties': return customers.length > 0 || suppliers.length > 0
       case 'inventory': return items.length > 0
       case 'expenses': return purchases.length > 0 || vouchers.length > 0
@@ -446,28 +456,30 @@ export function ReportsPage() {
         </button>
         {presetId === 'custom' && (
           <div className="flex items-center gap-2">
-            <input type="date" value={customFrom} onChange={(e) => setCustomFrom(e.target.value)} className={`${inputCls} !w-auto !py-1.5`} dir="ltr" />
+            <input aria-label="بداية الفترة المخصصة" type="date" value={customFrom} onChange={(e) => setCustomFrom(e.target.value)} className={`${inputCls} !w-auto !py-1.5`} dir="ltr" />
             <span className="text-slate-400 text-[12px]">إلى</span>
-            <input type="date" value={customTo} onChange={(e) => setCustomTo(e.target.value)} className={`${inputCls} !w-auto !py-1.5`} dir="ltr" />
+            <input aria-label="نهاية الفترة المخصصة" type="date" value={customTo} onChange={(e) => setCustomTo(e.target.value)} className={`${inputCls} !w-auto !py-1.5`} dir="ltr" />
           </div>
         )}
-        <span className="text-[11px] text-slate-400 ms-auto" dir="ltr">{period.from} → {period.to}</span>
+        {!periodError && <span className="text-[11px] text-slate-400 ms-auto" dir="ltr">{period.from} → {period.to}</span>}
       </div>
-
+      {periodError && <div role="alert" className="rounded-xl bg-amber-50 p-3 text-sm font-bold text-amber-800">{periodError}</div>}
+      {!periodError && <>
+      <div className="rounded-xl bg-amber-50 p-3 text-[11px] font-bold text-amber-800">البطاقات التشغيلية ملخص للمستندات أو لحسابات الدفتر المرئي، وليست قوائم معتمدة أو تحققاً من صحة القيود. راجع النطاق والمستندات والتسويات والدفتر قبل الاعتماد.</div>
       {/* بطاقات الملخص */}
       <div className="anim-up grid grid-cols-2 lg:grid-cols-4 gap-3" style={{ animationDelay: '40ms' }}>
         <div className={`${card} p-4`}>
           <div className="flex items-center gap-1.5 text-[11px] font-bold text-slate-400"><ReceiptText size={13} /> {salesCardTitle} ({summary.invoiceCount} فاتورة)</div>
           <div className="font-black text-xl mt-1">{fmt(summary.totalMinor)} <span className="text-[11px] font-bold text-slate-400">{cur.symbol}</span></div>
-          <div className="text-[10px] text-slate-400 mt-0.5">نقدي {fmt(summary.cashMinor)} — آجل {fmt(summary.creditMinor)}</div>
+          <div className="text-[10px] text-slate-400 mt-0.5">محصل عند البيع {fmt(summary.cashMinor)} — غير مدفوع وقت البيع {fmt(summary.creditMinor)}</div>
         </div>
         <div className={`${card} p-4`}>
-          <div className="flex items-center gap-1.5 text-[11px] font-bold text-slate-400"><TrendingUp size={13} /> الربح الإجمالي</div>
+          <div className="flex items-center gap-1.5 text-[11px] font-bold text-slate-400"><TrendingUp size={13} /> ربح فواتير البيع بعد مرتجعات الفترة</div>
           <div className={`font-black text-xl mt-1 ${summary.netProfitMinor >= 0 ? 'text-emerald-600' : 'text-rose-600'}`}>{fmt(summary.netProfitMinor)} <span className="text-[11px] font-bold text-slate-400">{cur.symbol}</span></div>
           <div className="text-[10px] text-slate-400 mt-0.5">قبل المرتجعات {fmt(summary.profitMinor)}</div>
         </div>
         <div className={`${card} p-4`}>
-          <div className="flex items-center gap-1.5 text-[11px] font-bold text-slate-400"><PackageSearch size={13} /> تكلفة المبيعات</div>
+          <div className="flex items-center gap-1.5 text-[11px] font-bold text-slate-400"><PackageSearch size={13} /> تكلفة فواتير البيع قبل المرتجعات</div>
           <div className="font-black text-xl mt-1">{fmt(summary.cogsMinor)} <span className="text-[11px] font-bold text-slate-400">{cur.symbol}</span></div>
           <div className="text-[10px] text-slate-400 mt-0.5">خصومات {fmt(summary.discountMinor)} — ضريبة {fmt(summary.taxMinor)}</div>
         </div>
@@ -481,17 +493,13 @@ export function ReportsPage() {
           <div className="flex items-center gap-1.5 text-[11px] font-bold text-emerald-600 dark:text-emerald-400"><TrendingUp size={13} /> إيراد الفترة من الدفتر (كل الأقسام)</div>
           <div className="font-black text-xl mt-1 text-emerald-700 dark:text-emerald-300">{fmt(revenueByModule.totalMinor)} <span className="text-[11px] font-bold text-slate-400">{cur.symbol}</span></div>
           <div className="text-[10px] text-slate-400 mt-0.5">
-            {setup.modules.includes('pos')
-              ? (revenueByModule.totalMinor === summary.totalMinor - summary.taxMinor
-                ? 'مطابق لمبيعات الكاشير في هذه الفترة ✓'
-                : `منها غير الكاشير: ${fmt(revenueByModule.totalMinor - (summary.totalMinor - summary.taxMinor))}`)
-              : 'نشاطك يبيع بمحركه التخصصي — هذا رقمه الصحيح'}
+            صافي حركة حسابات الإيراد بالفترة؛ قد يختلف عن المستندات بسبب المرتجعات والقيود والتسويات.
           </div>
         </div>
         {/* توزيع الإيراد على الأقسام: النشاط + كل وحدة مطعَّمة بمفتاح */}
         {revenueByModule.rows.filter((r) => r.module).length > 0 && (
           <div className={`${card} p-4`}>
-            <div className="flex items-center gap-1.5 text-[11px] font-bold text-slate-400"><Boxes size={13} /> الإيراد حسب القسم</div>
+            <div className="flex items-center gap-1.5 text-[11px] font-bold text-slate-400"><Boxes size={13} /> إسناد تقديري للإيراد حسب الحساب والقسم</div>
             <div className="mt-1 space-y-0.5">
               {(() => {
                 const byModule = new Map<string, number>()
@@ -514,6 +522,7 @@ export function ReportsPage() {
           <div className="px-4 py-3 text-[12px] font-extrabold text-slate-600 dark:text-slate-300 border-b border-slate-100 dark:border-slate-800">
             💰 الإيراد حسب البند والقسم — من دفتر اليومية (الفترة {period.from} → {period.to})
           </div>
+          <div className="px-4 py-2 text-[11px] text-slate-500">إسناد القسم تقديري بحسب خريطة الحسابات والوحدات المفعلة حالياً، وليس دليلاً على مصدر كل حركة تاريخية.</div>
           <table className="w-full text-[12.5px]">
             <tbody>
               {revenueByModule.rows.map((r) => (
@@ -568,7 +577,7 @@ export function ReportsPage() {
       {tab === 'sales' && (
         <div className={`anim-up ${card} p-5`}>
           {setup.modules.includes('pos') && (
-            <div className="mb-3 text-[11px] text-slate-400">الرسم أدناه لفواتير الكاشير وحدها — إيراد الوحدات التخصصية (معمل/عيادة/لوجستيات/مقاولات/عقارات/مغسلة…) في «القوائم المالية» وفي بطاقة «إيراد الفترة من الدفتر» أعلاه.</div>
+            <div className="mb-3 text-[11px] text-slate-400">الرسم لفواتير البيع فقط: شامل الضريبة وقبل المرتجعات، وليس صافي إيراد الدفتر أو جميع الأنشطة.</div>
           )}
           {daily.length === 0 ? (
             <div className="text-center text-slate-400 text-[13px] py-10">
@@ -826,7 +835,8 @@ export function ReportsPage() {
       {tab === 'items' && (
         <div className="anim-up space-y-4">
         <div className={`${card} overflow-hidden`}>
-          {top.length === 0 ? (
+          {itemAnalysis.error ? <div role="alert" className="p-4 text-sm font-bold text-amber-700">تحليل الأصناف وABC والربح حسب الدرجة محجوب. {itemAnalysis.error}</div> : <div className="p-4 text-xs text-slate-500">تحليل مستندات البيع ومرتجعاتها فقط؛ إيراد كل صنف توزيع نسبي تقديري لصافي المستند، وقد يتضمن الرسوم أو يختلف عن الضريبة الفعلية لكل سطر. ليس بديلاً عن الدفتر.</div>}
+          {!itemAnalysis.error && (top.length === 0 ? (
             <div className="text-center text-slate-400 text-[13px] py-10">
               {setup.modules.includes('pos') ? 'لا مبيعات أصناف في هذه الفترة' : 'نشاطك لا يبيع بالكاشير — الأصناف هنا تُعرض عند البيع عبر الفاتورة أو المحرك التخصصي'}
             </div>
@@ -859,7 +869,7 @@ export function ReportsPage() {
                 ))}
               </tbody>
             </table>
-          )}
+          ))}
           {/* تحليل ABC (سد فجوة: لا تصنيف أصناف حسب مساهمتها بالإيراد — باريتو 80/95) */}
           {abcRows.length > 0 && (
             <div className="border-t border-slate-100 dark:border-slate-800">
@@ -1678,7 +1688,7 @@ export function ReportsPage() {
           )}
           <div className={`${card} overflow-hidden`}>
             <div className="px-4 py-3 border-b border-slate-100 dark:border-slate-800 flex justify-between">
-              <div><b>تحليل مصروفات الفواتير حسب مركز التكلفة</b><div className="text-[10px] text-slate-400">المدفوع والمستحق المرتبطان بالفاتورة والربحية</div></div>
+              <div><b>تحليل مصروفات الفواتير حسب مركز التكلفة</b><div className="text-[10px] text-slate-500">{EXPENSE_DOCUMENT_NOTE}</div></div>
               <div className="flex gap-2 items-center"><QuickSelect className={inputCls} value={costCenter} onChange={(e) => setCostCenter(e.target.value)}><option value="all">كل المراكز العامة</option><option value="none">بدون مركز عام</option>{costCenters.map((center) => <option key={center.id} value={center.id}>{center.code} — {center.nameAr}</option>)}</QuickSelect><QuickSelect className={inputCls} value={costProject} onChange={(e) => setCostProject(e.target.value)}><option value="all">كل المشاريع</option><option value="none">بدون مشروع</option>{projects.map((project) => <option key={project.id} value={project.id}>{project.nameAr}</option>)}</QuickSelect><QuickSelect className={inputCls} value={costSettlement} onChange={(e) => setCostSettlement(e.target.value as typeof costSettlement)}><option value="all">كل الحالات</option><option value="paid_now">مدفوع</option><option value="payable_later">مستحق</option></QuickSelect><button className="px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-xs font-bold" onClick={printCostCenterExpenses}><Printer size={13} className="inline me-1"/>طباعة</button><button className="px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-xs font-bold" onClick={() => { const csv = costCenterExpensesCsv(costCenterExpenses.rows, (id) => id == null ? 'بدون مشروع' : projects.find((project) => project.id === id)?.nameAr ?? `مشروع #${id}`, (id) => id == null ? 'بدون مركز عام' : costCenters.find((center) => center.id === id)?.nameAr ?? `مركز #${id}`); const url = URL.createObjectURL(new Blob(['\ufeff', csv], { type: 'text/csv;charset=utf-8' })); const link = document.createElement('a'); link.href = url; link.download = 'cost-center-expenses.csv'; link.click(); URL.revokeObjectURL(url) }}>Excel/CSV</button><b className="text-rose-500">{fmt(costCenterExpenses.totalMinor)}</b></div>
             </div>
             {costCenterExpenses.rows.length ? <table className="w-full text-[12.5px]"><thead><tr className="text-right text-slate-400 border-b"><th className="px-4 py-2">المركز العام</th><th>المشروع</th><th>الحركات</th><th>مدفوع</th><th>مستحق</th><th>الإجمالي</th></tr></thead><tbody>{costCenterExpenses.rows.map((row) => <tr key={`${row.costCenterId ?? 'none'}:${row.projectId ?? 'none'}`} className="border-b border-slate-50 dark:border-slate-800/50"><td className="px-4 py-2 font-bold">{(row.costCenterId ?? null) == null ? 'بدون مركز عام' : costCenters.find((center) => center.id === row.costCenterId)?.nameAr ?? `مركز #${row.costCenterId}`}</td><td>{row.projectId == null ? '—' : projects.find((project) => project.id === row.projectId)?.nameAr ?? `مشروع #${row.projectId}`}</td><td>{row.txCount}</td><td className="text-emerald-600">{fmt(row.paidMinor)}</td><td className="text-amber-600">{fmt(row.accruedMinor)}</td><td className="font-black text-rose-500">{fmt(row.totalMinor)}</td></tr>)}</tbody></table> : <div className="text-center text-slate-400 text-xs py-6">لا توجد مصروفات فواتير مرتبطة بالفترة</div>}
@@ -1688,15 +1698,15 @@ export function ReportsPage() {
             {journalCostCenterExpenses.rows.length ? <table className="w-full text-[12px]"><thead><tr className="text-right text-slate-400 border-b"><th className="px-4 py-2">المركز العام</th><th>الحساب</th><th>الحركات</th><th>الإجمالي</th></tr></thead><tbody>{journalCostCenterExpenses.rows.map((row) => <tr key={`${row.costCenterId}:${row.accountCode}`} className="border-b border-slate-50 dark:border-slate-800/50"><td className="px-4 py-2 font-bold">{costCenters.find((center) => center.id === row.costCenterId)?.nameAr ?? `مركز #${row.costCenterId}`}</td><td className="font-mono">{row.accountCode}</td><td>{row.txCount}</td><td className="font-black text-rose-500">{fmt(row.totalMinor)}</td></tr>)}</tbody></table> : <div className="text-center text-slate-400 text-xs py-6">لا توجد قيود موسومة بمركز عام في الفترة</div>}
           </div>
           <div className={`${card} overflow-hidden`}>
-            <div className="px-4 py-3 border-b border-slate-100 dark:border-slate-800"><b>موازنة المركز مقابل الفعلي</b><div className="text-[10px] text-slate-400">المصروف الفعلي مأخوذ من سطور القيود الموسومة بالمركز ضمن الفترة المحددة</div></div>
-            {costCenterBudgetsReport.length ? <table className="w-full text-[12px]"><thead><tr className="text-right text-slate-400 border-b"><th className="px-4 py-2">المركز</th><th>الفترة</th><th>الموازنة</th><th>الفعلي</th><th>الانحراف</th><th>الاستخدام</th></tr></thead><tbody>{costCenterBudgetsReport.map((row) => <tr key={row.id} className="border-b border-slate-50 dark:border-slate-800/50"><td className="px-4 py-2 font-bold">{costCenters.find(center => center.id === row.costCenterId)?.nameAr ?? `مركز #${row.costCenterId}`}</td><td>{row.from} → {row.to}</td><td>{fmt(row.amountMinor)}</td><td className="text-rose-500">{fmt(row.actualMinor)}</td><td className={row.varianceMinor < 0 ? 'text-rose-500 font-black' : 'text-emerald-600 font-black'}>{fmt(row.varianceMinor)}</td><td>{row.utilizationPercent}%</td></tr>)}</tbody></table> : <div className="text-center text-slate-400 text-xs py-6">لا توجد موازنات للمراكز في الفترة</div>}
+            <div className="px-4 py-3 border-b border-slate-100 dark:border-slate-800"><b>موازنة المركز مقابل الفعلي</b><div className="text-[10px] text-slate-500">الفعلي للفترة المشتركة بين التقرير والموازنة، بينما الموازنة المعروضة لكامل مدتها؛ يُحجب الانحراف والاستخدام عند اختيار جزء من مدة الموازنة.</div></div>
+            {costCenterBudgetsReport.length ? <table className="w-full text-[12px]"><thead><tr className="text-right text-slate-400 border-b"><th className="px-4 py-2">المركز</th><th>الفترة</th><th>الموازنة</th><th>الفعلي</th><th>الانحراف</th><th>الاستخدام</th></tr></thead><tbody>{costCenterBudgetsReport.map((row) => <tr key={row.id} className="border-b border-slate-50 dark:border-slate-800/50"><td className="px-4 py-2 font-bold">{costCenters.find(center => center.id === row.costCenterId)?.nameAr ?? `مركز #${row.costCenterId}`}</td><td>{row.from} → {row.to}</td><td>{fmt(row.amountMinor)}</td><td className="text-rose-500">{fmt(row.actualMinor)}</td><td className={row.varianceMinor < 0 ? 'text-rose-500 font-black' : 'text-emerald-600 font-black'}>{period.from <= row.from && period.to >= row.to ? fmt(row.varianceMinor) : '—'}</td><td>{period.from <= row.from && period.to >= row.to ? `${row.utilizationPercent}%` : '—'}</td></tr>)}</tbody></table> : <div className="text-center text-slate-400 text-xs py-6">لا توجد موازنات للمراكز في الفترة</div>}
           </div>
           <div className={`${card} overflow-hidden`}>
-            <div className="px-4 py-3 border-b border-slate-100 dark:border-slate-800"><b>المرتجعات المرتبطة بالمراكز العامة</b><div className="text-[10px] text-slate-400">ارتباط المستند المرتجع بالمراكز الموروثة من الفاتورة، منفصل عن إجمالي المصروفات</div></div>
+            <div className="px-4 py-3 border-b border-slate-100 dark:border-slate-800"><b>المرتجعات المرتبطة بالمراكز العامة</b><div className="text-[10px] text-slate-500">قيمة المستند كاملة لكل مركز مرتبط؛ لا تُجمع صفوف المراكز لأن المستند قد يتكرر، ولا تمثل توزيعاً على المراكز أو مصروفاً.</div></div>
             {costCenterReturns.length ? <table className="w-full text-[12px]"><thead><tr className="text-right text-slate-400 border-b"><th className="px-4 py-2">المركز</th><th>النوع</th><th>الحركات</th><th>قيمة المرتجع</th></tr></thead><tbody>{costCenterReturns.map((row) => <tr key={`${row.costCenterId}:${row.kind}`} className="border-b border-slate-50 dark:border-slate-800/50"><td className="px-4 py-2 font-bold">{costCenters.find(center => center.id === row.costCenterId)?.nameAr ?? `مركز #${row.costCenterId}`}</td><td>{row.kind === 'sale_return' ? 'مرتجع بيع' : 'مرتجع شراء'}</td><td>{row.txCount}</td><td className="font-black text-amber-600">{fmt(row.totalMinor)}</td></tr>)}</tbody></table> : <div className="text-center text-slate-400 text-xs py-6">لا توجد مرتجعات مرتبطة بمراكز في الفترة</div>}
           </div>
           <div className={`${card} overflow-hidden`}>
-            <div className="px-4 py-3 border-b border-slate-100 dark:border-slate-800 flex justify-between items-center"><div><b>تحليل أنواع مصروفات الفواتير</b><div className="text-[10px] text-slate-400">يشمل العمولات والضريبة وحالة السداد وعدد مراكز التكلفة</div></div><div className="flex gap-2 items-center"><span className="text-xs text-slate-500">ضريبة {fmt(expenseCategories.taxMinor)}</span><button className="px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-xs font-bold" onClick={printExpenseCategories}><Printer size={13} className="inline me-1"/>طباعة</button><button className="px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-xs font-bold" onClick={() => { const csv = invoiceExpenseCategoriesCsv(expenseCategories.rows); const url = URL.createObjectURL(new Blob(['\ufeff', csv], { type: 'text/csv;charset=utf-8' })); const link = document.createElement('a'); link.href = url; link.download = 'invoice-expense-categories.csv'; link.click(); URL.revokeObjectURL(url) }}>Excel/CSV</button><b className="text-rose-500">{fmt(expenseCategories.totalMinor)}</b></div></div>
+            <div className="px-4 py-3 border-b border-slate-100 dark:border-slate-800 flex justify-between items-center"><div><b>تحليل أنواع مصروفات الفواتير</b><div className="text-[10px] text-slate-500">{EXPENSE_DOCUMENT_NOTE}</div></div><div className="flex gap-2 items-center"><span className="text-xs text-slate-500">ضريبة {fmt(expenseCategories.taxMinor)}</span><button className="px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-xs font-bold" onClick={printExpenseCategories}><Printer size={13} className="inline me-1"/>طباعة</button><button className="px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-xs font-bold" onClick={() => { const csv = invoiceExpenseCategoriesCsv(expenseCategories.rows); const url = URL.createObjectURL(new Blob(['\ufeff', csv], { type: 'text/csv;charset=utf-8' })); const link = document.createElement('a'); link.href = url; link.download = 'invoice-expense-categories.csv'; link.click(); URL.revokeObjectURL(url) }}>Excel/CSV</button><b className="text-rose-500">{fmt(expenseCategories.totalMinor)}</b></div></div>
             {expenseCategories.rows.length ? <table className="w-full text-[12px]"><thead><tr className="text-right text-slate-400 border-b"><th className="px-4 py-2">النوع</th><th>الحساب</th><th>الحركات</th><th>المراكز</th><th>مدفوع</th><th>مستحق</th><th>الضريبة</th><th>الإجمالي</th></tr></thead><tbody>{expenseCategories.rows.map((row) => <tr key={`${row.accountCode}:${row.label}`} className="border-b border-slate-50 dark:border-slate-800/50"><td className="px-4 py-2 font-bold">{row.label}</td><td className="font-mono">{row.accountCode}</td><td>{row.txCount}</td><td>{row.costCenterCount}</td><td className="text-emerald-600">{fmt(row.paidMinor)}</td><td className="text-amber-600">{fmt(row.accruedMinor)}</td><td>{fmt(row.taxMinor)}</td><td className="font-black text-rose-500">{fmt(row.totalMinor)}</td></tr>)}</tbody></table> : <div className="text-center text-slate-400 text-xs py-6">لا توجد أنواع مصروفات في الفترة</div>}
           </div>
         </div>
@@ -1713,7 +1723,7 @@ export function ReportsPage() {
       {tab === 'currencies' && (
         <FxTreasuryTab cur={cur} companyName={setup.shopName || 'المنشأة'} />
       )}
-
+      </>}
     </div>
   )
 }

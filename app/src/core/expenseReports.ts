@@ -40,7 +40,7 @@ export function expenseSourceTypes(journal: readonly JournalEntry[], customExpen
   for (const entry of journal) {
     if (!entry.lines.some((line) => isExpenseCode(line.accountCode, customExpenseCodes))) continue
     const source = sourceOf(entry) ?? entry.sourceType
-    if (source) sources.add(source)
+    if (source && source !== 'year_closing') sources.add(source)
   }
   return [...sources]
 }
@@ -59,8 +59,10 @@ function includeExpenseEntry(
   sourceOf: (entry: JournalEntry) => string | undefined,
 ): boolean {
   if (!inPeriod(entry.date, filter)) return false
-  if (filter.sourceType && sourceOf(entry) !== filter.sourceType) return false
-  if (sourceOf(entry) === 'opening' && filter.sourceType !== 'opening') return false
+  const source = sourceOf(entry)
+  if (source === 'year_closing') return false
+  if (filter.sourceType && source !== filter.sourceType) return false
+  if (source === 'opening' && filter.sourceType !== 'opening') return false
   return true
 }
 
@@ -149,19 +151,25 @@ export function invoiceExpensesByCostCenter(
   return { rows, totalMinor: rows.reduce((sum, row) => sum + row.totalMinor, 0) }
 }
 
+// Quoting alone does not prevent spreadsheet formula execution. Preserve real
+// numeric values (including negatives), but neutralize untrusted text cells.
+function expenseCsvCell(value: string | number): string {
+  const text = String(value)
+  const first = [...text].find((character) => character.charCodeAt(0) > 32 && !/\s/.test(character))
+  const safe = typeof value === 'string' && first && '=+-@'.includes(first) ? `'${text}` : text
+  return `"${safe.replaceAll('"', '""')}"`
+}
+
 export function costCenterExpensesCsv(rows: CostCenterExpenseRow[], projectName: (id: number | null) => string, costCenterName: (id: number | null) => string = () => ''): string {
-  const quote = (value: string | number) => `"${String(value).replaceAll('"', '""')}"`
-  return ['مركز التكلفة العام,المشروع,عدد الحركات,مدفوع,مستحق,الإجمالي', ...rows.map((row) => [costCenterName(row.costCenterId ?? null) || 'بدون مركز عام', projectName(row.projectId), row.txCount, row.paidMinor, row.accruedMinor, row.totalMinor].map(quote).join(','))].join('\n')
+  return ['مركز التكلفة العام (مستندات أصلية دون تسويات لاحقة),المشروع,عدد الحركات,مدفوع وقت المستند (وحدة صغرى),مستحق وقت المستند (وحدة صغرى),الإجمالي الأصلي (وحدة صغرى)', ...rows.map((row) => [costCenterName(row.costCenterId ?? null) || 'بدون مركز عام', projectName(row.projectId), row.txCount, row.paidMinor, row.accruedMinor, row.totalMinor].map(expenseCsvCell).join(','))].join('\n')
 }
 
 export function expenseSummaryCsv(rows: ExpenseAccountRow[]): string {
-  const quote = (value: string | number) => `"${String(value).replaceAll('"', '""')}"`
-  return ['الكود,البند,عدد الحركات,النسبة,الإجمالي', ...rows.map((row) => [row.accountCode, row.accountName, row.txCount, `${row.sharePercent}%`, row.totalMinor].map(quote).join(','))].join('\n')
+  return ['الكود,البند,عدد الحركات,النسبة,الإجمالي (وحدة صغرى)', ...rows.map((row) => [row.accountCode, row.accountName, row.txCount, `${row.sharePercent}%`, row.totalMinor].map(expenseCsvCell).join(','))].join('\n')
 }
 
 export function expenseDetailsCsv(rows: (ExpenseTxRow & { accountCode: string })[]): string {
-  const quote = (value: string | number) => `"${String(value).replaceAll('"', '""')}"`
-  return ['القيد,التاريخ,الكود,البيان,المصدر,المبلغ', ...rows.map((row) => [row.entryNumber, row.date, row.accountCode, row.description, row.sourceType, row.amountMinor].map(quote).join(','))].join('\n')
+  return ['القيد,التاريخ,الكود,البيان,المصدر,المبلغ (وحدة صغرى)', ...rows.map((row) => [row.entryNumber, row.date, row.accountCode, row.description, row.sourceType, row.amountMinor].map(expenseCsvCell).join(','))].join('\n')
 }
 
 export interface InvoiceExpenseCategoryRow {
@@ -294,8 +302,7 @@ export function costCenterBudgetReport(
 }
 
 export function invoiceExpenseCategoriesCsv(rows: InvoiceExpenseCategoryRow[]): string {
-  const quote = (value: string | number) => `"${String(value).replaceAll('"', '""')}"`
-  return ['النوع,الحساب,الحركات,مراكز التكلفة,مدفوع,مستحق,الضريبة,الإجمالي', ...rows.map((row) => [row.label, row.accountCode, row.txCount, row.costCenterCount, row.paidMinor, row.accruedMinor, row.taxMinor, row.totalMinor].map(quote).join(','))].join('\n')
+  return ['النوع (مستندات أصلية دون تسويات لاحقة),الحساب,الحركات,مراكز التكلفة,مدفوع وقت المستند (وحدة صغرى),مستحق وقت المستند (وحدة صغرى),الضريبة المحسوبة (وحدة صغرى),الإجمالي الأصلي (وحدة صغرى)', ...rows.map((row) => [row.label, row.accountCode, row.txCount, row.costCenterCount, row.paidMinor, row.accruedMinor, row.taxMinor, row.totalMinor].map(expenseCsvCell).join(','))].join('\n')
 }
 
 /** التقرير التفصيلي: حركات بند واحد حركة حركة (أو كل البنود لو بلا accountCode) */
