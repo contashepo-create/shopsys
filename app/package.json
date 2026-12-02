@@ -69,8 +69,5 @@
   },
   "main": "dist-desktop/main.cjs",
   "description": "تَحَكَّم — نظام إدارة ومحاسبة متكامل للأنشطة (نسخة ويب + سطح المكتب SQLite)",
-  "author": "م / محمد عبدة",
-  "overrides": {
-    "tar": "^8.0.5"
-  }
+  "author": "م / محمد عبدة"
 }
