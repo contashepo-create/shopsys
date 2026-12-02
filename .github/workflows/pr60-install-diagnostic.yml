@@ -1,0 +1,31 @@
+name: Dependency installation diagnostic
+on:
+  push:
+    branches:
+      - arena/32bb77cd-shopsys
+permissions:
+  contents: read
+jobs:
+  install:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            node: 24
+          - os: windows-latest
+            node: 22
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-node@v7.1.0
+        with:
+          node-version: ${{ matrix.node }}
+      - name: Install and publish failure as annotation
+        shell: bash
+        working-directory: app
+        run: |
+          npm ci > "$RUNNER_TEMP/npm-install.log" 2>&1 || {
+            python -c "import os,pathlib; t=pathlib.Path(os.environ['RUNNER_TEMP'],'npm-install.log').read_text(errors='replace'); print('::error::'+t[-12000:].replace('%','%25').replace('\r','%0D').replace('\n','%0A'))"
+            exit 1
+          }
