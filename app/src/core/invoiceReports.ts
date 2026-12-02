@@ -333,10 +333,15 @@ export function summarizePurchaseInvoiceRows(rows: readonly PurchaseInvoiceRepor
 
 /* ─────────────────────────────── تصدير CSV ─────────────────────────────── */
 
-const csvQuote = (value: string | number) => `"${String(value).replaceAll('"', '""')}"`
+const csvQuote = (value: string | number) => {
+  const text = String(value)
+  const first = [...text].find((character) => character.charCodeAt(0) > 32 && !/\s/.test(character))
+  const safe = typeof value === 'string' && first && '=+-@'.includes(first) ? `'${text}` : text
+  return `"${safe.replaceAll('"', '""')}"`
+}
 
 export function salesInvoiceReportCsv(rows: readonly SalesInvoiceReportRow[]): string {
-  const header = ['التاريخ', 'رقم الفاتورة', 'المرجع', 'الطرف', 'نوع الطرف', 'الدفع', 'عدد البنود', 'الإجمالي', 'المدفوع', 'المتبقي', 'الضريبة', 'الحالة', 'القيد', 'ملاحظات']
+  const header = ['التاريخ (دون تسويات أو مرتجعات لاحقة)', 'رقم الفاتورة', 'المرجع', 'الطرف', 'نوع الطرف', 'الدفع', 'عدد البنود', 'الإجمالي الأصلي (وحدة صغرى)', 'المدفوع وقت الفاتورة (وحدة صغرى)', 'المتبقي وقت الفاتورة (وحدة صغرى)', 'الضريبة (وحدة صغرى)', 'حالة الدفع وقت الفاتورة', 'القيد', 'ملاحظات']
   const body = rows.map((row) => [
     row.date.slice(0, 10), row.invoiceNumber, row.refCode, row.partyName, row.partyKindLabel,
     row.paymentLabel, row.itemCount, row.totalMinor, row.paidMinor, row.dueMinor, row.taxMinor,
@@ -346,7 +351,7 @@ export function salesInvoiceReportCsv(rows: readonly SalesInvoiceReportRow[]): s
 }
 
 export function purchaseInvoiceReportCsv(rows: readonly PurchaseInvoiceReportRow[]): string {
-  const header = ['التاريخ', 'رقم الفاتورة', 'المرجع', 'المورد', 'فاتورة المورد', 'الاستحقاق', 'حالة الاستلام', 'الإجمالي', 'مستحق المورد', 'المدفوع', 'المتبقي', 'الحالة', 'القيد', 'ملاحظات']
+  const header = ['التاريخ (دون تسويات أو مرتجعات لاحقة)', 'رقم الفاتورة', 'المرجع', 'المورد', 'فاتورة المورد', 'الاستحقاق', 'حالة الاستلام', 'الإجمالي الأصلي (وحدة صغرى)', 'مستحق المورد الأصلي (وحدة صغرى)', 'المدفوع وقت الفاتورة (وحدة صغرى)', 'المتبقي وقت الفاتورة (وحدة صغرى)', 'حالة الدفع وقت الفاتورة', 'القيد', 'ملاحظات']
   const body = rows.map((row) => [
     row.date.slice(0, 10), row.invoiceNumber, row.refCode, row.supplierName, row.supplierInvoiceNumber,
     row.dueDate, row.receiptStatusLabel, row.totalMinor, row.supplierDueMinor, row.paidMinor,

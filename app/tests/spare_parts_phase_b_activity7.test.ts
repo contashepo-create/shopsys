@@ -50,7 +50,7 @@ describe('سد فجوة فورية #3 — النشاط #7 (قطع غيار): ا�
     ({ itemId, nameAr: `صنف ${itemId}`, qty, unitPriceMinor, unitCostMinor, discountPercent: 0 }) as unknown as import('../src/core/pos.ts').CartLine
   const totalsOf = (lines: ReturnType<typeof line>[]) => {
     const gross = lines.reduce((a, l: any) => a + l.unitPriceMinor * l.qty, 0)
-    return { grossMinor: gross, discountMinor: 0, netMinor: gross, taxBaseMinor: gross, taxMinor: 0, totalMinor: gross, cogsMinor: 0 }
+    return { grossMinor: gross, discountMinor: 0, netMinor: gross, taxBaseMinor: gross, taxMinor: 0, totalMinor: gross, cogsMinor: lines.reduce((sum, l) => sum + l.unitCostMinor * l.qty, 0) }
   }
 
   it('يجمع الإيراد/الربح لكل درجة على حدة ويرتب تنازلياً بالإيراد', () => {
@@ -201,7 +201,7 @@ describe('سد فجوة مستقبلية #3 — النشاط #7 (قطع غيار
     expect(msg).toContain('سامي')
     expect(msg).toContain('طرمبة بنزين')
     expect(msg).toContain('CPO-0001')
-    const link = waChatLink('01012345678', msg)
+    const link = waChatLink('01012345678', msg, 'EG')
     expect(link).toMatch(/^https:\/\/wa\.me\/201012345678\?text=/)
   })
 })

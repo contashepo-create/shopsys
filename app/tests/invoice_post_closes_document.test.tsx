@@ -56,7 +56,9 @@ function seedCustomer(nameAr: string) {
 /** فاتورة مقاولات/بضاعة محضّرة مسبقاً: البنود والعميل يُعبَّآن من الواصف كما في الواقع */
 async function renderInvoice(kind: 'tab' | 'window') {
   seq += 1
-  const item = seedItem(`${kind}-${seq}-${Date.now().toString(36)}`)
+  // Base-36 timestamps can contain "x64", interpreted as a smart quantity
+  // by the item picker. Use decimal digits so this close test adds one unit.
+  const item = seedItem(`${kind}-${seq}-${Date.now()}`)
   const customer = seedCustomer(`عميل ${kind} ${seq} ${Date.now().toString(36)}`)
   const props = { prefill: { lines: [{ itemId: item.id, qty: 1 }] } }
   let id: string
@@ -83,6 +85,7 @@ async function renderInvoice(kind: 'tab' | 'window') {
     fireEvent.doubleClick(itemOption)
   }
   await waitFor(() => expect(document.querySelectorAll('[data-entry-row]').length).toBe(1), { timeout: 5000 })
+  expect((document.querySelector('[data-entry-row] input') as HTMLInputElement).value).toBe('1')
   /* اختيار العميل (الفاتورة المعبأة مسبقاً آجلة) + كتابة ملاحظة ⇒ مستند متّسخ */
   const customerInput = document.querySelector('[aria-label="بحث العميل — F4"]') as HTMLInputElement
   fireEvent.change(customerInput, { target: { value: customer.nameAr } })

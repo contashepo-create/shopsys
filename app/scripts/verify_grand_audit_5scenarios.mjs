@@ -215,7 +215,7 @@ assert.equal(bal('1105'), 110_000)
 ok('محتجز الضمان 10٪ مدين 1105 (لن يظهر إيراداً مبكراً)')
 
 // تكلفة نقدية بعزل ضريبة المدخلات: 100k صافي + 15k ضريبة
-st().addProjectCost({ projectId: proj.id, kind: 'materials', amountMinor: 100_000, inputVatMinor: 15_000, payment: 'cash', description: 'حديد', treasury: '1102' })
+st().addProjectCost({ projectId: proj.id, kind: 'materials', amountMinor: 100_000, inputVatMinor: 15_000, invoiceRef: 'STEEL-1', confirmRecoverableVat: true, payment: 'cash', description: 'حديد', treasury: '1102' })
 core('S2 تكلفة بعزل ضريبة')
 const profitNow = st().getProjectProfit(proj.id)
 assert.equal(profitNow.costsMinor, 100_000)

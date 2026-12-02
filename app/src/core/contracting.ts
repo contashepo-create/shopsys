@@ -12,12 +12,16 @@
  * - إفراج محتجز: 1101 ← 1105
  */
 import { addCalendarMonths } from './time.ts'
-import type { Minor } from './money.ts'
+import { isValidExpiryDate } from './batches.ts'
+import { addMinor, type Minor } from './money.ts'
 import { assertBalanced, type JournalLine } from './ledger.ts'
 import { creditedProjectRetention } from './projectExtractNet.ts'
 import { FinancialDataReviewError } from './financialDataReview.ts'
+import type { CustomerContactEvent } from './customerProfile.ts'
 
 export type ProjectStatus = 'active' | 'completed'
+/** حالة التنفيذ مستقلة عن الإقفال المالي وتحصيل المحتجز. */
+export type ProjectOperationalStatus = 'running' | 'on_hold' | 'cancelled' | 'finished'
 
 export interface LegacyCustomerReviewEvidence { description: string; amountMinor: Minor }
 
@@ -39,12 +43,17 @@ export interface Project {
   clientName: string
   /** المستخلصات تُنسب لكشف هذا العميل؛ null يعني أن المشروع بلا ربط. */
   clientId: number | null
+  /** لقطات بيانات التواصل عند إنشاء الربط أو تغييره؛ لا تُستنتج للمشاريع القديمة. */
+  customerContactHistory?: CustomerContactEvent[]
   /** مراجعة صريحة لربط ذمة تاريخية يتيمة؛ لا تُنشئ قيداً ولا تحصيلاً. */
   legacyCustomerResolution?: { customerId: number; previousCustomerId?: number | null; dueMinor: Minor; extractIds: number[]; at: string; by: string; reason: string; balanceBeforeMinor?: Minor; balanceAfterMinor?: Minor; documents?: LegacyCustomerReviewDocument[]; evidence?: LegacyCustomerReviewEvidence[] }
   contractValueMinor: Minor // قيمة العقد (استرشادية للتقدم)
   retentionPercent: number // نسبة محتجز ضمان الأعمال من كل مستخلص
   startDate: string // YYYY-MM-DD
   status: ProjectStatus
+  /** غياب الحقل في المشروع القديم يعني جاري؛ لا يغير الحالة المالية. */
+  operationalStatus?: ProjectOperationalStatus
+  operationalStatusHistory?: { from: ProjectOperationalStatus; to: ProjectOperationalStatus; reason: string; at: string; by: string }[]
   /** وقت إقفال النظام الفعلي عند تحصيل المحتجز؛ قد لا يوجد في المشاريع القديمة. */
   completedAt?: string
   notes: string
@@ -73,16 +82,13 @@ export function validateProject(p: Pick<Project, 'nameAr' | 'contractValueMinor'
   return errors
 }
 
-/**
- * تاريخ استحقاق الإفراج عن المحتجز = التسليم الفعلي + فترة الضمان (سد فجوة
- * تقرير النشاط #11 — لا مرجعية زمنية كانت موجودة لتذكير صاحب القرار).
- * null لو لا تاريخ تسليم أو لا فترة ضمان مُسجَّلة.
- */
+/** نهاية تقويمية استرشادية فقط: لا تثبت التسليم أو حق التحصيل التعاقدي. */
 export function retentionReleaseDueDate(p: Pick<Project, 'actualHandoverDate' | 'defectsLiabilityMonths'>): string | null {
-  if (!p.actualHandoverDate || !p.defectsLiabilityMonths || p.defectsLiabilityMonths <= 0) return null
-  const handover = p.actualHandoverDate.slice(0, 10)
-  if (Number.isNaN(new Date(`${handover}T00:00:00Z`).getTime())) return null
-  return addCalendarMonths(handover, p.defectsLiabilityMonths)
+  const date = p.actualHandoverDate, months = p.defectsLiabilityMonths
+  // Date.UTC يعيد تفسير السنوات 0–99 كـ1900–1999؛ لا نخمّن تاريخاً تاريخياً هنا.
+  if (typeof date !== 'string' || !isValidExpiryDate(date) || Number(date.slice(0, 4)) < 100 || typeof months !== 'number' || !Number.isInteger(months) || months < 0 || months > 1200) return null
+  const result = addCalendarMonths(date, months)
+  return isValidExpiryDate(result) ? result : null
 }
 
 export interface RetentionDueWarning {
@@ -93,50 +99,50 @@ export interface RetentionDueWarning {
   remainingRetentionMinor: Minor
 }
 
-/**
- * مشروعات تستحق أو اقتربت من استحقاق الإفراج عن محتجزها المتبقي — يُغذّي
- * جرس التنبيهات المركزي (سد فجوة تقرير النشاط #11 — Immediate #3).
- * remainingRetentionMinor بالخارج محسوبة من فروق extracts.retentionMinor −
- * retentionReleases (نفس حساب releaseRetention في المتجر) — تُمرَّر جاهزة.
- */
-export function retentionDueWarnings(
-  projects: readonly (Pick<Project, 'id' | 'nameAr' | 'actualHandoverDate' | 'defectsLiabilityMonths'>)[],
-  remainingRetentionByProject: (projectId: number) => Minor,
-  todayIso: string,
-  warnDays = 30,
-): RetentionDueWarning[] {
-  const today = todayIso.slice(0, 10)
-  const todayMs = Date.parse(`${today}T00:00:00Z`)
-  const out: RetentionDueWarning[] = []
-  for (const p of projects) {
-    const dueDate = retentionReleaseDueDate(p)
-    if (!dueDate) continue
-    const remaining = remainingRetentionByProject(p.id)
-    if (remaining <= 0) continue
-    const daysLeft = Math.round((Date.parse(`${dueDate}T00:00:00Z`) - todayMs) / 86_400_000)
-    if (daysLeft <= warnDays) out.push({ projectId: p.id, projectNameAr: p.nameAr, dueDate, daysLeft, remainingRetentionMinor: remaining })
-  }
-  return out.sort((a, b) => a.daysLeft - b.daysLeft)
-}
+type RetentionProject = Pick<Project, 'id' | 'nameAr' | 'actualHandoverDate' | 'defectsLiabilityMonths'>
+type RetentionReviewProject = { projectId: number; projectNameAr: string }
 
-/** تنبيه المراجعة لا يخمّن قيمة المحتجز ولا يعطّل تنبيهات المشاريع السليمة. */
-export function retentionWarningsWithReview(
-  projects: readonly (Pick<Project, 'id' | 'nameAr' | 'actualHandoverDate' | 'defectsLiabilityMonths'>)[],
+/** تاريخ نهاية الضمان المدخل مؤشر لا إثبات استحقاق؛ القيم المالية مصدرها المستدعي. */
+export function retentionDueWarnings(
+  projects: readonly RetentionProject[],
   remaining: (projectId: number) => Minor,
   todayIso: string,
   warnDays = 30,
-): { due: RetentionDueWarning[]; review: { projectId: number; projectNameAr: string }[] } {
-  const review: { projectId: number; projectNameAr: string }[] = []
-  const byId = new Map(projects.map(project => [project.id, project]))
-  const due = retentionDueWarnings(projects, id => {
-    try { return remaining(id) } catch (error) {
-      if (!(error instanceof FinancialDataReviewError)) throw error
-      const project = byId.get(id)!
-      review.push({ projectId: id, projectNameAr: project.nameAr })
-      return 0 // استبعاد التنبيه المالي فقط، وليس اعتماد رصيد صفري
+  reviewSink?: { review: RetentionReviewProject[]; scheduleReview: RetentionReviewProject[] },
+): RetentionDueWarning[] {
+  const due: RetentionDueWarning[] = []
+  const today = typeof todayIso === 'string' ? todayIso.slice(0, 10) : ''
+  const validToday = isValidExpiryDate(today) && Number.isSafeInteger(warnDays) && warnDays >= 0
+  for (const project of projects) {
+    const ref = { projectId: project.id, projectNameAr: project.nameAr }
+    let amount: number
+    try {
+      amount = remaining(project.id)
+      if (!Number.isSafeInteger(amount) || amount < 0) throw new FinancialDataReviewError('محتجز المشروع')
+    } catch (error) {
+      if (!(error instanceof FinancialDataReviewError) || !reviewSink) throw error
+      reviewSink.review.push(ref)
+      continue
     }
-  }, todayIso, warnDays)
-  return { due, review }
+    if (amount === 0) continue
+    const dueDate = retentionReleaseDueDate(project)
+    if (!dueDate || !validToday) { reviewSink?.scheduleReview.push(ref); continue }
+    const daysLeft = Math.round((Date.parse(`${dueDate}T00:00:00Z`) - Date.parse(`${today}T00:00:00Z`)) / 86_400_000)
+    if (daysLeft <= warnDays) due.push({ ...ref, dueDate, daysLeft, remainingRetentionMinor: amount })
+  }
+  return due.sort((a, b) => a.daysLeft - b.daysLeft)
+}
+
+/** يفحص كل المشاريع حتى لو كان تاريخ التسليم مجهولاً؛ لا يحوّل فشل الأدلة إلى رصيد صفر. */
+export function retentionWarningsWithReview(
+  projects: readonly RetentionProject[],
+  remaining: (projectId: number) => Minor,
+  todayIso: string,
+  warnDays = 30,
+): { due: RetentionDueWarning[]; review: RetentionReviewProject[]; scheduleReview: RetentionReviewProject[] } {
+  const sink: { review: RetentionReviewProject[]; scheduleReview: RetentionReviewProject[] } = { review: [], scheduleReview: [] }
+  const due = retentionDueWarnings(projects, remaining, todayIso, warnDays, sink)
+  return { due, ...sink }
 }
 
 /**
@@ -298,12 +304,21 @@ export function projectProfit(
   costs: readonly { kind: CostKind; amountMinor: Minor }[],
   releasedRetentionMinor: Minor,
 ): ProjectProfit {
-  const extracted = extracts.reduce((a, e) => a + e.grossMinor, 0)
-  const retained = extracts.reduce((a, e) => a + e.retentionMinor, 0)
+  let extracted: number, retained: number, total = 0, profit: number
   const byKind: Record<CostKind, Minor> = { materials: 0, labor: 0, equipment: 0, subcontract: 0, other: 0 }
-  let total = 0
-  for (const c of costs) { byKind[c.kind] += c.amountMinor; total += c.amountMinor }
-  const profit = extracted - total
+  try {
+    extracted = extracts.reduce((a, e) => addMinor(a, e.grossMinor), 0)
+    retained = extracts.reduce((a, e) => addMinor(a, e.retentionMinor), 0)
+    for (const c of costs) {
+      if (!(c.kind in byKind)) throw new Error('تصنيف تكلفة غير صالح')
+      byKind[c.kind] = addMinor(byKind[c.kind], c.amountMinor)
+      total = addMinor(total, c.amountMinor)
+    }
+    profit = addMinor(extracted, -total)
+    addMinor(retained, -releasedRetentionMinor)
+  } catch {
+    throw new FinancialDataReviewError('تكاليف وربحية المشروع', 'قيمة غير صحيحة أو مجموع خارج النطاق الآمن')
+  }
   return {
     extractedMinor: extracted,
     costsMinor: total,
@@ -439,6 +454,8 @@ export interface Quotation {
   clientName: string
   /** ربط إداري بسجل العميل — لا أثر محاسبياً (الذمة من الفاتورة فقط) */
   clientId: number | null
+  /** لقطات جهة التواصل وقت إنشاء الربط أو تغييره، وليست بطاقة العميل الحالية. */
+  customerContactHistory?: CustomerContactEvent[]
   titleAr: string
   date: string
   validUntil: string
@@ -615,27 +632,26 @@ export function budgetVarianceReport(
 ): { rows: BudgetVarianceRow[]; totalBudgetMinor: Minor; totalActualMinor: Minor } {
   const kinds: CostKind[] = ['materials', 'labor', 'equipment', 'subcontract', 'other']
   const rows: BudgetVarianceRow[] = []
-  for (const kind of kinds) {
-    const budget = budgets.filter((b) => b.kind === kind).reduce((a, b) => a + b.amountMinor, 0)
-    const actual = costs.filter((c) => c.kind === kind).reduce((a, c) => a + c.amountMinor, 0)
-    if (budget === 0 && actual === 0) continue
-    const usage = budget > 0 ? Math.round((actual / budget) * 100) : 0
-    rows.push({
-      kind, budgetMinor: budget, actualMinor: actual,
-      varianceMinor: budget - actual,
-      usagePercent: usage,
-      /*
-       * بلا موازنة مُدخلة (صفر) ⇒ لا مقارنة ولا تجاوز: المالك يريد ألا يظهر أي
-       * إشعار موازنة قبل أن يكتب رقماً. المقارنة تبدأ فقط عند كتابة رقم أكبر من صفر.
-       */
-      status: budget <= 0 ? 'no-budget' : actual > budget ? 'over' : usage >= 85 ? 'warning' : 'ok',
-    })
-  }
-  return {
-    rows,
-    totalBudgetMinor: rows.reduce((a, r) => a + r.budgetMinor, 0),
-    totalActualMinor: rows.reduce((a, r) => a + r.actualMinor, 0),
-  }
+  try {
+    if (budgets.some(b => !kinds.includes(b.kind) || !Number.isSafeInteger(b.amountMinor) || b.amountMinor < 0) || costs.some(c => !kinds.includes(c.kind) || !Number.isSafeInteger(c.amountMinor))) throw new Error('بند غير صالح')
+    for (const kind of kinds) {
+      const budget = budgets.filter((b) => b.kind === kind).reduce((a, b) => addMinor(a, b.amountMinor), 0)
+      const actual = costs.filter((c) => c.kind === kind).reduce((a, c) => addMinor(a, c.amountMinor), 0)
+      if (budget === 0 && actual === 0) continue
+      const usage = budget > 0 ? Math.round((actual / budget) * 100) : 0
+      rows.push({
+        kind, budgetMinor: budget, actualMinor: actual,
+        varianceMinor: addMinor(budget, -actual),
+        usagePercent: usage,
+        // بلا موازنة موجبة لا مقارنة ولا إشعار، وفق قرار المالك.
+        status: budget <= 0 ? 'no-budget' : actual > budget ? 'over' : usage >= 85 ? 'warning' : 'ok',
+      })
+    }
+    const totalBudgetMinor = rows.reduce((a, r) => addMinor(a, r.budgetMinor), 0)
+    const totalActualMinor = rows.reduce((a, r) => addMinor(a, r.actualMinor), 0)
+    addMinor(totalBudgetMinor, -totalActualMinor) // يستخدم الإجمالي في الواجهة لحساب الانحراف.
+    return { rows, totalBudgetMinor, totalActualMinor }
+  } catch { throw new FinancialDataReviewError('موازنة المشروع', 'المبالغ أو المجاميع غير صالحة') }
 }
 
 export type ChangeOrderStatus = 'draft' | 'approved' | 'invoiced' | 'rejected'

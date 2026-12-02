@@ -2,7 +2,7 @@
 import type { SourceType } from './ledger.ts'
 
 export const SOURCE_TYPE_VALUES = [
-  'sale', 'sale_return', 'purchase', 'purchase_return', 'wallet_service',
+  'sale', 'sale_return', 'purchase', 'purchase_return', 'purchase_expense_cancel', 'wallet_service',
   'receipt_voucher', 'payment_voucher', 'adjustment', 'payroll', 'rental_contract',
   'logistics_trip', 'maintenance_ticket', 'trade_in', 'lab_order', 'lab_commission',
   'lab_commission_payout', 'clinic_visit', 'project_extract', 'project_cost',
@@ -30,6 +30,7 @@ export const SOURCE_REFERENCE_COLLECTIONS = {
   sale_return: 'saleReturns',
   purchase: 'purchases',
   purchase_return: 'purchaseReturns',
+  purchase_expense_cancel: 'purchaseExpensePayables',
   payroll: 'payrollRuns',
   logistics_trip: 'trips',
   rental_contract: 'rentalContracts',

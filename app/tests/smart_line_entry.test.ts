@@ -22,4 +22,15 @@ describe('الإدخال الذكي في خلية الصنف', () => {
   it('يقبل الفاصلة العشرية', () => {
     expect(parseSmartEntry('جبن*1,5@120')).toEqual({ term: 'جبن', qty: 1.5, price: 120 })
   })
+  it('لا يفسر x داخل اسم أو كود لاتيني ككمية', () => {
+    for (const term of ['صنف window-2-mx64dq0q', 'BOX64', '2x4', 'SKUx3', 'x64abc']) {
+      expect(parseSmartEntry(term)).toEqual({ term })
+    }
+  })
+  it('يقبل الكمية الصريحة بعد العربية أو مسافة ونجمة بعد رمز لاتيني', () => {
+    expect(parseSmartEntry('شايx3')).toEqual({ term: 'شاي', qty: 3 })
+    expect(parseSmartEntry('SKU x3')).toEqual({ term: 'SKU', qty: 3 })
+    expect(parseSmartEntry('SKU*3')).toEqual({ term: 'SKU', qty: 3 })
+    expect(parseSmartEntry('SKU×3@5')).toEqual({ term: 'SKU', qty: 3, price: 5 })
+  })
 })

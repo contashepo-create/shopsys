@@ -33,7 +33,7 @@ check('الجسر: shopsysPdfShare مكشوف للعارض بأمان (contextBr
 
 /* ─── النواة الموحدة: أرقام وروابط وأسماء ملفات ─── */
 const wa = read('src/core/whatsapp.ts')
-check('النواة: تطبيع الرقم المصري والدولي (0→2 · 00 تُقشر) — نمط المواعيد نفسه', wa.includes('`2${digits}`') && wa.includes('digits.slice(2)'))
+check('النواة: تطبيع حسب بلد المنشأة أو رقم دولي صريح بلا افتراض مصر', wa.includes('return documentWaPhone(phone, countryCode)') && wa.includes('digits.slice(2)') && wa.includes('CALLING_CODES[countryCode]'))
 check('النواة: بلا رقم يفتح قائمة اختيار الجهة بدل الفشل الصامت', wa.includes('https://wa.me/?text='))
 check('النواة: أسماء الملفات لاتينية آمنة للمشاركة (بلا عربية/مسافات/رموز)', wa.includes('replace(/[^A-Za-z0-9._-]+/g'))
 
@@ -52,7 +52,7 @@ check('⑤ مرتجع المبيعات: زر داخل مودال القوالب 
 const preturns = read('src/ui/pages/PurchaseReturnsPage.tsx')
 check('⑤ مرتجع المشتريات: زر داخل مودال القوالب بهاتف المورد', preturns.includes('whatsappPurchaseReturn(printTarget, t)') && preturns.includes('suppliers.find((s) => s.id === orig.supplierId)?.phone ?? \'\''))
 const quotes = read('src/ui/pages/QuotationsPage.tsx')
-check('⑤ عرض السعر: زر واتساب PDF — بلا رقم محفوظ يفتح قائمة اختيار الجهة', quotes.includes('onWhatsappPdf={() =>') && quotes.includes("partyPhone: ''"))
+check('⑤ عرض السعر: زر واتساب PDF بهاتف العميل المرتبط، وبلا رقم يفتح اختيار الجهة', quotes.includes('onWhatsappPdf={() =>') && quotes.includes("partyPhone: selectedClient?.phone ?? ''") && share.includes('documentWaPhone(partyPhone, args.countryCode)'))
 
 const frame = read('src/ui/components/InvoicePOSFrame.tsx')
 check('الإطار: زر «واتساب PDF» بجوار تصدير PDF (prop اختياري لا يكسر بقية الشاشات)', frame.includes('onWhatsappPdf?: () => void') && frame.includes('واتساب PDF'))

@@ -41,7 +41,7 @@ const winch = S().addProjectExpenseCategory('إيجار ونش برجي', 'equip
 // مستند مصروف متعدد البنود (بندان) بأثر رجعي وسداد مختلط
 S().addProjectCost({
   projectId: prj.id, payment: 'mixed',
-  supplierId: supplier.id, invoiceRef: 'فاتورة 77/2026', date: '2026-10-05',
+  supplierId: supplier.id, invoiceRef: 'فاتورة 77/2026', confirmRecoverableVat: true, date: '2026-10-05',
   lines: [
     { description: 'إيجار ونش برجي شهر أكتوبر', kind: 'equipment', categoryId: winch.id, qty: 1, unitPriceMinor: 5000000, vatPercent: 14, taxMode: 'exclusive' },
     { description: 'سولار', kind: 'materials', qty: 200, unitPriceMinor: 1500, vatPercent: 14, taxMode: 'inclusive' },

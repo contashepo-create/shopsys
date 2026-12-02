@@ -1,3 +1,4 @@
+import { WhatsappIcon } from '../components/WhatsappIcon.tsx'
 /**
  * فواتير الشراء — مع مصاريف الشراء الموزعة (Landed Cost)
  * (ملاحظة المالك المعتمدة):
@@ -5,7 +6,7 @@
  * - الترحيل يحدّث تكلفة الأصناف بالمتوسط المرجح ويزيد المخزون
  */
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Plus, Trash2, Receipt, TruckIcon, Eye, BookOpenText, Pencil, History, Printer, MoreHorizontal, MessageCircle } from 'lucide-react'
+import { Plus, Trash2, Receipt, TruckIcon, Eye, BookOpenText, Pencil, History, Printer, MoreHorizontal } from 'lucide-react'
 import { useNavigate } from 'react-router-dom'
 import { useDataStore, useRawDataStore, type PurchaseInvoice, type PurchaseExpense } from '../../data/repo.ts'
 import { withInvoiceCommitLock } from '../../data/invoiceCommitLock.ts'
@@ -75,6 +76,7 @@ function lineVatMinorFor(line: DraftLine, decimals: number, effectivePercent: nu
 
 export function PurchasesPage() {
   const { items, suppliers, purchases, purchaseExpensePayables, settlePurchaseExpensePayable, journal, projects, costCenters, expenseTemplates, addExpenseTemplate, treasuries, vehicles, custodyFiles, employees, warehouses, categories, advancedInvoiceDrafts, deleteAdvancedInvoiceDraft, addItem, postPurchase, addLatePurchaseExpense, editPurchase, getSupplierBalance, appUsers, currentUserId } = useDataStore()
+  const cancelledExpensePayableIds = useMemo(() => new Set(journal.filter(entry => entry.sourceType === 'purchase_expense_cancel').map(entry => entry.sourceId)), [journal])
   const { setup, activatedPayload, trialStartedAt, lastSeenAt, receipt, einvoice, deviceFlags, scaleRules } = useAppStore()
   const navigate = useNavigate()
   const goTo = (path: string) => { if (!guardNavigation(() => navigate(path))) navigate(path) }
@@ -126,7 +128,37 @@ export function PurchasesPage() {
   const [printTarget, setPrintTarget] = useState<PurchaseInvoice | null>(null)
   const [payableAmount, setPayableAmount] = useState('')
   const [payableTreasury, setPayableTreasury] = useState('1101')
-  const settleExpensePayable = (id: number, remaining: number) => { try { const amount = payableAmount.trim() ? toMinor(payableAmount, cur.decimals) : remaining; settlePurchaseExpensePayable({ payableId: id, amountMinor: amount, treasury: payableTreasury, date: today }); setPayableAmount(''); toast.show('تم سداد الاستحقاق وإنشاء سند الصرف والقيد ✓') } catch (error) { toast.show((error as Error).message, 'error') } }
+  const [cancelExpenseId, setCancelExpenseId] = useState<number | null>(null)
+  const [cancelEvidence, setCancelEvidence] = useState('')
+  const [cancelReason, setCancelReason] = useState('')
+  const [cancelConfirmed, setCancelConfirmed] = useState(false)
+  const [expenseBusy, setExpenseBusy] = useState(false)
+  const expenseBusyRef = useRef(false)
+  const expenseSession = () => { const state = useRawDataStore.getState(); return JSON.stringify([state.currentUserId, state.activeBranchId, state.loggedOut]) }
+  const settleExpensePayable = (id: number, remaining: number) => {
+    if (expenseBusyRef.current) return
+    let amount: number
+    try { amount = payableAmount.trim() ? toMinor(payableAmount, cur.decimals) : remaining } catch (error) { toast.show(error instanceof Error ? error.message : 'مبلغ غير صالح', 'error'); return }
+    expenseBusyRef.current = true; setExpenseBusy(true)
+    const scope = expenseSession(); let committed = false
+    void withInvoiceCommitLock(async () => { await useRawDataStore.persist.rehydrate() }, () => {
+      if (expenseSession() !== scope) throw new Error('تغير المستخدم أو الفرع أثناء انتظار الترحيل')
+      settlePurchaseExpensePayable({ payableId: id, amountMinor: amount, treasury: payableTreasury, date: today }); committed = true
+    }).then(() => { setPayableAmount(''); toast.show('تم سداد الاستحقاق وإنشاء سند الصرف والقيد ✓') })
+      .catch((error: unknown) => toast.show(committed ? 'سُجل السداد محلياً لكن تعذر تأكيد حفظه؛ راجع الاستحقاق قبل إعادة المحاولة' : error instanceof Error ? error.message : 'تعذر سداد الاستحقاق', 'error'))
+      .finally(() => { expenseBusyRef.current = false; setExpenseBusy(false) })
+  }
+  const cancelExpense = () => {
+    if (cancelExpenseId == null || expenseBusyRef.current) return
+    expenseBusyRef.current = true; setExpenseBusy(true)
+    const scope = expenseSession(); let committed = false
+    void withInvoiceCommitLock(async () => { await useRawDataStore.persist.rehydrate() }, () => {
+      if (expenseSession() !== scope) throw new Error('تغير المستخدم أو الفرع أثناء انتظار الترحيل')
+      useRawDataStore.getState().cancelPurchaseExpensePayable({ payableId: cancelExpenseId, evidenceReference: cancelEvidence, reason: cancelReason, confirmed: cancelConfirmed }); committed = true
+    }).then(() => { setCancelExpenseId(null); setCancelEvidence(''); setCancelReason(''); setCancelConfirmed(false); toast.show('سُجل إلغاء الاستحقاق بقيد مستقل؛ لم يُسجّل قبض نقدي') })
+      .catch((error: unknown) => toast.show(committed ? 'سُجل الإلغاء محلياً لكن تعذر تأكيد حفظه؛ راجع القيد قبل إعادة المحاولة' : error instanceof Error ? error.message : 'تعذر إلغاء المصروف', 'error'))
+      .finally(() => { expenseBusyRef.current = false; setExpenseBusy(false) })
+  }
 
   /** نموذج طباعة فاتورة الشراء: سطور بسعر المورد + إبراز المصاريف المحملة */
   /** نموذج الطباعة لفاتورة شراء — يُستعمل للطباعة وللإرسال عبر واتساب */
@@ -164,7 +196,7 @@ export function PurchasesPage() {
     const party = purchaseWaParty(inv.supplierId, suppliers)
     if (!party?.phone) return toast.show('لا يوجد رقم مسجّل لهذا المورد في بطاقته', 'error')
     const documentSettings = resolveDocumentPrintSettings(inv)
-    shareDocPdfViaWhatsapp({ model: buildPurchaseModel(inv), cur, settings: documentSettings.receipt, template: 'a4', docLabel: 'فاتورة شراء', docNumber: inv.invoiceNumber, partyPhone: party.phone, shopName: documentSettings.setup.shopName, toast })
+    shareDocPdfViaWhatsapp({ model: buildPurchaseModel(inv), cur, settings: documentSettings.receipt, template: 'a4', docLabel: 'فاتورة شراء', docNumber: inv.invoiceNumber, partyPhone: party.phone, countryCode: documentSettings.setup.countryCode, shopName: documentSettings.setup.shopName, toast })
   }
   const [supplierId, setSupplierId] = useState(0)
   const [partyEditorOpen, setPartyEditorOpen] = useState(false)
@@ -514,13 +546,12 @@ export function PurchasesPage() {
     })
     committedInvoiceNumber = inv.invoiceNumber
     postedQuickSignature.current = attemptSignature
-    toast.show(`رُحّلت الفاتورة ${inv.invoiceNumber} — تحدثت تكلفة الأصناف بالمتوسط المرجح ✓`)
     return true
     } catch (e) {
       toast.show((e as Error).message, 'error')
       return false
     }
-    }).then((completed) => { if (completed) { unsaved.markClean(); setOpen(false) } })
+    }).then((completed) => { if (completed) { toast.show(`رُحّلت الفاتورة ${committedInvoiceNumber} — تحدثت تكلفة الأصناف بالمتوسط المرجح ✓`); unsaved.markClean(); setOpen(false) } })
       .catch((e: unknown) => {
         const detail = e instanceof Error ? e.message : 'تعذّر تأمين حفظ الفاتورة'
         toast.show(committedInvoiceNumber ? `تم ترحيل الفاتورة ${committedInvoiceNumber} لكن ${detail}؛ أعد المحاولة بالقيم نفسها أو راجع الفاتورة قبل إغلاق الإدخال` : detail, 'error')
@@ -536,7 +567,7 @@ export function PurchasesPage() {
           💡 الترحيل يوزع مصاريف الشراء على الأصناف (حسب القيمة أو الكمية لكل مصروف) ثم يحدّث
           تكلفة كل صنف <b>بالمتوسط المرجح المتحرك</b> ويزيد رصيد المخزون.
         </p>
-        {purchaseExpensePayables.some(p=>p.status!=='paid')&&<div className="text-[11px] font-bold text-violet-600 mt-1">استحقاقات جهات أخرى: {purchaseExpensePayables.filter(p=>p.status!=='paid').length} · متبقي {fmt(purchaseExpensePayables.filter(p=>p.status!=='paid').reduce((s,p)=>s+p.amountMinor-p.paidMinor,0))}</div>}</div>
+        {purchaseExpensePayables.some(p=>p.status!=='paid'&&!cancelledExpensePayableIds.has(p.id))&&<div className="text-[11px] font-bold text-violet-600 mt-1">استحقاقات جهات أخرى: {purchaseExpensePayables.filter(p=>p.status!=='paid'&&!cancelledExpensePayableIds.has(p.id)).length} · متبقي {fmt(purchaseExpensePayables.filter(p=>p.status!=='paid'&&!cancelledExpensePayableIds.has(p.id)).reduce((s,p)=>s+p.amountMinor-p.paidMinor,0))}</div>}</div>
         <div className="flex gap-2"><Btn variant="ghost" onClick={openNew} disabled={items.length === 0}><span className="flex items-center gap-1.5"><Plus size={15} /> إدخال سريع</span></Btn><Btn shortcut="F3" onClick={() => navigate('/purchases/invoices/new')} disabled={items.length === 0}><span className="flex items-center gap-1.5"><Plus size={15} /> فاتورة شراء</span></Btn></div>
       </div>
 
@@ -615,11 +646,8 @@ export function PurchasesPage() {
                       <button onClick={() => openEdit(p)} title={editPolicy.reasonAr} className="p-2 rounded-lg text-slate-400 hover:text-amber-600 hover:bg-amber-500/10 transition-all duration-200 hover:scale-110">
                         <Pencil size={15} />
                       </button>
-                    ) : (
-                      <button onClick={() => navigate('/purchases/returns')} title="إشعار مدين على المورد — الفاتورة الإلكترونية مفعلة فلا تعديل؛ التصحيح بمرتجع شراء رسمي" className="p-2 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-500/10 transition-all duration-200 hover:scale-110">
-                        <Receipt size={15} />
-                      </button>
-                    )}
+                    ) : null}
+                    <button type="button" onClick={() => navigate(`/purchases/returns?purchase=${p.id}`)} aria-label={`تصحيح فاتورة الشراء ${p.invoiceNumber} بمرتجع`} title="تصحيح الفاتورة بمرتجع شراء — يبقى المستند الأصلي وسجله" className="p-2 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-500/10 transition-all duration-200 hover:scale-110"><Receipt size={15} /></button>
                     <button onClick={() => setViewing(p)} title="عرض الفاتورة وقيدها" className="p-2 rounded-lg text-slate-400 hover:text-cyan-600 hover:bg-cyan-500/10 transition-all duration-200 hover:scale-110">
                       <Eye size={15} />
                     </button>
@@ -627,7 +655,7 @@ export function PurchasesPage() {
                       const party = purchaseWaParty(p.supplierId, suppliers)
                       return (
                         <button onClick={() => sendPurchaseWhatsapp(p)} disabled={!party?.phone} title={party?.phone ? `إرسال الفاتورة إلى ${party.name} على واتساب (${party.phone})` : 'لا يوجد رقم مسجّل لهذا المورد في بطاقته'} className="p-2 rounded-lg text-slate-400 hover:text-emerald-600 hover:bg-emerald-500/10 transition-all duration-200 hover:scale-110 disabled:cursor-not-allowed disabled:opacity-35">
-                          <MessageCircle size={15} />
+                          <WhatsappIcon size={15} />
                         </button>
                       )
                     })()}
@@ -1042,7 +1070,7 @@ export function PurchasesPage() {
       </Modal>
 
       {/* عرض فاتورة */}
-      <Modal open={!!viewing} onClose={() => setViewing(null)} title={viewing ? `فاتورة ${viewing.invoiceNumber}${viewing.refCode ? ` — ${viewing.refCode}` : ''}` : ''} wide>
+      <Modal open={!!viewing} onClose={() => { setViewing(null); setCancelExpenseId(null); setCancelEvidence(''); setCancelReason(''); setCancelConfirmed(false) }} title={viewing ? `فاتورة ${viewing.invoiceNumber}${viewing.refCode ? ` — ${viewing.refCode}` : ''}` : ''} wide>
         {viewing && (
           <div className="space-y-4 text-sm">
             <div className="flex gap-4 text-[12px] text-slate-500">
@@ -1070,6 +1098,7 @@ export function PurchasesPage() {
                 ))}
               </tbody>
             </table>
+            {viewing.expenses.length > 0 && <p role="note" className="text-xs text-amber-700 dark:text-amber-400">المصاريف تبقى مسجلة؛ لا يثبت تعديل الفاتورة أو مرتجع البضاعة إلغاءها أو استردادها. تغيير مصروف يحتاج تسوية مستقلة ومراجعة مستنداته.</p>}
             {viewing.expenses.length > 0 && (
               <div className="flex flex-wrap gap-1.5">
                 {viewing.expenses.map((e, i) => (
@@ -1082,7 +1111,16 @@ export function PurchasesPage() {
               </div>
             )}
             {viewing.approvedBy&&<div className="text-xs font-bold text-violet-600">اعتماد المصروفات الحساسة: {viewing.approvedBy}</div>}
-            {purchaseExpensePayables.filter(p=>p.purchaseId===viewing.id&&p.status!=='paid').map(payable=>{const remaining=payable.amountMinor-payable.paidMinor;return <div key={payable.id} className="p-3 rounded-xl border border-violet-400/30 bg-violet-500/5 grid md:grid-cols-4 gap-2 items-end"><div><b>{payable.beneficiaryName}</b><div className="text-xs text-slate-500">{payable.description} · متبقي {fmt(remaining)}</div></div><input className={inputCls} value={payableAmount} onChange={e=>setPayableAmount(e.target.value)} placeholder={`كامل ${fmt(remaining)}`}/><TreasuryPicker value={payableTreasury} onChange={setPayableTreasury}/><Btn onClick={()=>settleExpensePayable(payable.id,remaining)} shortcut="F9">سند صرف وإقفال</Btn></div>})}
+            {purchaseExpensePayables.filter(p=>p.purchaseId===viewing.id).map(payable=>{
+              const remaining=payable.amountMinor-payable.paidMinor
+              const cancellation=journal.find(entry=>entry.sourceType==='purchase_expense_cancel'&&entry.sourceId===payable.id)
+              if(cancellation) return <div key={payable.id} className="p-3 rounded-xl border border-emerald-500/30 text-xs"><b>{payable.description} — {payable.beneficiaryName}: أُلغي الاستحقاق</b><div>قيد #{cancellation.entryNumber} · مرجع المستند: {cancellation.purchaseExpenseCancellation?.evidenceReference} · السبب: {cancellation.purchaseExpenseCancellation?.reason} · لم يُسجّل قبض نقدي</div></div>
+              if(payable.status==='paid') return null
+              return <div key={payable.id} className="p-3 rounded-xl border border-violet-400/30 bg-violet-500/5 space-y-2"><div className="grid md:grid-cols-4 gap-2 items-end"><div><b>{payable.beneficiaryName}</b><div className="text-xs text-slate-500">{payable.description} · متبقي {fmt(remaining)}</div></div><input className={inputCls} value={payableAmount} onChange={e=>setPayableAmount(e.target.value)} placeholder={`كامل ${fmt(remaining)}`}/><TreasuryPicker value={payableTreasury} onChange={setPayableTreasury}/><Btn onClick={()=>settleExpensePayable(payable.id,remaining)} disabled={expenseBusy||cancelExpenseId!=null} shortcut="F9">سند صرف وإقفال</Btn></div>
+                <button type="button" className="text-xs font-bold text-rose-600" disabled={expenseBusy} onClick={()=>{setCancelExpenseId(payable.id);setCancelEvidence('');setCancelReason('');setCancelConfirmed(false)}}>تأكيد إلغاء هذا الاستحقاق</button>
+                {cancelExpenseId===payable.id&&<div className="space-y-2 border-t border-violet-400/20 pt-2"><p className="text-xs">متاح فقط لمصروف فترة بلا ضريبة وغير مسدد لجهة مستقلة على حسابي 5108 و2117، دون ارتباط بمشروع أو مركبة أو مركز تكلفة. لا يُسجّل هذا الإجراء استرداداً نقدياً. المصروفات الأخرى تبقى كما هي.</p><Field label="مرجع مستند إلغاء الاستحقاق"><input aria-label="مرجع مستند إلغاء الاستحقاق" className={inputCls} value={cancelEvidence} maxLength={240} onChange={e=>setCancelEvidence(e.target.value)}/></Field><Field label="سبب الإلغاء"><input aria-label="سبب إلغاء الاستحقاق" className={inputCls} value={cancelReason} maxLength={500} onChange={e=>setCancelReason(e.target.value)}/></Field><label className="flex gap-2 text-xs"><input type="checkbox" checked={cancelConfirmed} onChange={e=>setCancelConfirmed(e.target.checked)}/>أؤكد أن الجهة ألغت هذا الاستحقاق فعلياً وأن المرجع يثبت ذلك</label><button type="button" className="px-4 py-2 rounded-xl bg-rose-600 text-white font-bold disabled:opacity-40" onClick={cancelExpense} disabled={expenseBusy||!cancelConfirmed||!cancelEvidence.trim()||!cancelReason.trim()}>تسجيل إلغاء هذا المصروف فقط</button><button type="button" className="px-3 py-2 text-xs" onClick={()=>setCancelExpenseId(null)} disabled={expenseBusy}>تراجع</button></div>}
+              </div>
+            })}
             <div className="flex flex-wrap gap-5 font-bold">
               <span>البضاعة: {fmt(viewing.goodsTotalMinor)}</span>
               <span className="text-amber-600">المصاريف: {fmt(viewing.expensesTotalMinor)}</span>
@@ -1167,7 +1205,7 @@ export function PurchasesPage() {
                   <option value="">🚚 بدون مركز تكلفة مركبة</option>
                   {vehicles.map((v) => <option key={v.id} value={v.id}>🚚 {v.plateNumber} — {v.vehicleType}</option>)}
                 </QuickSelect>
-                <Btn variant="soft" onClick={saveLateExpense} shortcut="F9" disabled={!lateName.trim() || !(Number(lateAmount) > 0) || (latePaidBy === 'payable' && !latePayableName.trim())}>➕ تسجيل المصروف</Btn>
+                <Btn variant="soft" onClick={saveLateExpense} shortcut="F9" disabled={expenseBusy || cancelExpenseId != null || !lateName.trim() || !(Number(lateAmount) > 0) || (latePaidBy === 'payable' && !latePayableName.trim())}>➕ تسجيل المصروف</Btn>
               </div>
             </div>
 

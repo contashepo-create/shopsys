@@ -68,7 +68,7 @@ const cost = S().addProjectCost({
   payment: 'mixed',
   paidMinor: 300000,
   supplierId: supplier.id,
-  date: '2026-09-15',
+  date: '2026-09-15', invoiceRef: 'FUEL-1', confirmRecoverableVat: true,
   lines: [
     { description: 'سولار مولد الموقع — دفعة أسبوعية', kind: 'labor', categoryId: fuel.id, qty: 400, unitPriceMinor: 1750, taxMode: 'exclusive', vatPercent: 14 },
     { description: 'إشراف هندسي على صبة الأسقف', kind: 'materials', categoryId: eng.id, qty: 1, unitPriceMinor: 2500000, taxMode: 'none' },

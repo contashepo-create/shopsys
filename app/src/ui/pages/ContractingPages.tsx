@@ -1,3 +1,6 @@
+import { CustomerQuickPicker } from '../components/CustomerQuickPicker.tsx'
+import { CustomerProfileSummary, DocumentContactSummary } from '../components/CustomerProfileFields.tsx'
+import { projectClosureIndicators, projectSystemStatusLabel, type ProjectClosureContext } from '../../core/projectClosureReview.ts'
 import { FinancialDataReviewError } from '../../core/financialDataReview.ts'
 import { PartyQuickPicker } from '../components/KeyboardPickers.tsx'
 /**
@@ -8,10 +11,11 @@ import { PartyQuickPicker } from '../components/KeyboardPickers.tsx'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { Plus, HardHat, Eye, BookOpenText, Banknote, TrendingUp, Receipt, Hammer, Wallet2, FilePlus2, Printer, HandCoins, Pencil, Trash2, ShoppingCart, Truck, Users2, FileText } from 'lucide-react'
-import { useDataStore, useRawDataStore } from '../../data/repo.ts'
+import { getEffectiveActiveBranch, useDataStore, useRawDataStore } from '../../data/repo.ts'
 import { withInvoiceCommitLock } from '../../data/invoiceCommitLock.ts'
 import { projectExtractFingerprint, ProjectCommitUnconfirmedError, withProjectExtractCommit } from '../../data/projectExtractCommit.ts'
-import type { Project } from '../../core/contracting.ts'
+import { projectCreditFingerprint, withProjectCreditCommit } from '../../data/projectCreditCommit.ts'
+import type { Project, ProjectOperationalStatus } from '../../core/contracting.ts'
 import { effectivePermissionsFor, rolesWithOverrides } from '../../core/permissions.ts'
 import { useAppStore } from '../../stores/app.store.ts'
 import { getCountry } from '../../core/countries.ts'
@@ -42,6 +46,23 @@ import { renderProjectHtml } from '../print/printProject.ts'
 import { renderReportShell, htmlTableHtml, escHtml } from '../../core/reportPrint.ts'
 import { DocSectionHead, DocOutcome } from '../components/DocSection.tsx'
 import { todayLocalIso } from '../../core/time.ts'
+
+function ProjectClosureReview({ project, date, extracts, drafts, orders, context }: {
+  project: Project
+  date: string
+  extracts: readonly { projectId: number; isFinal?: boolean }[]
+  drafts: readonly { projectId: number }[]
+  orders: readonly { projectId: number; status: string }[]
+  context: ProjectClosureContext
+}) {
+  const indicators = projectClosureIndicators(project, date, extracts, drafts, orders, context)
+  return <section aria-label="مراجعة حالة إقفال المشروع" className="rounded-xl border border-amber-500/30 bg-amber-500/5 p-3 text-xs space-y-2">
+    <p className="font-bold text-amber-700 dark:text-amber-300">مراجعة استرشادية — ليست موافقة أو إثباتاً للإقفال</p>
+    <p>حالة «مكتمل» في النظام لا تثبت وحدها التسليم أو الختامي أو استحقاق المحتجز أو تسوية الذمم والمقدمات والالتزامات والتكاليف. راجع المستندات والقيود يدوياً.</p>
+    <ul className="list-disc list-inside space-y-1">{indicators.map((text, index) => <li key={index}>{text}</li>)}</ul>
+    <p>هذه مؤشرات محدودة من البيانات الظاهرة، وليست فحصاً شاملاً أو منعاً للتحصيل.</p>
+  </section>
+}
 
 /** عنوان القسم للعرض فقط؛ هوية البند وقيمته لا تتغيران. */
 function sectionedBoqDescription(project: Project | null | undefined, items: readonly { id: number; sectionId?: string | null }[], itemId: number, description: string): string {
@@ -117,7 +138,7 @@ export function ProjectsPage() {
     addProject, addProjectWithBoq, addProjectExtract, getProjectProfit,
     advancedInvoiceDrafts, upsertAdvancedInvoiceDraft, deleteAdvancedInvoiceDraft,
     getAdvanceBalance, refundProjectExtract,
-    staffCommissions, addStaffCommission, editProjectExtract, sales, purchases, appUsers, currentUserId, roleOverrides, customRoles, projectBudgets, projectTasks, quotations,
+    staffCommissions, addStaffCommission, editProjectExtract, sales, purchases, appUsers, currentUserId, roleOverrides, customRoles, projectBudgets, projectTasks, quotations, subContracts, custodyFiles,
     ensureServiceItemForFreeLine, previewLegacyProjectCustomer, resolveLegacyProjectCustomer, previewMissingProjectCustomerBackup, restoreMissingProjectCustomerBackup,
   } = useDataStore()
   const { setup } = useAppStore()
@@ -129,6 +150,32 @@ export function ProjectsPage() {
     [setup.countryCode],
   )
   const fmt = (m: number) => formatMinor(m, cur, false)
+
+  const [statusChange, setStatusChange] = useState<{ project: Project; next: ProjectOperationalStatus; branch: number | null; user: number | null } | null>(null)
+  const [statusReason, setStatusReason] = useState('')
+  const [statusBusy, setStatusBusy] = useState(false)
+  const statusPending = useRef(false)
+  const statusLabels: Record<ProjectOperationalStatus, string> = { running: 'جاري', on_hold: 'مؤجل', cancelled: 'ملغي', finished: 'منتهي' }
+  const changeOperationalStatus = async () => {
+    if (!statusChange || statusPending.current) return
+    statusPending.current = true; setStatusBusy(true)
+    let changed = false
+    try {
+      await withInvoiceCommitLock(async () => { await useRawDataStore.persist.rehydrate() }, () => {
+        const data = useRawDataStore.getState()
+        if (data.activeBranchId !== statusChange.branch || data.currentUserId !== statusChange.user) throw new Error('تغير المستخدم أو الفرع — أعد مراجعة الحالة')
+        const live = data.projects.filter(row => row.id === statusChange.project.id)
+        if (live.length !== 1 || live[0].status !== statusChange.project.status || (live[0].operationalStatus ?? 'running') !== (statusChange.project.operationalStatus ?? 'running') || JSON.stringify(live[0].operationalStatusHistory ?? []) !== JSON.stringify(statusChange.project.operationalStatusHistory ?? [])) throw new Error('تغيرت حالة المشروع منذ عرض التأكيد — أعد مراجعتها')
+        data.setProjectOperationalStatus({ projectId: statusChange.project.id, expected: statusChange.project.operationalStatus ?? 'running', status: statusChange.next, reason: statusReason })
+        changed = true
+      })
+      setStatusChange(null); setStatusReason('')
+      toast.show(`حُدثت حالة التنفيذ إلى «${statusLabels[statusChange.next]}»`)
+    } catch (error) {
+      if (changed) { setStatusChange(null); toast.show('تغيرت الحالة محلياً لكن تعذر تأكيد الحفظ — أعد تحميل المشروع وراجعه قبل المحاولة', 'error') }
+      else toast.show(error instanceof Error ? error.message : 'تعذر تغيير الحالة', 'error')
+    } finally { statusPending.current = false; setStatusBusy(false) }
+  }
 
   /* مشروع جديد */
   const [projectToDelete, setProjectToDelete] = useState<Project | null>(null)
@@ -275,7 +322,7 @@ export function ProjectsPage() {
   const [exDate, setExDate] = useState(todayLocalIso())
   const [exDesc, setExDesc] = useState('')
   const [exPayment, setExPayment] = useState<'cash' | 'credit'>('credit')
-  const [exTreasury, setExTreasury] = useState('1101')
+  const [exTreasury, setExTreasury] = useState(() => getEffectiveActiveBranch(useRawDataStore.getState())?.treasuryCode ?? '1101')
   const [exTerminal, setExTerminal] = useState<TerminalPaymentDraft>({ terminalId: '', providerReference: '', cardLast4: '' })
   const [exVat, setExVat] = useState(true)
   const [exRecovery, setExRecovery] = useState('')
@@ -343,7 +390,8 @@ export function ProjectsPage() {
       setExLines(next)
       setExFinal(slicePct >= 100)
     } else {
-      const pr = getProjectProfit(extractFor.id)
+      const pr = reviewedProfit(extractFor.id)
+      if (!pr) { toast.show('يلزم مراجعة المستخلصات وتكاليف المشروع ومرتجعات الشراء وتوزيعات الرواتب قبل حساب النسبة', 'error'); return }
       const remaining = Math.max(0, extractFor.contractValueMinor - pr.extractedMinor)
       const base = remaining > 0 ? remaining : extractFor.contractValueMinor
       const sliceMinor = slicePct >= 100 ? base : Math.round(( extractFor.contractValueMinor * slicePct) / 100)
@@ -362,7 +410,7 @@ export function ProjectsPage() {
     setExtractFor(prj)
     setExDesc(ex.description)
     setExPayment(ex.payment)
-    setExTreasury('1101')
+    setExTreasury(getEffectiveActiveBranch(useRawDataStore.getState())?.treasuryCode ?? '1101')
     setExVat(ex.totals.vatMinor > 0)
     setExRecovery(ex.advanceRecoveryMinor ? formatMinor(ex.advanceRecoveryMinor, cur, false) : '')
     setExFinal(!!ex.isFinal)
@@ -523,6 +571,16 @@ export function ProjectsPage() {
   /* عرض */
   const [viewing, setViewing] = useState<Project | null>(null)
   const [refundingExtract, setRefundingExtract] = useState<(typeof projectExtracts)[number] | null>(null)
+  const [refundBasis, setRefundBasis] = useState('')
+  const openRefund = (extract: (typeof projectExtracts)[number]) => {
+    const current = useDataStore.getState().projectExtracts.filter(row => row.id === extract.id)
+    if (current.length !== 1 || JSON.stringify(current[0]) !== JSON.stringify(extract)) {
+      toast.show('تغير المستخلص منذ عرضه — أغلق المراجعة وافتحه مجدداً قبل الإشعار', 'error')
+      return
+    }
+    setRefundBasis(projectCreditFingerprint(extract.projectId))
+    setRefundingExtract(extract)
+  }
   // عمولة موظف عن المشروع (تعميم — أمر المالك): مهندس مبيعات جلب العقد مثلاً
   const [commFor, setCommFor] = useState<Project | null>(null)
   /* §94-مراجعة (بلاغ المالك: «راجع كل شئ»): تعديل بيانات المشروع — قيمة العقد قبل أول مستخلص فقط */
@@ -603,7 +661,7 @@ export function ProjectsPage() {
     setEpStart(p.startDate); setEpEnd(p.expectedEndDate ?? ''); setEpLocation(p.location ?? '')
     setEpContractNo(p.contractNumber ?? ''); setEpNotes(p.notes ?? '')
     setEpManager(p.managerEmployeeId != null ? String(p.managerEmployeeId) : ''); setEpTags((p.tags ?? []).join('، '))
-    setEpHandover(p.actualHandoverDate ?? ''); setEpDlpMonths(p.defectsLiabilityMonths ? String(p.defectsLiabilityMonths) : '')
+    setEpHandover(p.actualHandoverDate ?? ''); setEpDlpMonths(p.defectsLiabilityMonths == null ? '' : String(p.defectsLiabilityMonths))
   }
   const saveProjectEdit = async () => {
     if (!editPrj || epPending.current) return
@@ -682,8 +740,10 @@ export function ProjectsPage() {
   const [releaseSaving, setReleaseSaving] = useState(false)
   const releasePending = useRef(false)
   const releaseFingerprint = (projectId: number) => {
-    const state = useDataStore.getState(), raw = useRawDataStore.getState()
-    return JSON.stringify({ project: projectExtractFingerprint(state, projectId), releases: state.retentionReleases.filter(r => r.projectId === projectId), journal: state.journal.filter(j => state.projectExtracts.some(e => e.projectId === projectId && (e.journalEntryId === j.id || e.refunds?.some(r => r.journalEntryId === j.id))) || state.retentionReleases.some(r => r.projectId === projectId && r.journalEntryId === j.id)), user: raw.currentUserId })
+    const raw = useRawDataStore.getState(), app = useAppStore.getState()
+    // القرار يعتمد أيضاً على الأدلة المخفية ونطاق الفرع والصلاحية والخزينة
+    // والفترات. مقارنة محافظة قبل الترحيل وليست قفلاً على مخزن الإعدادات.
+    return JSON.stringify({ project: projectExtractFingerprint(raw, projectId), releases: raw.retentionReleases.filter(r => r.projectId === projectId), journal: raw.journal, customers: raw.customers, treasuries: raw.treasuries, terminals: raw.paymentTerminals, terminalTransactions: raw.paymentTerminalTransactions, branches: raw.branches, activeBranch: raw.activeBranchId, users: raw.appUsers, user: raw.currentUserId, loggedOut: raw.loggedOut, roles: raw.roleOverrides, branchRoles: raw.branchRoleOverrides, customRoles: raw.customRoles, fiscalYears: app.fiscalYears, setup: app.setup })
   }
   const openRelease = (project: Project) => {
     if (releasePending.current) return
@@ -774,7 +834,7 @@ export function ProjectsPage() {
         committed = true
         return released
       })
-      toast.show(`أُفرج عن محتجزات ${fmt(result.amount)} ${cur.symbol} وأُقفل المشروع 🎉`)
+      toast.show(`سُجل تحصيل المحتجز ${fmt(result.amount)} ${cur.symbol} وتحولت حالة المشروع إلى مكتمل — راجع التسويات والتسليم`)
       setReleaseFor(null)
     } catch (e) {
       if (committed) { setReleaseFor(null); toast.show('سُجل التحصيل محلياً لكن تعذر تأكيد الحفظ — راجع المشروع والدفتر قبل إعادة المحاولة', 'error') }
@@ -827,7 +887,7 @@ export function ProjectsPage() {
               <Field label="العميل / الجهة المالكة">
                 <div id="project-client-field" className="invoice-doc-infield flex gap-1">
                   <input className={inputCls} value={clientName} onChange={(e) => setClientName(e.target.value)} placeholder="اسم الجهة" aria-label="اسم العميل" />
-                  <PartyQuickPicker parties={customers} value={clientId ? Number(clientId) : 0} onChange={(id) => { setClientId(id ? String(id) : ''); const c = customers.find((x) => x.id === id); if (c && !clientName.trim()) setClientName(c.nameAr) }} cashLabel="بلا ربط" label="بحث العميل" cashValue={0} />
+                  <CustomerQuickPicker parties={customers} value={clientId ? Number(clientId) : 0} onChange={(id) => { setClientId(id ? String(id) : ''); const c = useDataStore.getState().customers.find((x) => x.id === id); if (c && !clientName.trim()) setClientName(c.nameAr) }} cashLabel="بلا ربط" label="بحث العميل" cashValue={0} />
                 </div>
               </Field>
               <Field label="مدير المشروع" hint="من سجل الموظفين">
@@ -848,6 +908,7 @@ export function ProjectsPage() {
             <div className="invoice-doc-partymeta">
               <span>النوع: <b>{valueMode === 'boq' ? '📐 جدول كميات' : '💵 مقطوعية'}</b></span>
               <span>العميل: <b>{clientName.trim() || 'غير محدد'}</b></span>
+              <CustomerProfileSummary profile={customers.find(customer => customer.id === Number(clientId))} />
               <span>قيمة العقد: <b className="text-emerald-600">{fmt(effectiveContractMinor)} {cur.symbol}</b></span>
               <span>البنود: <b>{validBoqLines.length}</b></span>
               {expectedEnd && <span>التسليم: <b>{expectedEnd}</b></span>}
@@ -1017,16 +1078,18 @@ export function ProjectsPage() {
                 <div className="grid grid-cols-2 gap-1.5" data-extract-nature-toggle>
                   <button
                     type="button"
+                    disabled={!!editingExtract?.isFinal}
                     onClick={() => setExFinal(false)}
                     className={`py-2 px-2 rounded-xl text-[11px] font-bold border-2 transition-all ${!exFinal ? 'border-emerald-500/60 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300' : 'border-slate-200 dark:border-slate-700 text-slate-400'}`}
                   >
                     مستخلص جاري / جزئي
                   </button>
                   <label className={`flex items-center justify-center gap-1.5 py-2 px-2 rounded-xl text-[11px] font-bold border-2 cursor-pointer transition-all ${exFinal ? 'border-rose-500/60 bg-rose-500/10 text-rose-700 dark:text-rose-300' : 'border-slate-200 dark:border-slate-700 text-slate-400'}`}>
-                    <input type="checkbox" checked={exFinal} onChange={(e) => setExFinal(e.target.checked)} className="w-3.5 h-3.5 shrink-0 accent-rose-600" />
+                    <input type="checkbox" checked={exFinal} disabled={!!editingExtract?.isFinal} onChange={(e) => setExFinal(e.target.checked)} className="w-3.5 h-3.5 shrink-0 accent-rose-600" />
                     <span>ختامي — لا مستخلصات بعده</span>
                   </label>
                 </div>
+                {editingExtract?.isFinal && <p className="text-xs text-amber-700">لا يمكن تحويل المستخلص الختامي الصادر إلى جزئي بالتعديل.</p>}
               </Field>
             </>
           }
@@ -1072,7 +1135,7 @@ export function ProjectsPage() {
                     <button
                       key={pct}
                       type="button"
-                      disabled={!!editingExtract?.lines?.some(line => line.newExecutedQty != null)}
+                      disabled={!!editingExtract?.isFinal || !!editingExtract?.lines?.some(line => line.newExecutedQty != null)}
                       onClick={() => applyPartialSlicePercent(Number(pct))}
                       className="px-2.5 py-1 rounded-lg text-[11px] font-bold border border-orange-500/30 bg-orange-500/5 text-orange-700 dark:text-orange-300 hover:bg-orange-500/15 transition-all"
                     >
@@ -1172,7 +1235,7 @@ export function ProjectsPage() {
         <div className="overflow-x-auto rounded-2xl border border-slate-200 dark:border-slate-700">
           <table className="w-full text-sm">
             <thead className="bg-orange-500/10 text-orange-700 dark:text-orange-300">
-              <tr>{['الكود', 'المشروع', 'العميل', 'قيمة العقد', 'الإنجاز', 'الربح حتى الآن', 'الحالة', ''].map((h) => <th key={h} className="px-3 py-2.5 text-right font-bold">{h}</th>)}</tr>
+              <tr>{['الكود', 'المشروع', 'العميل', 'قيمة العقد', 'الإنجاز', 'الربح حتى الآن', 'الحالة المالية', ''].map((h) => <th key={h} className="px-3 py-2.5 text-right font-bold">{h}</th>)}</tr>
             </thead>
             <tbody>
               {projects.map((p) => {
@@ -1180,7 +1243,13 @@ export function ProjectsPage() {
                 return (
                   <tr key={p.id} className="border-t border-slate-100 dark:border-slate-800 hover:bg-orange-500/5 transition-colors">
                     <td className="px-3 py-2.5 font-black">{p.code}</td>
-                    <td className="px-3 py-2.5 font-bold">{p.nameAr}</td>
+                    <td className="px-3 py-2.5 font-bold"><div className="flex flex-wrap items-center gap-2">{p.nameAr}
+                      <select aria-label={`حالة تنفيذ ${p.nameAr}`} className="rounded-lg border border-slate-300 bg-transparent px-2 py-1 text-xs" value={p.operationalStatus ?? (p.status === 'completed' ? 'finished' : 'running')} disabled={p.status !== 'active'} title={p.status !== 'active' ? 'المشروع مقفل مالياً ولا يُعاد فتحه من هنا' : 'حالة التنفيذ لا تقفل الحسابات أو تسوي المحتجز'} onChange={event => {
+                        const next = event.target.value as ProjectOperationalStatus
+                        if (next !== (p.operationalStatus ?? 'running')) { setStatusReason(''); setStatusChange({ project: p, next, branch: activeBranchId, user: currentUserId }) }
+                      }}>
+                        <option value="running">جاري</option><option value="on_hold">مؤجل</option><option value="cancelled">ملغي</option><option value="finished">منتهي</option>
+                      </select></div></td>
                     <td className="px-3 py-2.5">{p.clientName || '—'}</td>
                     <td className="px-3 py-2.5">{fmt(p.contractValueMinor)} {cur.symbol}</td>
                     <td className="px-3 py-2.5">
@@ -1194,7 +1263,7 @@ export function ProjectsPage() {
                     <td className={`px-3 py-2.5 font-black ${pr && pr.profitMinor >= 0 ? 'text-emerald-600' : 'text-rose-600'}`}>{pr ? fmt(pr.profitMinor) : '—'}</td>
                     <td className="px-3 py-2.5">
                       <span className={`px-2 py-1 rounded-lg text-[11px] font-bold ${p.status === 'active' ? 'bg-sky-500/10 text-sky-600' : 'bg-emerald-500/10 text-emerald-600'}`}>
-                        {p.status === 'active' ? 'جارٍ' : 'مُسلَّم'}
+                        {projectSystemStatusLabel(p.status)}
                       </span>
                     </td>
                     <td className="px-3 py-2.5">
@@ -1230,6 +1299,14 @@ export function ProjectsPage() {
       )}
 
       {/* التفاصيل */}
+      <Modal open={!!statusChange} onClose={() => { if (!statusPending.current) setStatusChange(null) }} title="تغيير حالة تنفيذ المشروع">
+        <div className="space-y-3 text-sm">
+          <p>تغيير «{statusChange?.project.nameAr}» إلى «{statusChange ? statusLabels[statusChange.next] : ''}».</p>
+          <p>مؤجل وملغي ومنتهي توقف الأعمال الجديدة. «منتهي» حالة تنفيذ فقط؛ لا تقفل الحسابات ولا تسوي المحتجز. تبقى السجلات والتسويات والتصحيحات المتاحة بضوابطها؛ العودة إلى جاري تستأنف العمل ما لم يُقفل المشروع مالياً.</p>
+          <Field label="سبب التغيير"><input aria-label="سبب تغيير حالة المشروع" maxLength={300} value={statusReason} onChange={event => setStatusReason(event.target.value)} className={inputCls} /></Field>
+          <div className="flex gap-2"><Btn onClick={() => void changeOperationalStatus()} disabled={statusBusy || !statusReason.trim()}>تأكيد تغيير الحالة</Btn><Btn variant="ghost" onClick={() => setStatusChange(null)} disabled={statusBusy}>تراجع</Btn></div>
+        </div>
+      </Modal>
       <Modal open={!!projectToDelete} onClose={() => { if (!deletingProject) { setProjectToDelete(null); setDeleteProjectPin('') } }} title="تأكيد حذف مشروع غير مرحّل">
         {projectToDelete && <div className="space-y-4">
           <p>حذف «{projectToDelete.code} — {projectToDelete.nameAr}» وبنوده والبيانات التخطيطية المرتبطة؟</p>
@@ -1241,9 +1318,12 @@ export function ProjectsPage() {
         </div>}
       </Modal>
       <Modal open={!!viewingLive} onClose={() => setViewing(null)} title={viewingLive ? `${viewingLive.code} — ${viewingLive.nameAr}` : ''} wide>
-        {viewingLive && !profit && <p role="alert" className="text-amber-700">يلزم مراجعة المستخلصات وتحصيلات المحتجز وقيودها قبل عرض الربحية.</p>}
+        {viewingLive && <div className="text-xs text-slate-500 space-y-1"><p><CustomerProfileSummary profile={customers.find(customer => customer.id === viewingLive.clientId)} /></p><p><DocumentContactSummary history={viewingLive.customerContactHistory} customerId={viewingLive.clientId} /></p></div>}
+        {viewingLive && <ProjectClosureReview project={viewingLive} date={todayLocalIso()} extracts={projectExtracts} drafts={projectExtractDrafts} orders={changeOrders} context={{ advances: clientAdvances, tasks: projectTasks, subContracts, custodyFiles }} />}
+        {viewingLive && !profit && <p role="alert" className="text-amber-700">يلزم مراجعة المستخلصات وتحصيلات المحتجز وتكاليف المشروع ومرتجعات الشراء أو توزيعات الرواتب وقيودها قبل عرض الربحية.</p>}
         {viewingLive && profit && (
           <div className="space-y-4 text-sm">
+            <p className="text-amber-700 text-xs">الربحية تشمل توزيعات قسائم 5102 المثبتة فقط؛ لا تشمل المسير المجمّع أو القسائم بلا توزيع. راجع اكتمال الرواتب قبل الاعتماد.</p>
             <div className="flex justify-end gap-2">
               <Btn variant="ghost" data-project-customer-preview onClick={() => previewProject(viewingLive.id)}><Printer size={14} /> معاينة وطباعة بيان المشروع</Btn>
               <Btn variant="ghost" data-project-new-invoice onClick={() => {
@@ -1269,6 +1349,26 @@ export function ProjectsPage() {
               <div className="rounded-xl bg-orange-500/10 p-3"><div className="text-[11px] text-slate-500">الربح ({profit.marginPercent}٪)</div><div className={`font-black ${profit.profitMinor >= 0 ? 'text-emerald-600' : 'text-rose-600'}`}>{fmt(profit.profitMinor)}</div></div>
               <div className="rounded-xl bg-amber-500/10 p-3"><div className="text-[11px] text-slate-500">محتجز قائم</div><div className="font-black text-amber-600">{fmt(profit.retentionHeldMinor)}</div></div>
             </div>
+
+            {retentionReleases.some(row => row.projectId === viewingLive.id) && (
+              <section data-project-retention-allocations className="rounded-xl border border-amber-500/20 p-3 space-y-2">
+                <h3 className="font-bold">تحصيلات المحتجز وتوزيعها على المستخلصات</h3>
+                <p className="text-xs text-slate-500">الدليل للتخصيص المحفوظ فقط؛ لا يثبت استحقاق الضمان أو التسوية البنكية، ولا يتيح عكس التحصيل.</p>
+                {retentionReleases.filter(row => row.projectId === viewingLive.id).map(release => (
+                  <div key={release.id} className="rounded-lg bg-slate-500/5 p-2">
+                    <p>التحصيل #{release.id} · {release.date} · {fmt(release.amountMinor)} {cur.symbol} · قيد #{release.journalEntryId}</p>
+                    {release.allocationEvidence ? (
+                      <ul className="mt-1 list-disc list-inside text-xs">
+                        {release.allocationEvidence.allocations.map(part => {
+                          const extract = viewExtracts.find(row => row.id === part.extractId)
+                          return <li key={part.extractId}>{extract?.extractNumber ?? `#${part.extractId}`} · قيد المستخلص #{part.journalEntryId} · {fmt(part.amountMinor)} {cur.symbol}</li>
+                        })}
+                      </ul>
+                    ) : <p className="text-xs text-amber-700">تحصيل تاريخي بلا تخصيص محفوظ على المستخلصات — راجع الأدلة قبل أي تسوية.</p>}
+                  </div>
+                ))}
+              </section>
+            )}
 
             <div>
               <div className="font-bold text-[12px] text-slate-500 mb-1 flex items-center gap-1"><TrendingUp className="w-4 h-4" /> توزيع التكاليف</div>
@@ -1341,7 +1441,7 @@ export function ProjectsPage() {
                           <button onClick={() => openExtractEditor(e)} data-extract-edit title="تعديل المستخلص — قيد عاكس وإعادة بناء بنفس الرقم" className="p-1.5 rounded-lg text-slate-400 hover:text-emerald-600 hover:bg-emerald-500/10 transition-all"><Pencil size={13} /></button>
                           <button onClick={() => printExtractClientInvoice(e)} data-extract-client-invoice-print title="طباعة فاتورة احترافية للعميل (فاتورة مستخلص)" className="px-2 py-1 rounded-lg text-[11px] font-bold bg-teal-500/10 text-teal-700 dark:text-teal-300 hover:bg-teal-500/20 transition-all flex items-center gap-1"><FileText size={12} /> فاتورة للعميل</button>
                           <button onClick={() => printExtract(e)} title="طباعة المستخلص للجهة المالكة" className="p-1.5 rounded-lg text-slate-400 hover:text-orange-600 hover:bg-orange-500/10 transition-all"><Printer size={13} /></button>
-                          <button onClick={() => setRefundingExtract(e)} title="إشعار دائن (رفض جزء من الأعمال بعد الاعتماد)" className="p-1.5 rounded-lg text-slate-400 hover:text-amber-600 hover:bg-amber-500/10 transition-all text-[12px] font-black">↩️</button>
+                          <button onClick={() => openRefund(e)} title="إشعار دائن (رفض جزء من الأعمال بعد الاعتماد)" className="p-1.5 rounded-lg text-slate-400 hover:text-amber-600 hover:bg-amber-500/10 transition-all text-[12px] font-black">↩️</button>
                         </td>
                       </tr>
                     ))}
@@ -1525,7 +1625,8 @@ export function ProjectsPage() {
             <div className="grid grid-cols-2 gap-3" data-project-edit-modal>
               <Field label="اسم المشروع *"><input className={inputCls} value={epName} onChange={(e) => setEpName(e.target.value)} aria-label="اسم المشروع" /></Field>
               <Field label="الجهة المالكة (العميل) *"><input className={inputCls} value={epClient} onChange={(e) => setEpClient(e.target.value)} aria-label="الجهة المالكة" /></Field>
-              <Field label="ربط سجل العميل" hint={clientLocked ? '🔒 لا يُغيّر الربط بعد مستخلص أو دفعة مقدمة — راجع المحاسب' : 'تُنسب مستخلصات المشروع إلى العميل المرتبط'}>{clientLocked ? <input className={inputCls} disabled value={epClientId} aria-label="ربط العميل" /> : <PartyQuickPicker parties={customers} value={epClientId ? Number(epClientId) : 0} onChange={id => { setEpClientId(id ? String(id) : ''); const customer = customers.find(row => row.id === id); if (customer && !epClient.trim()) setEpClient(customer.nameAr) }} cashLabel="بلا ربط" label="بحث العميل" cashValue={0} />}</Field>
+              <Field label="ربط سجل العميل" hint={clientLocked ? '🔒 لا يُغيّر الربط بعد مستخلص أو دفعة مقدمة — راجع المحاسب' : 'تُنسب مستخلصات المشروع إلى العميل المرتبط'}>{clientLocked ? <input className={inputCls} disabled value={epClientId} aria-label="ربط العميل" /> : <CustomerQuickPicker parties={customers} value={epClientId ? Number(epClientId) : 0} onChange={id => { setEpClientId(id ? String(id) : ''); const customer = useDataStore.getState().customers.find(row => row.id === id); if (customer && !epClient.trim()) setEpClient(customer.nameAr) }} cashLabel="بلا ربط" label="بحث العميل" cashValue={0} />}</Field>
+              <div className="col-span-2 text-xs text-slate-500"><CustomerProfileSummary profile={customers.find(customer => customer.id === Number(epClientId))} /><br />{(editPrj.clientId ?? null) === (epClientId ? Number(epClientId) : null) ? <DocumentContactSummary history={editPrj.customerContactHistory} customerId={editPrj.clientId} /> : <span>تُسجل بيانات التواصل عند حفظ الربط الجديد.</span>}</div>
               <Field label={`قيمة العقد — بدون ضريبة (${cur.code})`} hint={locked ? '🔒 صدرت مستخلصات — تعديل القيمة بأمر تغيير فقط' : epLines.length ? 'تُحسب من بنود جدول الكميات عند تغييرها' : 'صافية بلا ض.ق.م · قبل أول مستخلص فقط'}>
                 <input className={inputCls} type="number" disabled={locked || epLines.length > 0} value={locked || epLines.length ? String(editPrj.contractValueMinor / 10 ** cur.decimals) : epValue} onChange={(e) => setEpValue(e.target.value)} aria-label="قيمة العقد" />
               </Field>
@@ -1536,7 +1637,7 @@ export function ProjectsPage() {
               <Field label="تاريخ التسليم لل site"><input className={inputCls} type="date" value={epStart} onChange={(e) => setEpStart(e.target.value)} aria-label="تاريخ التسليم" /></Field>
               <Field label="موعد التسليم المتوقع"><input className={inputCls} type="date" value={epEnd} onChange={(e) => setEpEnd(e.target.value)} aria-label="موعد التسليم" /></Field>
               <Field label="موقع الأعمال"><input className={inputCls} value={epLocation} onChange={(e) => setEpLocation(e.target.value)} aria-label="موقع الأعمال" /></Field>
-              <Field label="تاريخ التسليم الفعلي" hint="بعده تبدأ فترة الضمان — لتذكير استحقاق الإفراج عن المحتجز"><input className={inputCls} type="date" value={epHandover} onChange={(e) => setEpHandover(e.target.value)} aria-label="تاريخ التسليم الفعلي" /></Field>
+              <Field label="تاريخ التسليم الفعلي" hint="يستخدم مع مدة الضمان لمؤشر تقويمي فقط؛ راجع العقد والتسليم والاستحقاق"><input className={inputCls} type="date" value={epHandover} onChange={(e) => setEpHandover(e.target.value)} aria-label="تاريخ التسليم الفعلي" /></Field>
               <Field label="فترة الضمان/الصيانة (أشهر)" hint="تُحسب من تاريخ التسليم الفعلي"><input className={inputCls} type="number" min={0} value={epDlpMonths} onChange={(e) => setEpDlpMonths(e.target.value)} aria-label="فترة الضمان بالشهور" /></Field>
               <Field label="ملاحظات"><input className={inputCls} value={epNotes} onChange={(e) => setEpNotes(e.target.value)} aria-label="ملاحظات" /></Field>
               <section className="col-span-2 rounded-xl border border-slate-200 dark:border-slate-700 p-3 space-y-3" data-project-edit-boq>
@@ -1573,11 +1674,12 @@ export function ProjectsPage() {
               الدفعة المقدمة التزام (2109) لا إيراد — لأن الأعمال لم تُنفَّذ بعد. تُسترد تدريجياً من المستخلصات القادمة.
               {getAdvanceBalance(advanceFor.id) > 0 && <> الرصيد الحالي: <b>{fmt(getAdvanceBalance(advanceFor.id))}</b></>}
             </div>
+            {setup.countryCode === 'SA' && <p role="alert" className="rounded-xl bg-amber-500/10 p-3 text-sm text-amber-700">تسجيل دفعة مشروع جديدة متوقف مؤقتاً في السعودية؛ يلزم استكمال معالجة استحقاق الضريبة عند القبض والمستند وتسوية المستخلص. راجع المحاسب.</p>}
             <Field label="تاريخ الدفعة" hint="يُحفظ في الدفعة والقيد؛ تحصيل الماكينة بتاريخ اليوم فقط. التواريخ السابقة لا تسبق دفعات أو مستخلصات مسجلة."><input type="date" max={todayLocalIso()} disabled={advSaving} aria-label="تاريخ الدفعة" value={advDate} onChange={event => setAdvDate(event.target.value)} className={inputCls} /></Field>
             <Field label={`قيمة الدفعة (${cur.symbol})`}><input value={advAmount} disabled={advSaving} onChange={(e) => setAdvAmount(e.target.value)} inputMode="decimal" className={inputCls} /></Field>
             <Field label="طريقة التحصيل"><fieldset disabled={advSaving} className="space-y-2"><PaymentMethodPicker value={{treasury:advTreasury,terminalPayment:advTerminal}} onChange={value=>{setAdvTreasury(value.treasury);setAdvTerminal(value.terminalPayment)}} operation="receipt"/></fieldset></Field>
             <DocOutcome>الأثر: <b>الخزينة</b> أو حساب تسوية الماكينة مديناً بالمحصَّل · <b>2109 دفعات مقدمة من العملاء</b> دائناً بنفس القيمة — التزام لا إيراد، يُسترد تدريجياً من المستخلصات القادمة.</DocOutcome>
-            <Btn onClick={saveAdvance} shortcut="F9" className="w-full" disabled={!advAmount || !advDate || advSaving}>استلام الدفعة</Btn>
+            <Btn onClick={saveAdvance} shortcut="F9" className="w-full" disabled={setup.countryCode === 'SA' || !advAmount || !advDate || advSaving}>استلام الدفعة</Btn>
           </div>
         )}
       </Modal>
@@ -1630,12 +1732,13 @@ export function ProjectsPage() {
         )}
       </Modal>
 
-      <Modal open={!!releaseFor} onClose={() => { if (!releasePending.current) setReleaseFor(null) }} title={releaseFor ? `الإفراج عن محتجزات ${releaseFor.nameAr}` : ''} subtitle="مستند إفراج: تحصيل ضمان انتهى أجله">
+      <Modal open={!!releaseFor} onClose={() => { if (!releasePending.current) setReleaseFor(null) }} title={releaseFor ? `الإفراج عن محتجزات ${releaseFor.nameAr}` : ''} subtitle="تحصيل المحتجز وتغيير حالة المشروع — راجع الاستحقاق قبل التحصيل">
         {releaseFor && (
           <div className="space-y-4">
             <div className="rounded-xl bg-amber-500/5 border border-amber-500/20 p-3 text-[13px] font-bold text-amber-700 dark:text-amber-300">
-              سيُحصَّل المحتجز المتبقي {fmt(getProjectProfit(releaseFor.id).retentionHeldMinor)} {cur.symbol} ويُقفل المشروع نهائياً.
+              {reviewedProfit(releaseFor.id) ? <>سيُحصَّل المحتجز المتبقي {fmt(reviewedProfit(releaseFor.id)!.retentionHeldMinor)} {cur.symbol} وتتحول حالة المشروع في النظام إلى مكتمل.</> : <span role="alert">يلزم مراجعة المستخلصات وتكاليف المشروع ومرتجعات الشراء وتوزيع الرواتب وقيودها قبل عرض المؤشر.</span>}
             </div>
+            {projects.find(project => project.id === releaseFor.id) ? <ProjectClosureReview project={projects.find(project => project.id === releaseFor.id)!} date={releaseDate} extracts={projectExtracts} drafts={projectExtractDrafts} orders={changeOrders} context={{ advances: clientAdvances, tasks: projectTasks, subContracts, custodyFiles }} /> : <p role="alert">لم يعد المشروع متاحاً — أغلق النافذة وراجع البيانات.</p>}
             <Field label="تاريخ تحصيل المحتجز" hint="تاريخ القيد والتحصيل؛ لا يسبق المستخلصات، والماكينة بتاريخ اليوم فقط. إقفال المشروع يُسجّل وقتياً عند الحفظ."><input aria-label="تاريخ تحصيل المحتجز" type="date" max={todayLocalIso()} disabled={releaseSaving} value={releaseDate} onChange={event => setReleaseDate(event.target.value)} className={inputCls} /></Field>
             <Field label="طريقة التحصيل"><fieldset disabled={releaseSaving} className="space-y-2"><PaymentMethodPicker value={{treasury:releaseTreasury,terminalPayment:releaseTerminal}} onChange={value=>{setReleaseTreasury(value.treasury);setReleaseTerminal(value.terminalPayment)}} operation="receipt"/></fieldset></Field>
             <DocOutcome>الأثر: <b>الخزينة</b> أو حساب تسوية الماكينة مديناً بقيمة المحتجز المُفرج عنه · <b>1105 محتجزات ضمان أعمال</b> دائناً بإقفال الأصل — تحصيل حق قائم لا إيراد جديد.</DocOutcome>
@@ -1727,7 +1830,7 @@ export function ProjectsPage() {
               <div className="flex flex-wrap justify-end gap-2 pb-1">
                 <Btn variant="ghost" onClick={() => printExtractClientInvoice(viewExtract)} data-extract-client-invoice-print><FileText size={14} /> طباعة فاتورة للعميل</Btn>
                 <Btn variant="ghost" onClick={() => printExtract(viewExtract)}><Printer size={14} /> طباعة المستخلص</Btn>
-                <Btn variant="ghost" onClick={() => setRefundingExtract(viewExtract)}>إشعار دائن</Btn>
+                <Btn variant="ghost" onClick={() => openRefund(viewExtract)}>إشعار دائن</Btn>
                 <Btn onClick={() => openExtractEditor(viewExtract)} data-extract-view-edit><Pencil size={14} /> تعديل المستخلص</Btn>
               </div>
             </div>
@@ -1752,7 +1855,11 @@ export function ProjectsPage() {
               try {
                 const original = a.terminalRefund ? paymentTerminalTransactions.find((row) => row.id === a.terminalRefund!.originalTransactionId) : undefined
                 const treasury = original ? paymentTerminals.find((row) => row.id === original.terminalId)?.settlementAccountCode ?? a.treasury : a.treasury
-                const u = await withProjectExtractCommit(refundingExtract.projectId, projectExtractFingerprint({ activeBranchId, projects, boqItems, projectExtracts, projectSurveys, projectCloseouts, projectExtractDrafts, clientAdvances, changeOrders }, refundingExtract.projectId), () => refundProjectExtract({ extractId: refundingExtract.id, ...a, treasury }))
+                const { isCurrent, ...input } = a
+                const u = await withProjectCreditCommit(refundingExtract.projectId, refundBasis, () => {
+                  if (!isCurrent()) throw new Error('تغيرت مسودة الإشعار أو أُغلقت قبل الترحيل — راجعها واطلب الموافقة مجدداً')
+                  return refundProjectExtract({ extractId: refundingExtract.id, ...input, treasury })
+                })
                 setRefundingExtract(null)
                 toast.show(`سُجل إشعار دائن على ${u.extractNumber} وتولد القيد العاكس ✅`)
               } catch (err) {
@@ -2182,7 +2289,7 @@ export function ProjectExtractsPage() {
   const [exDate, setExDate] = useState(todayLocalIso())
   const [exVat, setExVat] = useState(vatEnabled)
   const [exPayment, setExPayment] = useState<'cash' | 'credit'>('credit')
-  const [exTreasury, setExTreasury] = useState('1101')
+  const [exTreasury, setExTreasury] = useState(() => getEffectiveActiveBranch(useRawDataStore.getState())?.treasuryCode ?? '1101')
   const [exTerminal, setExTerminal] = useState<TerminalPaymentDraft>({ terminalId: '', providerReference: '', cardLast4: '' })
   const [exDesc, setExDesc] = useState('')
   const [exRecovery, setExRecovery] = useState('')
@@ -2190,6 +2297,16 @@ export function ProjectExtractsPage() {
   const [exReason, setExReason] = useState('')
   const [viewExtractId, setViewExtractId] = useState<number | null>(null)
   const [refundExtractId, setRefundExtractId] = useState<number | null>(null)
+  const [refundBasis, setRefundBasis] = useState('')
+  const openRefund = (extract: (typeof projectExtracts)[number]) => {
+    const current = useDataStore.getState().projectExtracts.filter(row => row.id === extract.id)
+    if (current.length !== 1 || JSON.stringify(current[0]) !== JSON.stringify(extract)) {
+      toast.show('تغير المستخلص منذ عرضه — أغلق المراجعة وافتحه مجدداً قبل الإشعار', 'error')
+      return
+    }
+    setRefundBasis(projectCreditFingerprint(extract.projectId))
+    setRefundExtractId(extract.id)
+  }
 
   const selectedProject = projects.find((p) => p.id === Number(selectedProjectId)) ?? null
   const editingExtract = editingExtractId != null ? projectExtracts.find((e) => e.id === editingExtractId) ?? null : null
@@ -2249,6 +2366,7 @@ export function ProjectExtractsPage() {
     setExRecovery('')
     setExVat(vatEnabled)
     setExPayment('credit')
+    setExTreasury(getEffectiveActiveBranch(useRawDataStore.getState())?.treasuryCode ?? '1101')
     const active = projects.filter((p) => p.status === 'active')
     const initialProjId = preselectProjectId ?? (filterProjectId ? Number(filterProjectId) : active[0]?.id ?? 0)
     if (initialProjId) {
@@ -2308,6 +2426,7 @@ export function ProjectExtractsPage() {
     setExGross(String(ex.totals.grossMinor / 10 ** cur.decimals))
     setExVat(ex.totals.vatMinor > 0)
     setExPayment(ex.payment)
+    setExTreasury(getEffectiveActiveBranch(useRawDataStore.getState())?.treasuryCode ?? '1101')
     setExDesc(ex.description)
     setExRecovery(ex.advanceRecoveryMinor ? String(ex.advanceRecoveryMinor / 10 ** cur.decimals) : '')
     setExFinal(!!ex.isFinal)
@@ -2788,8 +2907,8 @@ export function ProjectExtractsPage() {
                   إضافة ضريبة القيمة المضافة ({setup.vatPercent}٪)
                 </label>
                 <label className="flex items-center gap-2 text-[12.5px] font-bold cursor-pointer text-rose-600">
-                  <input type="checkbox" checked={exFinal} onChange={(e) => setExFinal(e.target.checked)} />
-                  مستخلص ختامي للمشروع
+                  <input type="checkbox" checked={exFinal} disabled={!!editingExtract?.isFinal} onChange={(e) => setExFinal(e.target.checked)} />
+                  مستخلص ختامي للمشروع {editingExtract?.isFinal && <span className="text-amber-700">— لا يُحوّل إلى جزئي بالتعديل</span>}
                 </label>
                 {getAdvanceBalance(selectedProject.id) + (editingExtract?.advanceRecoveryMinor ?? 0) > 0 && (
                   <Field
@@ -2914,7 +3033,7 @@ export function ProjectExtractsPage() {
                 <Btn variant="ghost" onClick={() => printExtractDoc(viewingExtract)}>
                   <Printer size={14} /> طباعة المستخلص الهندسي
                 </Btn>
-                <Btn variant="ghost" onClick={() => setRefundExtractId(viewingExtract.id)}>
+                <Btn variant="ghost" onClick={() => openRefund(viewingExtract)}>
                   إشعار دائن
                 </Btn>
                 <Btn variant="ghost" onClick={() => openEditExtractModal(viewingExtract)} data-extract-view-edit>
@@ -2948,7 +3067,11 @@ export function ProjectExtractsPage() {
               try {
                 const original = a.terminalRefund ? paymentTerminalTransactions.find(row => row.id === a.terminalRefund!.originalTransactionId) : undefined
                 const treasury = original ? paymentTerminals.find(row => row.id === original.terminalId)?.settlementAccountCode ?? a.treasury : a.treasury
-                const u = await withProjectExtractCommit(refundingExtract.projectId, projectExtractFingerprint({ activeBranchId, projects, boqItems, projectExtracts, projectSurveys, projectCloseouts, projectExtractDrafts, clientAdvances, changeOrders }, refundingExtract.projectId), () => refundProjectExtract({ extractId: refundingExtract.id, ...a, treasury }))
+                const { isCurrent, ...input } = a
+                const u = await withProjectCreditCommit(refundingExtract.projectId, refundBasis, () => {
+                  if (!isCurrent()) throw new Error('تغيرت مسودة الإشعار أو أُغلقت قبل الترحيل — راجعها واطلب الموافقة مجدداً')
+                  return refundProjectExtract({ extractId: refundingExtract.id, ...input, treasury })
+                })
                 setRefundExtractId(null)
                 toast.show(`سُجل إشعار دائن على ${u.extractNumber} وتولد القيد العاكس ✅`)
               } catch (err) {

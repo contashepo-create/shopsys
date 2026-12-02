@@ -1,3 +1,5 @@
+import { CustomerQuickPicker } from '../components/CustomerQuickPicker.tsx'
+import { WhatsappIcon } from '../components/WhatsappIcon.tsx'
 /**
  * فواتير المبيعات — كل فاتورة مربوطة بقيدها (اضغط لعرض القيد) + طباعة الإيصال
  * + تعديل الفاتورة (طلب المالك): متاح فقط عندما تكون الفاتورة الإلكترونية غير مفعلة —
@@ -5,7 +7,7 @@
  *   مع تفعيلها: يظهر بدلاً منه زرا «إشعار دائن» (مرتجع) و«إشعار مدين» (فاتورة إضافية).
  */
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Eye, BookOpenText, Printer, Pencil, FileMinus2, FilePlus2, FileSpreadsheet, Trash2, History, HandCoins, MessageCircle } from 'lucide-react'
+import { Eye, BookOpenText, Printer, Pencil, FileMinus2, FilePlus2, FileSpreadsheet, Trash2, History, HandCoins } from 'lucide-react'
 import { useNavigate } from 'react-router-dom'
 import { useDataStore, useRawDataStore, type SaleInvoice } from '../../data/repo.ts'
 import { withInvoiceCommitLock } from '../../data/invoiceCommitLock.ts'
@@ -255,7 +257,7 @@ export function SalesInvoicesPage() {
     if (!party?.phone) return toast.show('لا يوجد رقم مسجّل لهذا الطرف في بطاقته', 'error')
     const model = await buildSaleModel(s)
     const documentSettings = resolveDocumentPrintSettings(s)
-    shareDocPdfViaWhatsapp({ model, cur, settings: documentSettings.receipt, template: 'a4', docLabel: 'فاتورة مبيعات', docNumber: s.invoiceNumber, partyPhone: party.phone, shopName: documentSettings.setup.shopName, toast })
+    shareDocPdfViaWhatsapp({ model, cur, settings: documentSettings.receipt, template: 'a4', docLabel: 'فاتورة مبيعات', docNumber: s.invoiceNumber, partyPhone: party.phone, countryCode: documentSettings.setup.countryCode, shopName: documentSettings.setup.shopName, toast })
   }
 
   const exportSales = () => {
@@ -373,7 +375,7 @@ export function SalesInvoicesPage() {
                     const party = saleWaParty(s, { customers, suppliers, employees })
                     return (
                       <button onClick={() => void sendSaleWhatsapp(s)} disabled={!party?.phone} title={party?.phone ? `إرسال الفاتورة إلى ${party.name} على واتساب (${party.phone})` : 'لا يوجد رقم مسجّل لهذا الطرف في بطاقته'} className="p-1.5 rounded-md text-slate-400 hover:text-emerald-600 hover:bg-emerald-500/10 transition-colors disabled:cursor-not-allowed disabled:opacity-35">
-                        <MessageCircle size={14} />
+                        <WhatsappIcon size={14} />
                       </button>
                     )
                   })()}
@@ -574,7 +576,7 @@ export function SalesInvoicesPage() {
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <Field label="العميل" hint="أي جزء آجل يحتاج عميلاً مسجلاً">
-                <div className="flex items-center gap-2"><div className="min-w-0 flex-1"><PartyQuickPicker parties={customers} value={editCustomerId ?? 0} onChange={(id) => setEditCustomerId(id || null)} cashLabel="عميل نقدي" label="اختيار العميل" partyInfo={customerPickerInfo} onConfirm={() => window.dispatchEvent(new Event('shopsys:focus-item'))} /></div>{editCustomerId ? <button type="button" title="تعديل بيانات العميل" onClick={() => setPartyEditorOpen(true)} className="mt-0.5 rounded-lg border border-sky-300 p-2 text-sky-700 hover:bg-sky-50 dark:border-sky-800 dark:text-sky-300"><Pencil size={15}/></button> : null}</div>
+                <div className="flex items-center gap-2"><div className="min-w-0 flex-1"><CustomerQuickPicker parties={customers} value={editCustomerId ?? 0} onChange={(id) => setEditCustomerId(id || null)} cashLabel="عميل نقدي" label="اختيار العميل" partyInfo={customerPickerInfo} onConfirm={() => window.dispatchEvent(new Event('shopsys:focus-item'))} /></div>{editCustomerId ? <button type="button" title="تعديل بيانات العميل" onClick={() => setPartyEditorOpen(true)} className="mt-0.5 rounded-lg border border-sky-300 p-2 text-sky-700 hover:bg-sky-50 dark:border-sky-800 dark:text-sky-300"><Pencil size={15}/></button> : null}</div>
               </Field>
               <Field label="خصم الفاتورة ٪">
                 <input value={editDiscount || ''} onChange={(e) => setEditDiscount(Math.min(100, Math.max(0, Number(e.target.value) || 0)))} className={inputCls} dir="ltr" placeholder="0" />

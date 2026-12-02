@@ -4,7 +4,7 @@ import { useAppStore } from './stores/app.store.ts'
 import { useDataStore, useRawDataStore } from './data/repo.ts'
 import { evaluateLicense, oldestValidDay, newestValidDay } from './core/license.ts'
 import { currentLockReason, isBackupDue } from './core/security.ts'
-import { fiscalCloseStateRepairs } from './core/fiscal.ts'
+import { guardedFiscalStateRepairs } from './data/fiscalStateRepair.ts'
 import { isDailySendDue, localNowIso } from './core/schedule.ts'
 import { runSyncCycle, watchLocalChanges } from './data/syncRunner.ts'
 import { hasFeature } from './core/license.ts'
@@ -90,7 +90,7 @@ const EmployeesPage = lazy(() => import('./ui/pages/EmployeesPage.tsx').then((mo
 const HrPage = lazy(() => import('./ui/pages/HrPage.tsx').then((module) => ({ default: module.HrPage })))
 const InstallmentsPage = lazy(() => import('./ui/pages/InstallmentsPage.tsx').then((module) => ({ default: module.InstallmentsPage })))
 const ReportsPage = lazy(() => import('./ui/pages/ReportsPage.tsx').then((module) => ({ default: module.ReportsPage })))
-const NasqPage = lazy(() => import('./ui/pages/NasqPage.tsx').then((module) => ({ default: module.NasqPage })))
+const LettersPage = lazy(() => import('./ui/pages/LettersPage.tsx').then((module) => ({ default: module.LettersPage })))
 const StatementsPage = lazy(() => import('./ui/pages/StatementsPage.tsx').then((module) => ({ default: module.StatementsPage })))
 const LicensePage = lazy(() => import('./ui/pages/LicensePage.tsx').then((module) => ({ default: module.LicensePage })))
 const BackupPage = lazy(() => import('./ui/pages/BackupPage.tsx').then((module) => ({ default: module.BackupPage })))
@@ -269,7 +269,7 @@ const APP_ROUTES = (<>
 <Route path="/accounting/external-commissions" element={<ExternalCommissionsPage />} />
 <Route path="/branches" element={<BranchesPage />} />
 <Route path="/reports" element={<ReportsPage />} />
-<Route path="/reports/nasq" element={<NasqPage />} />
+<Route path="/reports/letters" element={<LettersPage />} />
 <Route path="/reports/statements" element={<StatementsPage />} />
 <Route path="/settings/printing" element={<PrintSettingsPage />} />
 <Route path="/settings/backup" element={<BackupPage />} />
@@ -658,9 +658,7 @@ export default function App() {
     if (!storesHydrated) return
     const fiscal = useAppStore.getState()
     const data = useRawDataStore.getState()
-    const mainBranches = data.branches.filter(branch => branch.isMain)
-    if (data.branches.length && mainBranches.length !== 1) return
-    const repairs = fiscalCloseStateRepairs(fiscal.fiscalYears, data.journal, mainBranches[0]?.id)
+    const repairs = guardedFiscalStateRepairs(data, fiscal.fiscalYears)
     repairs.closeIds.forEach((id) => fiscal.markFiscalYearClosed(id))
     repairs.reopenIds.forEach((id) => fiscal.reopenFiscalYear(id))
   }, [storesHydrated])

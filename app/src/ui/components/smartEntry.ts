@@ -15,7 +15,10 @@ export function parseSmartEntry(raw: string): SmartEntry {
   }
   const discount = take(/[-−]\s*(\d+(?:[.,]\d+)?)\s*%/)
   const price = take(/@\s*(\d+(?:[.,]\d+)?)/)
-  const qty = take(/[*×xX]\s*(\d+(?:[.,]\d+)?)/)
+  // ASCII x inside an SKU/name (e.g. mx64 or 2x4) is literal text.
+  // Explicit * and × still work without spaces; x/X works after whitespace
+  // or non-Latin text, but not as part of a Latin alphanumeric token.
+  const qty = take(/(?:[*×]|(?<![A-Za-z0-9])[xX])\s*(\d+(?:[.,]\d+)?)(?![A-Za-z0-9.,])/)
   const term = text.replace(/\s+/g, ' ').trim()
   const entry: SmartEntry = { term }
   if (qty !== undefined && qty > 0) entry.qty = qty

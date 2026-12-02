@@ -109,6 +109,11 @@ describe('منطق تقريرا الفواتير', () => {
     const purchaseCsv = purchaseInvoiceReportCsv(buildPurchaseInvoiceReport(purchases, [{ id: 1, nameAr: 'مورد' }], {}).rows)
     expect(purchaseCsv.split('\n')).toHaveLength(2)
     expect(purchaseCsv).toContain('PUR-201')
+    expect(csv).toContain('وحدة صغرى')
+    expect(csv).toContain('دون تسويات أو مرتجعات لاحقة')
+    const unsafe = { ...report.rows[0], partyName: '=1+1', notes: '@formula' }
+    expect(salesInvoiceReportCsv([unsafe])).toContain('"\'=1+1"')
+    expect(salesInvoiceReportCsv([unsafe])).toContain('"\'@formula"')
   })
 })
 
@@ -208,5 +213,17 @@ describe('واجهة تقريرا الفواتير في مركز التقاري�
     setDates('2026-10-31', '2026-10-01')
     expect(screen.getByRole('alert')).toBeTruthy()
     expect(screen.getByRole('alert').textContent).toContain('تاريخ «من» بعد تاريخ «إلى»')
+    expect((screen.getByText('CSV').closest('button') as HTMLButtonElement).disabled).toBe(true)
+    expect((screen.getByText('طباعة').closest('button') as HTMLButtonElement).disabled).toBe(true)
+    expect(screen.queryByText('إجمالي المبيعات')).toBeNull()
+  })
+
+  it('يوضح أن السداد تاريخي في تقريري البيع والشراء', () => {
+    mount()
+    for (const tab of ['salesInvoices', 'purchaseInvoices']) {
+      fireEvent.click(document.querySelector(`[data-report-tab="${tab}"]`)!)
+      expect(screen.getByText(/لا تشمل سندات السداد أو المرتجعات/)).toBeTruthy()
+      expect(screen.getByText('المتبقي عند الإصدار')).toBeTruthy()
+    }
   })
 })

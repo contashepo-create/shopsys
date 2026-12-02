@@ -23,6 +23,7 @@ import { resolveDocumentPrintSettings } from '../print/branchPrint.ts'
 import { openPrintPreview } from '../components/printPreviewStore.ts'
 import { usePrintSwitches } from '../hooks/usePrintSwitches.ts'
 import { todayLocalIso } from '../../core/time.ts'
+import { FinancialDataReviewError } from '../../core/financialDataReview.ts'
 
 const useCur = () => {
   const { setup } = useAppStore()
@@ -36,7 +37,7 @@ const card = 'rounded-2xl bg-white dark:bg-card-dark border border-slate-200 dar
 
 /* ═══════════ جداول الكميات BOQ ═══════════ */
 export function BoqPage() {
-  const { projects, boqItems, addBoqItem, updateBoqItem, updateBoqProgress, removeBoqItem, getProjectWip } = useDataStore()
+  const { projects, boqItems, projectExtracts, addBoqItem, updateBoqItem, updateBoqProgress, removeBoqItem, getProjectWip } = useDataStore()
   const cur = useCur()
   const toast = useToast()
   const fmt = (m: number) => formatMinor(m, cur, false)
@@ -52,8 +53,14 @@ export function BoqPage() {
   const [editingItem, setEditingItem] = useState<BoqItem | null>(null)
 
   const items = boqItems.filter((b) => projectId !== '' && b.projectId === projectId)
+  const hasFinal = projectId !== '' && projectExtracts.some(extract => extract.projectId === projectId && extract.isFinal)
   const total = items.reduce((s, b) => s + boqItemTotal(b), 0)
-  const wip = projectId !== '' && projects.find((p) => p.id === projectId) ? getProjectWip(projectId as number) : null
+  let wipNeedsReview = false
+  const wip = (() => {
+    if (projectId === '' || !projects.find((p) => p.id === projectId)) return null
+    try { return getProjectWip(projectId) }
+    catch (error) { if (!(error instanceof FinancialDataReviewError)) throw error; wipNeedsReview = true; return null }
+  })()
 
   const save = () => {
     try {
@@ -93,15 +100,19 @@ export function BoqPage() {
             <option value="">— اختر المشروع —</option>
             {projects.map((p) => <option key={p.id} value={p.id}>{p.code} — {p.nameAr}</option>)}
           </QuickSelect>
-          <Btn onClick={() => setOpen(true)} disabled={projectId === ''}><Plus className="w-4 h-4" /> بند جديد</Btn>
+          <Btn onClick={() => setOpen(true)} disabled={projectId === '' || hasFinal}><Plus className="w-4 h-4" /> بند جديد</Btn>
         </div>
       </div>
+      {hasFinal && <p className="text-sm text-amber-700" role="status">صدر مستخلص ختامي؛ تعديل أساس الكميات والتقدم وإضافة البنود أو حذفها يتطلب مراجعة إعادة الفتح.</p>}
 
-      {wip && (
+      {wipNeedsReview && <p role="alert" className="text-sm text-amber-700">تحتاج بيانات تكاليف المشروع أو مستخلصاته أو توزيع الرواتب للمراجعة قبل عرض التقديرات.</p>}
+      {wip && !wip.hasCostEstimate && <p role="status" className="text-sm text-amber-700">لا تتوفر موازنة تكلفة أو تقديرات تكلفة مكتملة لبنود العقد؛ لا يُعرض تقدير الإيراد أو الفوترة من سعر البيع بديلاً عن التكلفة.</p>}
+      {wip && wip.hasCostEstimate && <p role="note" className="text-sm text-amber-700">تقدير إداري مبسط مبني على موازنة التكلفة، وليس إيراداً مرحّلاً أو أصلاً أو التزام عقد معتمداً وفق IFRS 15. يتطلب الاعتراف مراجعة شروط العقد والأداء والتقديرات.</p>}
+      {wip && wip.hasCostEstimate && (
         <div className={`${card} p-4 grid grid-cols-2 md:grid-cols-5 gap-3 text-center anim-up`}>
           <div><div className="text-[11px] text-slate-400 font-bold">قيمة العقد الفعلية</div><div className="font-black">{fmt(wip.contractMinor)}</div></div>
           <div><div className="text-[11px] text-slate-400 font-bold">نسبة الإنجاز (تكلفة)</div><div className="font-black text-orange-500">{Math.round(wip.percentComplete * 100)}٪</div></div>
-          <div><div className="text-[11px] text-slate-400 font-bold">الإيراد المكتسب</div><div className="font-black">{fmt(wip.earnedRevenueMinor)}</div></div>
+          <div><div className="text-[11px] text-slate-400 font-bold">إيراد تقديري غير مرحّل</div><div className="font-black">{fmt(wip.earnedRevenueMinor)}</div></div>
           <div><div className="text-[11px] text-slate-400 font-bold">{wip.underBillingMinor >= 0 ? 'فوترة ناقصة (لك)' : 'فوترة زائدة (عليك)'}</div>
             <div className={`font-black ${wip.underBillingMinor >= 0 ? 'text-emerald-600' : 'text-rose-500'}`}>{fmt(Math.abs(wip.underBillingMinor))}</div></div>
           <div><div className="text-[11px] text-slate-400 font-bold">تكلفة متبقية للإكمال</div><div className="font-black">{fmt(wip.costToCompleteMinor)}</div></div>
@@ -131,15 +142,15 @@ export function BoqPage() {
                   <td className="px-4 py-3 font-bold">{fmt(boqItemTotal(b))}</td>
                   <td className="px-4 py-3 w-40">
                     <div className="flex items-center gap-2">
-                      <input type="range" min={0} max={100} step={5} value={b.progressPercent}
-                        onChange={(e) => updateBoqProgress(b.id, Number(e.target.value))} className="flex-1 accent-orange-500" />
+                      <input type="range" min={0} max={100} step={5} value={b.progressPercent} disabled={hasFinal}
+                        onChange={(e) => { try { updateBoqProgress(b.id, Number(e.target.value)) } catch (error) { toast.show((error as Error).message, 'error') } }} className="flex-1 accent-orange-500" />
                       <span className="text-[11px] font-bold w-9">{b.progressPercent}٪</span>
                     </div>
                   </td>
                   <td className="px-4 py-3">
                     <div className="flex items-center gap-2 justify-end">
                       <button onClick={() => openItemEdit(b)} data-boq-edit title={b.progressPercent > 0 ? 'تعديل الوصف/الوحدة/الكود — الكمية والسعر مقفولان (البند منفَّذ)' : 'تعديل البند'} className="p-1.5 rounded-lg text-slate-400 hover:text-sky-600 hover:bg-sky-500/10 transition-all"><Pencil size={13} /></button>
-                      <button onClick={() => removeBoqItem(b.id)} className="text-rose-500 text-[11px] font-bold hover:underline">حذف</button>
+                      <button disabled={hasFinal} onClick={() => { try { removeBoqItem(b.id) } catch (error) { toast.show((error as Error).message, 'error') } }} className="text-rose-500 text-[11px] font-bold hover:underline disabled:opacity-40">حذف</button>
                     </div>
                   </td>
                 </tr>

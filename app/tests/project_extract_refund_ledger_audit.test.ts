@@ -40,6 +40,7 @@ it('ربح المشروع يحسب صافي إشعار مستخلص موثق و�
   seedLegacyProjectCredit({ extractId: extract.id, amountMinor: 4600, mode: 'customer_credit', reason: 'إشعار' })
   expect(s.getProjectProfit(project.id).extractedMinor).toBe(6000)
   expect(s.getProjectProfit(project.id).profitMinor).toBe(6000)
+  expect(s.getProjectWip(project.id)).toMatchObject({ billedMinor: 6000, hasCostEstimate: false })
 })
 
 it('يرفض القيد غير المتزن أو الخاطئ المصدر، ولا يحجب عميل مشروع آخر', () => {

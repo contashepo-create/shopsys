@@ -9,9 +9,10 @@
  * بدل علامة أحادية حتى لا تضيع فواتير «شاملة الضريبة»، وبند «تُحتسب ضمن»
  * عند إنشاء تصنيف حتى تهبط مصروفاته في حوض الموازنة الصحيح.
  */
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Hammer, Plus, Trash2 } from 'lucide-react'
-import { useDataStore } from '../../data/repo.ts'
+import { useDataStore, useRawDataStore } from '../../data/repo.ts'
+import { withInvoiceCommitLock } from '../../data/invoiceCommitLock.ts'
 import { useAppStore } from '../../stores/app.store.ts'
 import { getCountry } from '../../core/countries.ts'
 import { formatMinor, toMinor } from '../../core/money.ts'
@@ -24,6 +25,7 @@ import { PrePostChecks, type PrePostIssue } from '../components/PrePostChecks.ts
 import { useWindowHost } from './windowHostContext.ts'
 import { openPartyEditorWindow, openEntityPickerWindow } from './windowStore.ts'
 import { todayLocalIso } from '../../core/time.ts'
+import { FinancialDataReviewError } from '../../core/financialDataReview.ts'
 
 const OTHER_CATEGORY_VALUE = '__other'
 
@@ -55,9 +57,13 @@ export function ProjectExpenseWindowView() {
   const defaultVat = vatEnabled ? setup.vatPercent : 14
   const {
     projects, suppliers, boqItems, costCenters, projectExpenseCategories,
-    addProjectCost, addProjectExpenseCategory, getProjectProfit, getProjectBudgetVariance,
+    addProjectExpenseCategory, getProjectProfit, getProjectBudgetVariance,
   } = useDataStore()
   const [checksOpen, setChecksOpen] = useState(false)
+  const posting = useRef(false)
+  const requiresReview = useRef(false)
+  const [needsReview, setNeedsReview] = useState(false)
+  const [isPosting, setIsPosting] = useState(false)
 
   const touch = () => host?.setDirty(true)
   useEffect(() => {
@@ -67,7 +73,7 @@ export function ProjectExpenseWindowView() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [host?.windowId])
 
-  const activeProjects = useMemo(() => projects.filter((p) => p.status === 'active'), [projects])
+  const activeProjects = useMemo(() => projects.filter((p) => p.status === 'active' && (p.operationalStatus == null || p.operationalStatus === 'running')), [projects])
   const [selectedProjectId, setSelectedProjectId] = useState<string>(() => {
     const pre = activeProjects.find((p) => p.id === preselectProjectId)
     return pre ? String(pre.id) : activeProjects[0] ? String(activeProjects[0].id) : ''
@@ -75,6 +81,7 @@ export function ProjectExpenseWindowView() {
   const [supplierId, setSupplierId] = useState<number>(0)
   const [date, setDate] = useState<string>(() => todayLocalIso())
   const [invoiceRef, setInvoiceRef] = useState('')
+  const [confirmRecoverableVat, setConfirmRecoverableVat] = useState(false)
   const [paidNow, setPaidNow] = useState('')
   const [paySource, setPaySource] = useState<PaySourceValue>(DEFAULT_PAY_SOURCE)
   const [costCenterId, setCostCenterId] = useState<number | null>(null)
@@ -93,7 +100,11 @@ export function ProjectExpenseWindowView() {
     () => (selectedProject ? boqItems.filter((b) => b.projectId === selectedProject.id) : []),
     [boqItems, selectedProject],
   )
-  const selectedProjectProfit = selectedProject ? getProjectProfit(selectedProject.id) : null
+  const selectedProjectProfit = (() => {
+    if (!selectedProject) return null
+    try { return getProjectProfit(selectedProject.id) }
+    catch (error) { if (error instanceof FinancialDataReviewError) return null; throw error }
+  })()
 
   const updateLine = (id: number, patch: Partial<ExpenseLineDraft>) => {
     setLines((prev) => prev.map((l) => (l.id === id ? { ...l, ...patch } : l)))
@@ -198,10 +209,13 @@ export function ProjectExpenseWindowView() {
       for (const row of getProjectBudgetVariance(selectedProject.id).rows) {
         const add = newByKind.get(row.kind) ?? 0
         if (add > 0 && row.budgetMinor > 0 && row.actualMinor + add > row.budgetMinor) {
-          prePostIssues.push({ id: `budget-${row.kind}`, level: 'warning', text: `سيتجاوز موازنة «${COST_KIND_LABELS[row.kind].nameAr}» بمقدار ${fmt(row.actualMinor + add - row.budgetMinor)} ${cur.symbol}`, hint: 'تنبيه فقط — الترحيل مسموح' })
+          prePostIssues.push({ id: `budget-${row.kind}`, level: 'warning', text: `سيتجاوز موازنة «${COST_KIND_LABELS[row.kind].nameAr}» بمقدار ${fmt(row.actualMinor + add - row.budgetMinor)} ${cur.symbol}`, hint: 'تنبيه استرشادي يشمل توزيع القسائم المثبت ولا يخصم المرتجعات أو يشمل المسير المجمّع — الترحيل مسموح' })
         }
       }
-    } catch { /* مشروع بلا موازنة — لا تحذيرات */ }
+    } catch (error) {
+      if (!(error instanceof FinancialDataReviewError)) throw error
+      prePostIssues.push({ id: 'budget-review', level: 'warning', text: 'تعذر حساب تحذير الموازنة: راجع تكاليف المشروع ومرتجعات الشراء وتوزيع الرواتب وقيودها', hint: 'الترحيل مسموح؛ لا تعني هذه الرسالة عدم وجود تجاوز' })
+    }
   }
   if (!invoiceRef.trim() && computedPreview.valid.length > 0) {
     prePostIssues.push({ id: 'no-ref', level: 'warning', text: 'بلا رقم فاتورة/إيصال مرجعي — المراجع الخارجي سيطلبه', focus: '[data-expense-date]' })
@@ -211,11 +225,16 @@ export function ProjectExpenseWindowView() {
   }
   const blockingCount = prePostIssues.filter((i) => i.level === 'blocking').length
 
-  const saveExpenseInvoice = () => {
+  const saveExpenseInvoice = async () => {
     if (!selectedProject) { toast.show('اختر المشروع أولاً', 'error'); return }
     if (computedPreview.pendingOther) { toast.show('أكمل إضافة التصنيف الجديد بزر «إضافة للقائمة» أو اختر تصنيفاً موجوداً للبند', 'error'); return }
     if (computedPreview.valid.length === 0) { toast.show('أدخل بند مصروف واحداً على الأقل ببيان وسعر موجب', 'error'); return }
+    if (posting.current || requiresReview.current) return
+    posting.current = true; setIsPosting(true)
+    const scope = { branch: useRawDataStore.getState().activeBranchId, user: useRawDataStore.getState().currentUserId }
+    let committed = false
     try {
+      if (taxMode !== 'none' && (!vatPercent.trim() || !Number.isFinite(Number(vatPercent)) || Number(vatPercent) < 0 || Number(vatPercent) > 100)) throw new Error('أدخل نسبة ضريبة صحيحة بين صفر و100')
       const grossMinor = computedPreview.grossMinor
       const paidMinor = paidNowMinor
       if (!Number.isInteger(paidMinor) || paidMinor < 0 || paidMinor > grossMinor) {
@@ -228,13 +247,17 @@ export function ProjectExpenseWindowView() {
       if (paidMinor > 0 && paySource.kind === 'custody' && !paySource.custodyFileId) {
         throw new Error('اختر ملف العهدة الذي دُفع منه المبلغ')
       }
-      const created = addProjectCost({
+      const created = await withInvoiceCommitLock(async () => { await useRawDataStore.persist.rehydrate() }, () => {
+        const data = useRawDataStore.getState()
+        if (data.activeBranchId !== scope.branch || data.currentUserId !== scope.user) throw new Error('تغير المستخدم أو الفرع أثناء انتظار الترحيل — راجع المصروف')
+        const result = data.addProjectCost({
         projectId: selectedProject.id,
         payment: dueMinor === 0 ? 'cash' : paidMinor === 0 ? 'credit' : 'mixed',
         paidMinor,
         supplierId: supplierId || null,
         description: generalNotes.trim() || undefined,
         invoiceRef: invoiceRef.trim() || undefined,
+        confirmRecoverableVat,
         treasury: paidMinor > 0 && paySource.kind === 'treasury' ? paySource.treasury : undefined,
         custodyFileId: paidMinor > 0 && paySource.kind === 'custody' ? paySource.custodyFileId : null,
         costCenterId,
@@ -250,6 +273,9 @@ export function ProjectExpenseWindowView() {
           vatPercent: r.computed.vatPercent,
           boqItemId: r.computed.boqItemId,
         })),
+        })
+        committed = true
+        return result
       })
       toast.show(
         `سُجّلت فاتورة مصروفات المشروع ${created.expenseNumber ?? `#${created.id}`} على «${selectedProject.nameAr}» — إجمالي ${fmt(created.grossMinor ?? created.amountMinor)}، مدفوع ${fmt(created.paidMinor ?? 0)}، وآجل ${fmt(created.dueMinor ?? 0)} ✅`,
@@ -257,8 +283,9 @@ export function ProjectExpenseWindowView() {
       host?.setDirty(false)
       host?.close()
     } catch (e) {
-      toast.show((e as Error).message, 'error')
-    }
+      if (committed) { requiresReview.current = true; setNeedsReview(true) }
+      toast.show(committed ? 'سُجل المصروف محلياً لكن تعذر تأكيد حفظه — راجع سجل المصروفات والدفتر قبل إعادة المحاولة' : (e as Error).message, 'error')
+    } finally { posting.current = false; setIsPosting(false) }
   }
 
   if (activeProjects.length === 0) {
@@ -335,6 +362,8 @@ export function ProjectExpenseWindowView() {
         </Field>
       </div>
 
+      {selectedProject && !selectedProjectProfit && <p role="alert" className="text-amber-700">يلزم مراجعة المستخلصات وتكاليف المشروع ومرتجعات الشراء وتوزيع الرواتب وقيودها قبل عرض ربحية المشروع.</p>}
+      {selectedProject && selectedProjectProfit && <p className="text-amber-700 text-xs">الربحية تشمل توزيعات القسائم المثبتة فقط؛ لا تشمل المسير المجمّع أو القسائم بلا توزيع.</p>}
       {selectedProject && selectedProjectProfit && (
         <div className="grid grid-cols-2 gap-2 rounded-xl border border-orange-500/25 bg-orange-500/5 p-3 text-center text-[12px] sm:grid-cols-4" data-expense-project-summary>
           <div><span className="block text-[10.5px] text-slate-500">قيمة العقد</span><b>{fmt(selectedProject.contractValueMinor)} {cur.symbol}</b></div>
@@ -517,6 +546,7 @@ export function ProjectExpenseWindowView() {
         )}
         <span className="text-[11.5px] text-slate-500">عدد البنود الفعالة: <b>{computedPreview.valid.length}</b></span>
       </div>
+      {computedPreview.vatMinor > 0 && <label className="flex gap-2 text-xs text-amber-700"><input type="checkbox" checked={confirmRecoverableVat} onChange={e => { setConfirmRecoverableVat(e.target.checked); touch() }} />أؤكد أهلية خصم ضريبة المدخلات بناءً على المستند الضريبي وبياناته؛ يلزم إدخال مرجع المستند أعلاه. لا يتحقق النظام من أهلية الخصم لدى الهيئة.</label>}
 
       {/* الإجماليات الفورية وأثرها على ربح المشروع */}
       <div className="space-y-3 rounded-2xl border-2 border-rose-500/30 bg-rose-500/5 p-4" data-expense-summary-box>
@@ -577,11 +607,11 @@ export function ProjectExpenseWindowView() {
           <Btn
             onClick={() => {
               if (blockingCount > 0) { setChecksOpen(true); toast.show('توجد موانع ترحيل — راجع لوحة «مراجعة قبل الترحيل» لتعرف أين الخطأ بالضبط', 'error'); return }
-              saveExpenseInvoice()
+              void saveExpenseInvoice()
             }}
             shortcut="F9"
             data-save-project-expense
-            disabled={!selectedProject}
+            disabled={!selectedProject || isPosting || needsReview}
           >
             <Hammer className="h-4 w-4" /> ✔ تسجيل المصروف
           </Btn>

@@ -26,7 +26,7 @@ import { AppearancePage } from '../src/ui/pages/AppearancePage.tsx'
 import { EquipmentPage } from '../src/ui/pages/EquipmentPage.tsx'
 import { ExternalCommissionsPage } from '../src/ui/pages/ExternalCommissionsPage.tsx'
 import { LaundryPage } from '../src/ui/pages/LaundryPage.tsx'
-import { NasqPage } from '../src/ui/pages/NasqPage.tsx'
+import { LettersPage } from '../src/ui/pages/LettersPage.tsx'
 import { PaymentTerminalsPage } from '../src/ui/pages/PaymentTerminalsPage.tsx'
 import { RentalContractsPage } from '../src/ui/pages/RentalContractsPage.tsx'
 import { ScaleSettingsPage } from '../src/ui/pages/ScaleSettingsPage.tsx'
@@ -103,7 +103,7 @@ const SCREENS: [string, () => ReactElement][] = [
   ['المعدات', () => (<EquipmentPage />)],
   ['عمولات خارجية', () => (<ExternalCommissionsPage />)],
   ['المغسلة', () => (<LaundryPage />)],
-  ['النسخ (NASQ)', () => (<NasqPage />)],
+  ['الخطابات', () => (<LettersPage />)],
   ['ماكينات الدفع', () => (<PaymentTerminalsPage />)],
   ['عقود الإيجار', () => (<RentalContractsPage />)],
   ['إعدادات الميزان', () => (<ScaleSettingsPage />)],

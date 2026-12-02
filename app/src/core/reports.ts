@@ -6,9 +6,10 @@
  * وقيودها (مصدر الحقيقة الواحد — القرار 9).
  */
 import { calendarDateIso } from './time.ts'
-import type { Minor } from './money.ts'
+import { addMinor, mulQty, type Minor } from './money.ts'
 import { economicSourceResolver } from './journalSource.ts'
-import type { CartLine, CartTotals, PaymentMethod } from './pos.ts'
+import { lineTotal, type CartLine, type CartTotals, type PaymentMethod } from './pos.ts'
+import { FinancialDataReviewError } from './financialDataReview.ts'
 import type { Item } from './items.ts'
 
 /* ─── أنواع مدخلات عامة (بنى فرعية من مستندات repo — لا استيراد دائري) ─── */
@@ -29,6 +30,7 @@ export interface SaleDoc {
    * حتى لا يُحسب الإيراد مرتين. undefined = فاتورة عادية/تاريخية.
    */
   projectBilling?: 'documentation' | 'extra'
+  roundingVersion?: 2
 }
 
 /** المحصل وقت البيع (الدفع المجزأ) — التوافق الخلفي: cash=كامل، credit=صفر */
@@ -136,8 +138,8 @@ export interface TopItemRow {
 /**
  * يجمع مبيعات الأصناف (يطرح كميات المرتجعات وقيمها) ويرتب حسب الإيراد.
  * إيراد الصنف = نصيبه من صافي الفاتورة (بعد خصم الفاتورة الإجمالي وبلا ضريبة) —
- * يوزَّع صافي كل مستند على سطوره نسبياً، فتتسق أرباح الأصناف مع ملخص المبيعات
- * وقائمة الدخل بالقرش (إصلاح المراجعة: كان يضخَّم بالضريبة ويتجاهل خصم الفاتورة).
+ * يوزَّع صافي كل مستند نسبياً بالتقريب المحافظ؛ هذا تحليل تقديري لا توزيع ضريبي
+ * للسطر، وقد يشمل رسوم العميل. مجموع المستندات لا يثبت مطابقة قائمة الدخل.
  */
 /**
  * التجميع المشترك: إيراد/تكلفة/ربح كل الأصناف (بلا حد أقصى) — يُبنى عليه
@@ -145,22 +147,61 @@ export interface TopItemRow {
  */
 export function allItemRevenueRows(sales: SaleDoc[], returns: SaleReturnDoc[], p: Period): TopItemRow[] {
   const map = new Map<number, TopItemRow>()
-  const acc = (doc: { lines: CartLine[]; totals: CartTotals }, sign: 1 | -1) => {
-    const lineNets = doc.lines.map((l) => Math.round(Math.round(l.unitPriceMinor * l.qty) * (1 - l.discountPercent / 100)))
-    const sumNets = lineNets.reduce((a, v) => a + v, 0)
-    // صافي المستند بلا ضريبة وبعد خصم الفاتورة — التوزيع النسبي على السطور
-    const docNet = doc.totals.totalMinor - doc.totals.taxMinor
-    const factor = sumNets > 0 ? docNet / sumNets : 0
-    for (let i = 0; i < doc.lines.length; i++) {
-      const l = doc.lines[i]
-      const lineRevenue = Math.round(lineNets[i] * factor)
-      const lineCogs = Math.round(l.unitCostMinor * l.qty)
-      const row = map.get(l.itemId) ?? { itemId: l.itemId, nameAr: l.nameAr, qty: 0, revenueMinor: 0, cogsMinor: 0, profitMinor: 0 }
-      row.qty = Math.round((row.qty + sign * l.qty) * 1000) / 1000
-      row.revenueMinor += sign * lineRevenue
-      row.cogsMinor += sign * lineCogs
-      row.profitMinor = row.revenueMinor - row.cogsMinor
-      map.set(l.itemId, row)
+  const acc = (doc: { id: number; lines: CartLine[]; totals: CartTotals; roundingVersion?: 2 }, sign: 1 | -1) => {
+    const fail = (): never => { throw new FinancialDataReviewError(`تقرير أصناف المستند #${doc.id}`, 'السطور أو التكلفة أو أساس توزيع الإيراد لا يطابق الإجمالي المحفوظ') }
+    if (!Array.isArray(doc.lines) || !doc.totals || !Number.isSafeInteger(doc.totals.totalMinor) || !Number.isSafeInteger(doc.totals.taxMinor) || !Number.isSafeInteger(doc.totals.cogsMinor)) fail()
+    const net = doc.totals.totalMinor - doc.totals.taxMinor
+    if (!Number.isSafeInteger(net) || net < 0 || doc.totals.cogsMinor < 0) fail()
+    const weights: number[] = []
+    const fixedCosts = new Map<number, number>()
+    const groupedCosts = new Map<string, { itemId: number; qty: number; unitCost: number }>()
+    try {
+      for (const line of doc.lines) {
+        if (!Number.isSafeInteger(line.itemId) || !Number.isFinite(line.qty) || line.qty <= 0 || !Number.isSafeInteger(line.unitCostMinor) || line.unitCostMinor < 0 || !Number.isSafeInteger(line.unitPriceMinor) || line.unitPriceMinor < 0 || !Number.isFinite(line.discountPercent) || line.discountPercent < 0 || line.discountPercent > 100) fail()
+        const weight = lineTotal(line, doc.roundingVersion)
+        if (!Number.isSafeInteger(weight) || weight < 0) fail()
+        weights.push(weight)
+        if (line.costTotalMinor != null) {
+          if (!Number.isSafeInteger(line.costTotalMinor) || line.costTotalMinor < 0) fail()
+          fixedCosts.set(line.itemId, addMinor(fixedCosts.get(line.itemId) ?? 0, line.costTotalMinor))
+        } else {
+          const key = `${line.itemId}:${line.unitFactor ?? 1}:${line.unitCostMinor}`
+          const group = groupedCosts.get(key) ?? { itemId: line.itemId, qty: 0, unitCost: line.unitCostMinor }
+          group.qty += line.qty
+          groupedCosts.set(key, group)
+        }
+      }
+      const costs = new Map(fixedCosts)
+      for (const group of groupedCosts.values()) costs.set(group.itemId, addMinor(costs.get(group.itemId) ?? 0, mulQty(group.unitCost, group.qty)))
+      let summedCosts = 0
+      for (const amount of costs.values()) summedCosts = addMinor(summedCosts, amount)
+      if (summedCosts !== doc.totals.cogsMinor) fail()
+      const totalWeight = weights.reduce((sum, weight) => sum + BigInt(weight), 0n)
+      if (net > 0 && totalWeight === 0n) fail()
+      // Largest remainder in integer arithmetic: every minor unit is assigned
+      // exactly once. This is an analytical allocation, not tax per item.
+      const allocated = weights.map((weight, i) => {
+        const product = BigInt(net) * BigInt(weight)
+        return { i, value: totalWeight === 0n ? 0 : Number(product / totalWeight), remainder: totalWeight === 0n ? 0n : product % totalWeight }
+      })
+      const assigned = allocated.reduce((sum, row) => addMinor(sum, row.value), 0)
+      const order = [...allocated].sort((a, b) => a.remainder === b.remainder ? a.i - b.i : a.remainder > b.remainder ? -1 : 1)
+      for (let i = 0; i < net - assigned; i++) order[i].value++
+      const seen = new Set<number>()
+      for (let i = 0; i < doc.lines.length; i++) {
+        const line = doc.lines[i]
+        const row = map.get(line.itemId) ?? { itemId: line.itemId, nameAr: line.nameAr, qty: 0, revenueMinor: 0, cogsMinor: 0, profitMinor: 0 }
+        row.qty = Math.round((row.qty + sign * line.qty) * 1000) / 1000
+        if (!Number.isFinite(row.qty)) fail()
+        row.revenueMinor = addMinor(row.revenueMinor, sign * allocated[i].value)
+        if (!seen.has(line.itemId)) row.cogsMinor = addMinor(row.cogsMinor, sign * (costs.get(line.itemId) ?? 0))
+        row.profitMinor = addMinor(row.revenueMinor, -row.cogsMinor)
+        seen.add(line.itemId)
+        map.set(line.itemId, row)
+      }
+    } catch (error) {
+      if (error instanceof FinancialDataReviewError) throw error
+      fail()
     }
   }
   for (const s of sales) if (inPeriod(s.date, p) && s.projectBilling !== 'documentation') acc(s, 1)
@@ -756,7 +797,8 @@ export function activityRevenueRows(
   const sourceOf = economicSourceResolver(journal)
   for (const e of journal) {
     // أرصدة الإيرادات السابقة لا تمثل أداءً تشغيلياً للفترة التي أُدخلت فيها.
-    if (!inPeriod(e.date, p) || sourceOf(e) === 'opening') continue
+    const source = sourceOf(e)
+    if (!inPeriod(e.date, p) || source === 'opening' || source === 'year_closing' || (e.id != null && opts.excludeEntryIds?.has(e.id))) continue
     for (const l of e.lines) {
       if (!isRevenue(l.accountCode)) continue
       tot.set(l.accountCode, (tot.get(l.accountCode) ?? 0) + (l.credit - l.debit))
