@@ -10,7 +10,8 @@ import type { Minor } from './money.ts'
 import { STANDARD_COA, accountBalance, type AccountRootType, type JournalEntry } from './ledger.ts'
 import { closingMechanismIds, isValidFiscalDate } from './fiscal.ts'
 import { eliminatePairedInterBranchLines, INTERBRANCH_PAYABLE, INTERBRANCH_RECEIVABLE, pairedInterBranchTransferGroups } from './branchAccounting.ts'
-import { economicSourceResolver } from './journalSource.ts'
+import { economicRootEntryResolver, economicSourceResolver } from './journalSource.ts'
+import { classifyVatSides, isCustodyInputVatOrigin, reversalHopsOf, vatBoxOf, vatSourceLabel, type VatBox } from './vatClassification.ts'
 
 export interface FinPeriod {
   from: string // YYYY-MM-DD شامل
@@ -445,67 +446,79 @@ export function cashFlowReport(
 
 /* ─── ⑥ تقرير الضريبة ─── */
 
+/** صف واحد في تفصيل تقرير الضريبة: مصدر اقتصادي واحد وأثره في البنود. */
+export interface VatReportRow {
+  /** المصدر الاقتصادي بعد حل القيود العاكسة؛ null للقيود البلا مصدر */
+  sourceType: string | null
+  label: string
+  box: VatBox
+  entries: number
+  debitMinor: Minor
+  creditMinor: Minor
+  outputMinor: Minor
+  inputMinor: Minor
+  settledMinor: Minor
+}
+
 export interface VatReport {
   outputVatMinor: Minor // ضريبة مخرجات: صافي جانب المبيعات (مبيعات − مرتجعاتها)
   inputVatMinor: Minor // ضريبة مدخلات: صافي جانب المشتريات (مشتريات − مرتجعاتها)
   netDueMinor: Minor // إقرار الفترة: مخرجات − مدخلات (موجب = مستحق للدولة)
   settledMinor: Minor // المسدد للمصلحة خلال الفترة (سندات على 2102) — لا يدخل الإقرار
   remainingMinor: Minor // المتبقي بعد السداد = netDue − settled
+  /** تفصيل المصادر المكوِّنة للبنود؛ مجموعها يساوي البنود بالقرش */
+  rows: VatReportRow[]
 }
 
-/**
- * مصادر جانب المدخلات: التي تقيّد 2102 مديناً كمدخلات (وعكسها دائناً بالمرتجع).
- * project_cost أُضيف مع عزل ضريبة تكاليف المشاريع (دفعة الـ18) — بدونه كانت
- * مدخلات المشروع تُخصم خطأً من بند المخرجات في الإقرار (الصافي صحيح والبندان مشوهان).
- */
-const VAT_INPUT_SOURCES = new Set(['purchase', 'purchase_return', 'project_cost', 'purchase_expense_reversal'])
-/** تسويات لا تدخل الإقرار: سداد/استرداد مع المصلحة وقيود الإقفال */
-const VAT_SETTLEMENT_SOURCES = new Set(['payment_voucher', 'receipt_voucher', 'year_closing'])
+const VAT_BOX_ORDER: Record<VatBox, number> = { output: 0, mixed: 1, input: 2, settlement: 3, directional: 4 }
 
 /**
- * تقرير ض.ق.م بتصنيف مصدر القيد (إصلاح المراجعة):
- * كان التصنيف باتجاه السطر (دائن = مخرجات / مدين = مدخلات) فظهر عكس مدخلات
- * مرتجع الشراء «مخرجاتٍ» وسداد الضريبة للمصلحة «مدخلاتٍ» — الآن:
- * جانب المشتريات ومرتجعاتها = مدخلات، السندات على 2102 = تسوية سداد منفصلة،
- * وكل مصادر الإيراد (بيع/خدمات/عقود…) ومرتجعاتها = مخرجات.
- * قيود بلا sourceType (بيانات خارجية) تعود للتصنيف الاتجاهي القديم.
+ * تقرير ض.ق.م بتصنيف **صريح وحاصر** لمصدر القيد (`vatClassification.ts` — البند 5):
+ * - جانب المشتريات ومرتجعاتها = مدخلات، السندات على 2102 = تسوية سداد منفصلة، وكل مصادر الإيراد
+ *   ومرتجعاتها = مخرجات، وفاتورة البيع «مختلطة»: دائنها مخرجات ومدينها (ضريبة المصروفات الداخلية)
+ *   مدخلات — والقيد العاكس يُقلب بعدد حلقات العكس.
+ * - مصروف العهدة بسند صرف يحمل `custodyInputVatMinor` مدخلاتٌ لا تسوية.
+ * - قيود بلا sourceType (بيانات خارجية) والقيود اليدوية: تصنيف اتجاهي (دائن مخرجات/مدين مدخلات) بصف مستقل.
+ * - كان «ما عدا ذلك» يسقط في المخرجات بصافيها، فظهرت ضريبة مدخلات فاتورة شراء السيارات والمصروفات
+ *   الداخلية لفاتورة البيع «مخرجات سالبة»؛ الصافي كان صحيحاً وبندا الإقرار مشوهان.
  */
 export function vatReport(journal: readonly JournalEntry[], p: FinPeriod, vatCode = '2102'): VatReport {
   let output = 0, input = 0, settled = 0
   const visibleJournal = journal.filter(entry => entry.date <= p.to)
   const sourceOf = economicSourceResolver(visibleJournal)
   const byId = new Map(visibleJournal.map(entry => [entry.id, entry]))
-  const custodyVatOrigin = (entry: JournalEntry): boolean => {
-    const seen = new Set<number>()
-    let current = entry
-    while (current.sourceType === 'reversal' && current.reversesEntryId != null) {
-      if (seen.has(current.id)) return false
-      seen.add(current.id)
-      const parent = byId.get(current.reversesEntryId)
-      if (!parent) return false
-      current = parent
-    }
-    return current.sourceType === 'payment_voucher' && current.sourceCollection === 'custodyTxs' && Number.isSafeInteger(current.custodyInputVatMinor) && (current.custodyInputVatMinor ?? 0) > 0
-  }
+  const rootOf = economicRootEntryResolver(visibleJournal)
+  // عدد حلقات العكس حتى الأصل الاقتصادي (لتقليب أثر القيد العاكس للمصدر المختلط).
+  const reversalHops = (entry: JournalEntry): number => reversalHopsOf(entry, byId)
+  const custodyVatOrigin = (entry: JournalEntry): boolean => isCustodyInputVatOrigin(rootOf(entry))
+  const rows = new Map<string, VatReportRow>()
   for (const e of visibleJournal) {
-    if (!inP(e.date, p) || sourceOf(e) === 'opening') continue
+    if (!inP(e.date, p)) continue
+    const economicSource = sourceOf(e)
+    if (economicSource === 'opening') continue
     let credit = 0, debit = 0
     for (const l of e.lines) {
       if (l.accountCode !== vatCode) continue
       credit += l.credit; debit += l.debit
     }
     if (credit === 0 && debit === 0) continue
-    const st = e.sourceType === 'reversal' ? sourceOf(e) : e.sourceType
-    // قيود بلا مصدر (بيانات خارجية) والقيود اليدوية: تصنيف اتجاهي —
-    // كانت اليدوية تقع في «مخرجات صافية» فيظهر قيد يدوي مدين على 2102
-    // مخرجاتٍ سالبة تشوه بندي الإقرار (اكتشاف رحلة التقارير)
-    if (st === undefined || st === 'manual') { output += credit; input += debit }
-    else if (VAT_INPUT_SOURCES.has(st) || custodyVatOrigin(e)) input += debit - credit
-    else if (VAT_SETTLEMENT_SOURCES.has(st)) settled += debit - credit
-    else output += credit - debit
+    const custody = custodyVatOrigin(e)
+    const box: VatBox = custody ? 'input' : vatBoxOf(economicSource)
+    const sides = classifyVatSides(box, { debit, credit }, reversalHops(e))
+    output += sides.output; input += sides.input; settled += sides.settled
+    const key = `${economicSource ?? ''}|${box}`
+    const existing = rows.get(key)
+    const label = custody ? 'سند صرف — مصروف عهدة بضريبة مدخلات' : vatSourceLabel(economicSource)
+    if (existing) {
+      existing.entries++; existing.debitMinor += debit; existing.creditMinor += credit
+      existing.outputMinor += sides.output; existing.inputMinor += sides.input; existing.settledMinor += sides.settled
+    } else {
+      rows.set(key, { sourceType: economicSource ?? null, label, box, entries: 1, debitMinor: debit, creditMinor: credit, outputMinor: sides.output, inputMinor: sides.input, settledMinor: sides.settled })
+    }
   }
   const netDueMinor = output - input
-  return { outputVatMinor: output, inputVatMinor: input, netDueMinor, settledMinor: settled, remainingMinor: netDueMinor - settled }
+  const sortedRows = [...rows.values()].sort((a, b) => VAT_BOX_ORDER[a.box] - VAT_BOX_ORDER[b.box] || a.label.localeCompare(b.label, 'ar') || String(a.sourceType ?? '').localeCompare(String(b.sourceType ?? '')))
+  return { outputVatMinor: output, inputVatMinor: input, netDueMinor, settledMinor: settled, remainingMinor: netDueMinor - settled, rows: sortedRows }
 }
 
 /* ─── تصدير CSV احترافي (أمر المالك: تصدير Excel بكل التقارير) ─── */

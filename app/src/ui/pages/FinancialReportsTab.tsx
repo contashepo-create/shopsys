@@ -21,6 +21,9 @@ import { FinancialComparisonReview } from './FinancialComparisonReview.tsx'
 import { comparisonCsvAmount } from '../../core/financialComparison.ts'
 import { reviewFiscalCloseJournal } from '../../core/fiscalCloseReview.ts'
 import { FinancialPositionReview } from './FinancialPositionReview.tsx'
+import { VAT_BOX_LABELS, type VatBox } from '../../core/vatClassification.ts'
+import { SA_RESTRICTED_INPUT_TAX_REVIEW, VAT_EVIDENCE_REASON_LABELS, VAT_EVIDENCE_STATUS_LABELS, vatInputEvidence } from '../../core/vatDeductionEvidence.ts'
+import { resolveBusinessTax } from '../../core/taxRegistration.ts'
 
 type FinReportId = 'trial_balance' | 'income' | 'balance_sheet' | 'gl' | 'cash_flow' | 'vat' | 'comparison'
 
@@ -32,7 +35,17 @@ const TB_COLUMNS: { key: keyof TrialBalanceDetailAmounts; label: string }[] = [
   { key: 'closingDebitMinor', label: 'آخر الفترة مدين' }, { key: 'closingCreditMinor', label: 'آخر الفترة دائن' },
 ]
 const CF_NOTICE = 'تصنيف التدفقات تقديري حسب الحساب المقابل في القيد؛ قد لا يوزع القيد المركب على أنشطة متعددة بدقة. قد تظهر التحويلات العابرة للفترة أو غير المكتملة ضمن التدفقات حفاظاً على النقدية؛ راجع التسويات والتصنيف مع المختص قبل إعداد قائمة معتمدة.'
-const VAT_NOTICE = 'تلخيص لحركة حساب الضريبة وتصنيف المصادر في الدفتر، وليس إقرار ضريبة قيمة مضافة أو مبلغاً مستحقاً معتمداً. القيود اليدوية والاستثناءات والتسويات تحتاج مطابقة المستندات ومتطلبات الهيئة مع المختص.'
+const VAT_NOTICE = 'تلخيص لحركة حساب الضريبة بتصنيف صريح لمصدر كل قيد (مخرجات/مدخلات/تسوية/مختلط/اتجاهي)، وليس إقرار ضريبة قيمة مضافة أو مبلغاً مستحقاً معتمداً. ضريبة المدخلات هنا هي ما رُحّل دفترياً على أنه قابل للخصم وقت الترحيل؛ الخصم الفعلي يشترط فاتورة ضريبية سليمة واستخداماً في نشاط خاضع وسداد أو استحقاق المقابل — مراجعة المنشأة مع المختص قبل الإقرار.'
+/** ترتيب بنود تفصيل الضريبة للعرض (مطابق لترتيب `vatReport().rows`). */
+const VAT_BOX_ORDER: VatBox[] = ['output', 'mixed', 'input', 'settlement', 'directional']
+/** شرح كل بند في التفصيل — ما يدخل فيه وما لا يدخل. */
+const VAT_BOX_HINTS: Record<VatBox, string> = {
+  output: 'صافي ضريبة المبيعات والخدمات والمستخلصات والعقود ومرتجعاتها وإشعاراتها الدائنة (دائن 2102 − مدينه).',
+  input: 'صافي ضريبة المشتريات ومرتجعاتها وتكاليف المشاريع والمصروفات والعهدة بضريبة مدخلات وشراء السيارات والأصول (مدين 2102 − دائنه).',
+  mixed: 'فاتورة البيع: دائن 2102 مخرجات، ومدين 2102 ضريبة مدخلات المصروفات الداخلية — كلٌّ في بنده؛ والقيد العاكس يُقلب مع أصله.',
+  settlement: 'سندات القبض/الصرف على حساب الضريبة (سداد للهيئة أو استرداد) — لا تدخل في صافي الإقرار.',
+  directional: 'قيود يدوية وبلا مصدر: دائن 2102 مخرجات ومدينه مدخلات حسب الاتجاه — تُعرض بصفوف مستقلة ولا تُخمَّن نيّتها؛ راجعها قبل الإقرار.',
+}
 const TB_NOTICE = 'ميزان الدفتر كما هو: الأرصدة الافتتاحية قبل بداية الفترة، والحركة شاملة لتاريخي البداية والنهاية، دون استبعاد معاملات بين الفروع. التوازن لا يثبت صحة القيود أو اكتمالها.'
 const INCOME_NOTICE = 'عرض تشغيلي للفترة: يستبعد قيود الإقفال والافتتاح وعواكسها، ويستبعد أطراف التحويلات بين الفروع المقترنة، ويستخدم تصنيف الحسابات الحالي والتكاليف المباشرة المحددة بالنظام؛ يحتاج مراجعة المختص ولا يمثل قائمة قانونية معتمدة. كشف حركة الحساب يعرض الدفتر الخام وقد يشمل تلك القيود.'
 
@@ -59,7 +72,8 @@ function downloadCsv(filename: string, csv: string) {
 
 
 export function FinancialReportsTab({ period, cur, companyName }: { period: { from: string; to: string }; cur: CurrencyConfig; companyName: string }) {
-  const { customAccounts, journal, treasuries, branches, activeBranchId, financialEntityProfiles } = useDataStore()
+  const { customAccounts, journal, treasuries, branches, activeBranchId, financialEntityProfiles, purchases, carPurchaseInvoices, projectCosts, custodyTxs, suppliers } = useDataStore()
+  const { setup } = useAppStore()
   const branch = activeBranchId == null ? null : branches.find(row => row.id === activeBranchId)
   const scopeLabel = branch ? `فرع ${branch.nameAr} (#${branch.id})` : activeBranchId != null ? 'نطاق الفرع غير واضح — راجع الإعدادات' : branches.length ? 'كل الفروع — عرض شامل' : 'المنشأة — دون فرع محدد'
   const unassignedCount = branch ? journal.filter(entry => entry.branchId == null).length : 0
@@ -70,6 +84,8 @@ export function FinancialReportsTab({ period, cur, companyName }: { period: { fr
   const [reportId, setReportId] = useState<FinReportId>('trial_balance')
   const [glAccount, setGlAccount] = useState('1101')
   const [returnReport, setReturnReport] = useState<'trial_balance' | 'income' | null>(null)
+  /** بند تفصيل الضريبة المفتوح في التقرير؛ null = الكل مغلق */
+  const [openVatBox, setOpenVatBox] = useState<VatBox | null>(null)
   const openAccount = (code: string, origin: 'trial_balance' | 'income') => {
     setGlAccount(code)
     setReturnReport(origin)
@@ -105,6 +121,15 @@ export function FinancialReportsTab({ period, cur, companyName }: { period: { fr
   const gl = useMemo(() => (reportId === 'gl' && ready ? generalLedger(journal, glAccount, p, extraNames) : null), [reportId, journal, glAccount, p, extraNames, ready])
   const cf = useMemo(() => (reportId === 'cash_flow' && ready ? cashFlowReport(journal, cashCodes, p, extraNames) : null), [reportId, journal, cashCodes, p, extraNames, ready])
   const vat = useMemo(() => (reportId === 'vat' && ready ? vatReport(journal, p) : null), [reportId, journal, p, ready])
+  // مراجعة أدلة خصم المدخلات من السجلات فقط (بلا تخمين) — تُعرض بجانب البنود ولا تغيّرها
+  const vatEvidence = useMemo(() => {
+    if (!vat) return null
+    let canRecover: boolean | undefined
+    try { canRecover = resolveBusinessTax(setup.taxRegistrationStatus, setup.vatPercent).canRecoverInputTax } catch { canRecover = undefined }
+    return vatInputEvidence(journal, p, { suppliers, purchases, carPurchaseInvoices, projectCosts, custodyTxs, businessCanRecoverInputTax: canRecover })
+  }, [vat, journal, p, setup.taxRegistrationStatus, setup.vatPercent, suppliers, purchases, carPurchaseInvoices, projectCosts, custodyTxs])
+  const vatEvidenceFlagged = useMemo(() => vatEvidence ? vatEvidence.items.filter((i) => i.status !== 'documented') : [], [vatEvidence])
+  const isSaudiVat = setup.countryCode === 'SA'
 
   const reportName = REPORTS.find((r) => r.id === reportId)!.nameAr
 
@@ -150,12 +175,26 @@ export function FinancialReportsTab({ period, cur, companyName }: { period: { fr
       ['صافي التغير', cf.netChangeMinor],
       ['رصيد النقدية آخر الفترة', cf.closingCashMinor],
     ])
-    if (vat) csv = csvReport(['البند', 'المبلغ'], [
-      ['ضريبة المخرجات (مبيعات ومرتجعاتها)', vat.outputVatMinor],
-      ['ضريبة المدخلات (المصادر المصنفة ومرتجعاتها)', vat.inputVatMinor],
-      [vat.netDueMinor >= 0 ? 'صافي الحركة الدفترية الموجب' : 'صافي الحركة الدفترية السالب', Math.abs(vat.netDueMinor)],
-      ['تسويات مصنفة كسداد / استرداد', vat.settledMinor],
-      [vat.remainingMinor >= 0 ? 'صافي الحركة بعد التسويات موجب' : 'صافي الحركة بعد التسويات سالب', Math.abs(vat.remainingMinor)],
+    if (vat) csv = csvReport(['البند', 'التصنيف', 'عدد القيود', 'مدين 2102', 'دائن 2102', 'المبلغ'], [
+      ['ضريبة المخرجات (مبيعات ومرتجعاتها)', '', '', '', '', vat.outputVatMinor],
+      ...vat.rows.filter(r => r.box === 'output' || r.box === 'mixed').map(r => [r.label, VAT_BOX_LABELS[r.box], r.entries, r.debitMinor, r.creditMinor, r.outputMinor]),
+      ['ضريبة المدخلات (المصادر المصنفة ومرتجعاتها)', '', '', '', '', vat.inputVatMinor],
+      ...vat.rows.filter(r => r.box === 'input').map(r => [r.label, VAT_BOX_LABELS[r.box], r.entries, r.debitMinor, r.creditMinor, r.inputMinor]),
+      [vat.netDueMinor >= 0 ? 'صافي الحركة الدفترية الموجب' : 'صافي الحركة الدفترية السالب', '', '', '', '', vat.netDueMinor],
+      ['تسويات مصنفة كسداد / استرداد', '', '', '', '', vat.settledMinor],
+      ...vat.rows.filter(r => r.box === 'settlement').map(r => [r.label, VAT_BOX_LABELS[r.box], r.entries, r.debitMinor, r.creditMinor, r.settledMinor]),
+      ['قيود يدوية/بلا مصدر تحتاج مراجعة (دائن=مخرجات، مدين=مدخلات)', '', '', '', '', ''],
+      ...vat.rows.filter(r => r.box === 'directional').map(r => [r.label, VAT_BOX_LABELS[r.box], r.entries, r.debitMinor, r.creditMinor, r.outputMinor - r.inputMinor]),
+      ...(vatEvidence ? [
+        ['مراجعة أدلة خصم المدخلات', '', '', '', '', ''],
+        ['موثّق (مرجع مستند + رقم ضريبي للمورد)', '', '', '', '', vatEvidence.documentedMinor],
+        ['يحتاج مراجعة (سبب صريح على كل بند)', '', '', '', '', vatEvidence.needsReviewMinor],
+        ['غير قابل للتحقق من النظام (يدوي/بلا مصدر)', '', '', '', '', vatEvidence.unverifiableMinor],
+        ['تخفيضات المدخلات (مرتجعات/عواكس) — لا تحتاج دليلاً', '', '', '', '', vatEvidence.reductionsMinor],
+        ...vatEvidenceFlagged.map(i => [`${i.date} · ${i.label} · قيد #${i.entryId}`, VAT_EVIDENCE_STATUS_LABELS[i.status], i.documentReference ?? '— لا شيء محفوظ', '', '', i.inputMinor]),
+        ...vatEvidenceFlagged.map(i => [`${i.date} · قيد #${i.entryId} · السبب`, i.reasons.map(r => VAT_EVIDENCE_REASON_LABELS[r]).join(' | '), '', '', '', '']),
+      ] : []),
+      [vat.remainingMinor >= 0 ? 'صافي الحركة بعد التسويات موجب' : 'صافي الحركة بعد التسويات سالب', '', '', '', '', vat.remainingMinor],
     ])
     // بيانات النطاق جزء من الملف نفسه لا من اسم الملف فقط. CSV للمراجعة
     // وليس تنسيق قوائم أو إقرار الهيئة؛ يحافظ كل جزء على حماية خلايا الصيغ.
@@ -175,7 +214,7 @@ export function FinancialReportsTab({ period, cur, companyName }: { period: { fr
     if (inc) body = `<p>${escHtml(INCOME_NOTICE)}</p><table><tr><th>البند</th><th>المبلغ</th></tr><tr class="sec"><td colspan="2">الإيرادات</td></tr>${inc.revenues.map((r) => `<tr><td>${escHtml(r.code)} — ${escHtml(r.nameAr)}</td>${num(r.amountMinor)}</tr>`).join('')}<tr class="total"><td>إجمالي الإيرادات</td>${num(inc.totalRevenueMinor)}</tr><tr class="sec"><td colspan="2">التكاليف المباشرة (تكلفة الإيراد)</td></tr>${inc.costOfSales.map((r) => `<tr><td>${escHtml(r.code)} — ${escHtml(r.nameAr)}</td>${num(r.amountMinor)}</tr>`).join('')}<tr class="total"><td>إجمالي التكاليف المباشرة</td>${num(inc.totalCostOfSalesMinor)}</tr><tr class="total"><td>مجمل الربح</td>${num(inc.grossProfitMinor)}</tr><tr class="sec"><td colspan="2">المصروفات التشغيلية</td></tr>${inc.operatingExpenses.map((r) => `<tr><td>${escHtml(r.code)} — ${escHtml(r.nameAr)}</td>${num(r.amountMinor)}</tr>`).join('')}<tr class="total"><td>إجمالي المصروفات التشغيلية</td>${num(inc.totalOperatingExpenseMinor)}</tr><tr class="total"><td>${inc.netProfitMinor >= 0 ? 'صافي الربح' : 'صافي الخسارة'}</td>${num(Math.abs(inc.netProfitMinor))}</tr></table>`
     if (gl) body = `<p>دفتر خام يشمل الافتتاح والإقفال وعواكسهما — الحساب ${escHtml(gl.accountCode)} — ${escHtml(gl.accountName)}</p><table><tr><th>التاريخ</th><th>قيد</th><th>البيان</th><th>مدين</th><th>دائن</th><th>الرصيد</th></tr><tr class="sec"><td colspan="5">رصيد أول الفترة — ${escHtml(gl.accountName)}</td>${num(gl.openingMinor)}</tr>${gl.rows.map((r) => `<tr><td dir="ltr">${r.date.slice(0, 10)}</td><td dir="ltr">#${escHtml(String(r.entryNumber))}</td><td>${escHtml(r.description)}</td>${num(r.debitMinor)}${num(r.creditMinor)}${num(r.balanceMinor)}</tr>`).join('')}<tr class="total"><td colspan="5">رصيد آخر الفترة</td>${num(gl.closingMinor)}</tr></table>`
     if (cf) body = `<p>${escHtml(CF_NOTICE)}</p><table><tr><th>البند</th><th>المبلغ</th></tr><tr><td>رصيد النقدية أول الفترة</td>${num(cf.openingCashMinor)}</tr><tr><td>تسويات أرصدة افتتاحية داخل الفترة</td>${num(cf.openingBalanceAdjustmentsMinor)}</tr><tr class="sec"><td colspan="2">المقبوضات</td></tr>${cf.inflows.map((r) => `<tr><td>${escHtml(r.label)} <small>(${CF_ACTIVITY_LABELS[r.activity]})</small></td>${num(r.amountMinor)}</tr>`).join('')}<tr class="total"><td>إجمالي المقبوضات</td>${num(cf.totalInMinor)}</tr><tr class="sec"><td colspan="2">المدفوعات</td></tr>${cf.outflows.map((r) => `<tr><td>${escHtml(r.label)} <small>(${CF_ACTIVITY_LABELS[r.activity]})</small></td>${num(r.amountMinor)}</tr>`).join('')}<tr class="total"><td>إجمالي المدفوعات</td>${num(cf.totalOutMinor)}</tr><tr class="sec"><td colspan="2">صافي التدفقات حسب التصنيف التقديري</td></tr><tr><td>التشغيلي</td>${num(cf.operatingNetMinor)}</tr><tr><td>الاستثماري</td>${num(cf.investingNetMinor)}</tr><tr><td>التمويلي</td>${num(cf.financingNetMinor)}</tr><tr class="total"><td>رصيد النقدية آخر الفترة</td>${num(cf.closingCashMinor)}</tr></table>`
-    if (vat) body = `<p>${escHtml(VAT_NOTICE)}</p><table><tr><th>البند</th><th>المبلغ</th></tr><tr><td>ضريبة المخرجات (مبيعات ومرتجعاتها)</td>${num(vat.outputVatMinor)}</tr><tr><td>ضريبة المدخلات (المصادر المصنفة ومرتجعاتها)</td>${num(vat.inputVatMinor)}</tr><tr class="total"><td>${vat.netDueMinor >= 0 ? 'صافي الحركة الدفترية الموجب' : 'صافي الحركة الدفترية السالب'}</td>${num(Math.abs(vat.netDueMinor))}</tr><tr><td>تسويات مصنفة كسداد / استرداد</td>${num(vat.settledMinor)}</tr><tr class="total"><td>${vat.remainingMinor >= 0 ? 'صافي الحركة بعد التسويات موجب' : 'صافي الحركة بعد التسويات سالب'}</td>${num(Math.abs(vat.remainingMinor))}</tr></table>`
+    if (vat) body = `<p>${escHtml(VAT_NOTICE)}</p><table><tr><th>البند</th><th>التصنيف</th><th>قيود</th><th>مدين</th><th>دائن</th><th>الأثر</th></tr><tr class="sec"><td colspan="6">ضريبة المخرجات — ${escHtml(VAT_BOX_HINTS.output)}</td></tr>${vat.rows.filter(r => r.box === 'output' || r.box === 'mixed').map(r => `<tr><td>${escHtml(r.label)}</td><td>${escHtml(VAT_BOX_LABELS[r.box])}</td><td>${r.entries}</td><td>${num(r.debitMinor)}</td><td>${num(r.creditMinor)}</td><td>${num(r.outputMinor)}</td></tr>`).join('')}<tr class="total"><td>ضريبة المخرجات</td><td></td><td></td><td></td><td></td><td>${num(vat.outputVatMinor)}</td></tr><tr class="sec"><td colspan="6">ضريبة المدخلات — ${escHtml(VAT_BOX_HINTS.input)}</td></tr>${vat.rows.filter(r => r.box === 'input' || r.box === 'mixed').map(r => `<tr><td>${escHtml(r.label)}</td><td>${escHtml(VAT_BOX_LABELS[r.box])}</td><td>${r.entries}</td><td>${num(r.debitMinor)}</td><td>${num(r.creditMinor)}</td><td>${num(r.inputMinor)}</td></tr>`).join('')}<tr class="total"><td>ضريبة المدخلات</td><td></td><td></td><td></td><td></td><td>${num(vat.inputVatMinor)}</td></tr><tr class="total"><td>${vat.netDueMinor >= 0 ? 'صافي الحركة الدفترية الموجب' : 'صافي الحركة الدفترية السالب'}</td><td></td><td></td><td></td><td></td><td>${num(Math.abs(vat.netDueMinor))}</td></tr><tr class="sec"><td colspan="6">تسويات مصنفة كسداد / استرداد — ${escHtml(VAT_BOX_HINTS.settlement)}</td></tr>${vat.rows.filter(r => r.box === 'settlement').map(r => `<tr><td>${escHtml(r.label)}</td><td>${escHtml(VAT_BOX_LABELS[r.box])}</td><td>${r.entries}</td><td>${num(r.debitMinor)}</td><td>${num(r.creditMinor)}</td><td>${num(r.settledMinor)}</td></tr>`).join('')}<tr class="total"><td>تسويات مصنفة كسداد / استرداد</td><td></td><td></td><td></td><td></td><td>${num(vat.settledMinor)}</td></tr>${vat.rows.some(r => r.box === 'directional') ? `<tr class="sec"><td colspan="6">قيود يدوية/بلا مصدر تحتاج مراجعة — ${escHtml(VAT_BOX_HINTS.directional)}</td></tr>${vat.rows.filter(r => r.box === 'directional').map(r => `<tr><td>${escHtml(r.label)}</td><td>${escHtml(VAT_BOX_LABELS[r.box])}</td><td>${r.entries}</td><td>${num(r.debitMinor)}</td><td>${num(r.creditMinor)}</td><td>${num(r.outputMinor - r.inputMinor)}</td></tr>`).join('')}` : ''}<tr class="total"><td>${vat.remainingMinor >= 0 ? 'صافي الحركة بعد التسويات موجب' : 'صافي الحركة بعد التسويات سالب'}</td><td></td><td></td><td></td><td></td><td>${num(Math.abs(vat.remainingMinor))}</td></tr>${vatEvidence ? `<tr class="sec"><td colspan="6">مراجعة أدلة خصم المدخلات من السجلات فقط — لا تحذف مبلغاً ولا تختلق مرجعاً: موثّق ${num(vatEvidence.documentedMinor)} · يحتاج مراجعة ${num(vatEvidence.needsReviewMinor)} · غير قابل للتحقق ${num(vatEvidence.unverifiableMinor)} · تخفيضات ${num(vatEvidence.reductionsMinor)}</td></tr>${vatEvidenceFlagged.map(i => `<tr><td>${escHtml(i.date)} — ${escHtml(i.label)} (#${i.entryId})</td><td>${escHtml(VAT_EVIDENCE_STATUS_LABELS[i.status])}</td><td></td><td></td><td>${escHtml(i.documentReference ?? '— لا شيء محفوظ')}</td><td>${num(i.inputMinor)}<br/><span class="small">${escHtml(i.reasons.map(r => VAT_EVIDENCE_REASON_LABELS[r]).join(' · '))}</span></td></tr>`).join('')}${isSaudiVat ? `<tr><td colspan="6">قائمة مراجعة المختص (المادة 50 — لا تُطبَّق آلياً): ${escHtml(SA_RESTRICTED_INPUT_TAX_REVIEW.map(c => c.label).join('، '))}</td></tr>` : ''}` : ''}</table>`
     // الغلاف الموحّد بإعدادات طباعة التقارير (طلب المالك: إعدادات لكل مطبوعة لا الفواتير فقط)
     const { reportPrint, receipt } = useAppStore.getState()
     printHtml(renderReportShell({
@@ -358,6 +397,104 @@ export function FinancialReportsTab({ period, cur, companyName }: { period: { fr
             <div className={`font-black text-xl mt-1 tabular-nums ${vat.remainingMinor > 0 ? 'text-amber-600' : 'text-emerald-600'}`}>{fmt(Math.abs(vat.remainingMinor))}</div>
           </div>
         </div>
+        {/* تفصيل المصادر المكوِّنة لكل بند — مطابقة البنود مع الدفتر تكشف التصنيف الخاطئ بدل إخفائه في الصافي */}
+        <div className="rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden">
+          <div className="px-4 py-2 bg-slate-50 dark:bg-slate-900 flex items-center justify-between">
+            <div className="text-[12px] font-black text-slate-500">تفصيل المصادر المكوِّنة للبنود</div>
+            <div className="flex gap-1">
+              <button type="button" className={`${inputCls} !py-0.5 !px-2 text-[11px]`} onClick={() => setOpenVatBox(null)}>طي الكل</button>
+              {VAT_BOX_ORDER.filter((b) => vat.rows.some((r) => r.box === b)).map((b) => (
+                <button key={b} type="button" className={`${inputCls} !py-0.5 !px-2 text-[11px] ${openVatBox === b ? 'font-black' : ''}`} onClick={() => setOpenVatBox(openVatBox === b ? null : b)}>{VAT_BOX_LABELS[b]}</button>
+              ))}
+            </div>
+          </div>
+          <div className="overflow-x-auto">
+          <table className="w-full">
+            <thead><tr className="border-b border-slate-100 dark:border-slate-800"><th className={`${th} w-16`}>#</th><th className={th}>المصدر</th><th className={`${th} w-16`}>قيود</th><th className={`${th} text-left`}>مدين 2102</th><th className={`${th} text-left`}>دائن 2102</th><th className={`${th} text-left`}>مخرجات</th><th className={`${th} text-left`}>مدخلات</th><th className={`${th} text-left`}>تسوية</th></tr></thead>
+            <tbody>
+            {VAT_BOX_ORDER.map((b) => {
+              const boxRows = vat.rows.filter((r) => r.box === b)
+              if (boxRows.length === 0) return null
+              const open = openVatBox === null || openVatBox === b
+              const sum = boxRows.reduce((acc, r) => ({ d: acc.d + r.debitMinor, c: acc.c + r.creditMinor, o: acc.o + r.outputMinor, i: acc.i + r.inputMinor, s: acc.s + r.settledMinor, n: acc.n + r.entries }), { d: 0, c: 0, o: 0, i: 0, s: 0, n: 0 })
+              return (
+                <Fragment key={b}>
+                  <tr className="bg-slate-50/70 dark:bg-slate-900/40 cursor-pointer" onClick={() => setOpenVatBox(open ? null : b)}>
+                    <td className={`${td} text-slate-400`}>{open ? '▾' : '▸'}</td>
+                    <td className={`${td} font-black`}>{VAT_BOX_LABELS[b]} <span className="text-[10px] font-normal text-slate-400">— {VAT_BOX_HINTS[b]}</span></td>
+                    <td className={`${numTd} text-center`}>{sum.n}</td>
+                    <td className={`${numTd} text-left`}>{fmt(sum.d)}</td>
+                    <td className={`${numTd} text-left`}>{fmt(sum.c)}</td>
+                    <td className={`${numTd} text-left`}>{fmt(sum.o)}</td>
+                    <td className={`${numTd} text-left`}>{fmt(sum.i)}</td>
+                    <td className={`${numTd} text-left`}>{fmt(sum.s)}</td>
+                  </tr>
+                  {open && boxRows.map((r, i) => (
+                    <tr key={`${b}-${i}`} className={rowB}>
+                      <td className={`${td} text-slate-300`}>{i + 1}</td>
+                      <td className={td}>{r.label}{r.sourceType ? <span className="text-[9px] px-1.5 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-400 font-mono mr-1" dir="ltr">{r.sourceType}</span> : null}</td>
+                      <td className={`${numTd} text-center`}>{r.entries}</td>
+                      <td className={`${numTd} text-left`}>{fmt(r.debitMinor)}</td>
+                      <td className={`${numTd} text-left`}>{fmt(r.creditMinor)}</td>
+                      <td className={`${numTd} text-left`}>{fmt(r.outputMinor)}</td>
+                      <td className={`${numTd} text-left`}>{fmt(r.inputMinor)}</td>
+                      <td className={`${numTd} text-left`}>{fmt(r.settledMinor)}</td>
+                    </tr>
+                  ))}
+                </Fragment>
+              )
+            })}
+            </tbody>
+          </table>
+          </div>
+        </div>
+        {vatEvidence && (
+          <div className="rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden">
+            <div className="px-4 py-2 bg-slate-50 dark:bg-slate-900 flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <div className="text-[12px] font-black text-slate-500">مراجعة أدلة خصم ضريبة المدخلات — من السجلات فقط</div>
+                <div className="text-[10.5px] text-slate-400 leading-4">يقرأ النظام ما يحفظه فعلاً (مرجع فاتورة المورد/المستند الضريبي والرقم الضريبي للمورد) لكل قيد أسهم في المدخلات، ويُعلّم ما ينقص بسبب صريح. لا يحذف مبلغاً ولا يختلق مرجعاً؛ القرار للمختص بالمستندات.</div>
+              </div>
+              <div className="flex gap-2 text-[11px]">
+                <span className="px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 font-bold">موثّق {fmt(vatEvidence.documentedMinor)}</span>
+                <span className="px-2 py-0.5 rounded-full bg-amber-500/10 text-amber-700 dark:text-amber-300 font-bold">يحتاج مراجعة {fmt(vatEvidence.needsReviewMinor)}</span>
+                <span className="px-2 py-0.5 rounded-full bg-rose-500/10 text-rose-700 dark:text-rose-300 font-bold">غير قابل للتحقق {fmt(vatEvidence.unverifiableMinor)}</span>
+                {vatEvidence.reductionsMinor !== 0 && <span className="px-2 py-0.5 rounded-full bg-slate-500/10 text-slate-600 dark:text-slate-300 font-bold">تخفيضات (مرتجعات/عواكس) {fmt(vatEvidence.reductionsMinor)}</span>}
+              </div>
+            </div>
+            {vatEvidenceFlagged.length === 0 ? (
+              <div className="p-4 text-center text-slate-400 text-[12px]">{vatEvidence.items.length === 0 ? 'لا ضريبة مدخلات في الفترة.' : 'كل بنود المدخلات تحمل مرجع مستند ورقماً ضريبياً للمورد كما حفظها النظام.'}</div>
+            ) : (
+              <div className="overflow-x-auto">
+              <table className="w-full">
+                <thead><tr className="border-b border-slate-100 dark:border-slate-800"><th className={`${th} w-24`}>التاريخ</th><th className={th}>المصدر</th><th className={`${th} w-16`}>قيد</th><th className={th}>مرجع محفوظ</th><th className={`${th} text-left`}>المدخلات</th><th className={th}>الحالة</th><th className={th}>الأسباب</th></tr></thead>
+                <tbody>
+                {vatEvidenceFlagged.map((i) => (
+                  <tr key={i.entryId} className={rowB}>
+                    <td className={`${td} tabular-nums`} dir="ltr">{i.date}</td>
+                    <td className={td}>{i.label}{i.sourceType ? <span className="text-[9px] px-1.5 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-400 font-mono mr-1" dir="ltr">{i.sourceType}</span> : null}</td>
+                    <td className={`${numTd} text-center`}>#{i.entryId}</td>
+                    <td className={`${td} font-mono text-[11px]`} dir="ltr">{i.documentReference ?? <span className="text-rose-500">— لا شيء محفوظ</span>}</td>
+                    <td className={`${numTd} text-left`}>{fmt(i.inputMinor)}</td>
+                    <td className={`${td} font-bold ${i.status === 'unverifiable' ? 'text-rose-600' : 'text-amber-700'}`}>{VAT_EVIDENCE_STATUS_LABELS[i.status]}</td>
+                    <td className={`${td} text-[11.5px] leading-5`}>{i.reasons.map((r) => VAT_EVIDENCE_REASON_LABELS[r]).join(' · ')}</td>
+                  </tr>
+                ))}
+                </tbody>
+              </table>
+              </div>
+            )}
+            {isSaudiVat && (
+              <div className="px-4 py-3 border-t border-slate-100 dark:border-slate-800 bg-amber-50/40 dark:bg-amber-950/10">
+                <div className="text-[11.5px] font-black text-amber-800 dark:text-amber-300 mb-1">قائمة مراجعة المختص — بنود ممنوعة من الخصم في السعودية (المادة 50 من اللائحة والاستخدام الخاص)</div>
+                <div className="text-[10.5px] text-slate-500 leading-4 mb-2">النظام لا يعرف طبيعة المصروف من رمز الحساب فلا يطبّق المنع آلياً؛ راجع بنود المدخلات أعلاه على مستنداتها. القائمة للتنبيه وليست حصراً — النص الرسمي مقدم (دليل الهيئة لخصم ضريبة المدخلات، §5 و§7).</div>
+                <ul className="grid sm:grid-cols-2 gap-x-4 gap-y-1 text-[11.5px] text-slate-700 dark:text-slate-300">
+                  {SA_RESTRICTED_INPUT_TAX_REVIEW.map((c) => (<li key={c.code}><span className="font-bold">{c.label}</span> — {c.note}</li>))}
+                </ul>
+              </div>
+            )}
+          </div>
+        )}
         </div>
       )}
     </div>

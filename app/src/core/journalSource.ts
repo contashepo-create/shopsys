@@ -39,3 +39,23 @@ export function economicSourceResolver<T extends JournalSourceLike>(journal: rea
 export function economicSourceType<T extends JournalSourceLike>(entry: T, journal: readonly T[]): string | undefined {
   return economicSourceResolver(journal)(entry)
 }
+
+/**
+ * يحل القيد إلى **أصل** سلسلة العكس (أول قيد غير عاكس) لإقراء `sourceId/sourceCollection` منه —
+ * يحتاجه ما يبني دليلاً من السجل المصدر (مراجعة أدلة خصم المدخلات). يعيد undefined إن انقطعت السلسلة.
+ */
+export function economicRootEntryResolver<T extends JournalSourceLike>(journal: readonly T[]): (entry: T) => T | undefined {
+  const entriesById = new Map(journal.flatMap((row) => row.id == null ? [] : [[row.id, row] as const]))
+  return (entry) => {
+    let current: T | undefined = entry
+    const visited = new Set<number>()
+    while (current && current.sourceType === 'reversal' && current.reversesEntryId != null) {
+      if (current.id != null) {
+        if (visited.has(current.id)) return undefined
+        visited.add(current.id)
+      }
+      current = entriesById.get(current.reversesEntryId)
+    }
+    return current
+  }
+}
