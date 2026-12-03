@@ -13,6 +13,8 @@ import { Btn, Field, inputCls, Modal, useToast } from './ui.tsx'
 import { PartyQuickPicker } from './KeyboardPickers.tsx'
 import { TreasuryPicker } from './TreasuryPicker.tsx'
 import { useDataStore, EMPTY_EXTENDED, type Supplier } from '../../data/repo.ts'
+import { useAppStore } from '../../stores/app.store.ts'
+import { inputTaxRecoverable, INPUT_TAX_NOT_ELIGIBLE_MESSAGE } from '../../core/inputTaxEligibility.ts'
 import { formatMinor, toMinor, type CurrencyConfig } from '../../core/money.ts'
 import { computeCarPurchaseInvoice, type CarInvoiceLine, type CarPurpose } from '../../core/cars.ts'
 import { todayLocalIso } from '../../core/time.ts'
@@ -81,7 +83,13 @@ export function CarPurchaseInvoiceModal({ open, onClose, cur }: { open: boolean;
   const [rows, setRows] = useState<VehicleRow[]>([emptyVehicle()])
   const [expenses, setExpenses] = useState<{ label: string; amount: string }[]>([])
   const [taxPercent, setTaxPercent] = useState('0')
-  const [taxRecoverable, setTaxRecoverable] = useState(true)
+  const { setup } = useAppStore()
+  /* البند 3 (الفجوة 7): «قابلة للخصم» افتراضياً وبالإمكان فقط حين تؤهل المنشأة (الصفة الضريبية) لخصم المدخلات؛
+     المعفاة تُرسل الضريبة كلها للتكلفة — والمتجر يرفض 2102 لها من أي مسار آخر. */
+  const { taxRegistrationStatus, vatPercent } = setup
+  const inputVatEligible = useMemo(() => { try { return inputTaxRecoverable({ taxRegistrationStatus, vatPercent }) } catch { return false } }, [taxRegistrationStatus, vatPercent])
+  const [taxRecoverableChoice, setTaxRecoverableChoice] = useState(true)
+  const taxRecoverable = inputVatEligible && taxRecoverableChoice
   const [payMode, setPayMode] = useState<'cash' | 'credit' | 'mixed'>('cash')
   const [paidNow, setPaidNow] = useState('')
   const [treasury, setTreasury] = useState('1101')
@@ -116,7 +124,7 @@ export function CarPurchaseInvoiceModal({ open, onClose, cur }: { open: boolean;
   const dueMinor = Math.max(0, totalMinor - paidMinor)
 
   const reset = () => {
-    setRows([emptyVehicle()]); setExpenses([]); setTaxPercent('0'); setTaxRecoverable(true)
+    setRows([emptyVehicle()]); setExpenses([]); setTaxPercent('0'); setTaxRecoverableChoice(true)
     setPayMode('cash'); setPaidNow(''); setSupplierInvoiceNo(''); setNotes('')
   }
 
@@ -249,9 +257,10 @@ export function CarPurchaseInvoiceModal({ open, onClose, cur }: { open: boolean;
             <div className="mt-3 grid gap-3 md:grid-cols-2">
               <Field label="نسبة الضريبة على الفاتورة (%)"><input value={taxPercent} onChange={(e) => setTaxPercent(e.target.value)} inputMode="decimal" className={inputCls} /></Field>
               <label className="flex cursor-pointer items-center gap-2 self-end rounded-lg border border-[#c5c6cf] bg-[#f8f9ff] px-3 py-2 text-[11.5px] font-bold dark:border-slate-700 dark:bg-slate-900">
-                <input type="checkbox" checked={taxRecoverable} onChange={(e) => setTaxRecoverable(e.target.checked)} />
+                <input type="checkbox" checked={taxRecoverable} disabled={!inputVatEligible} onChange={(e) => setTaxRecoverableChoice(e.target.checked)} />
                 <Percent size={13} className="text-[#3f5f92]" />
                 ضريبة مدخلات قابلة للخصم (2102) — بدونها تُرسمل على تكلفة السيارات
+                {!inputVatEligible && <span className="block text-[10.5px] font-normal text-amber-700" data-car-input-vat-not-eligible>{INPUT_TAX_NOT_ELIGIBLE_MESSAGE} — الضريبة تُرسل كلها إلى تكلفة السيارات</span>}
               </label>
             </div>
           </section>

@@ -47,7 +47,7 @@ export const LAYERS = [
     numeral: '④',
     title: 'تحصين المدخلات',
     question: 'هل كل مدخل فاسد (NaN/سالب/نص/enum مجهول) يُرفض بلا أثر جزئي؟',
-    scripts: ['verify_input_hardening.mjs'],
+    scripts: ['verify_input_hardening.mjs', 'verify_purchase_input_tax_guard.mjs'],
     minChecks: 60,
     closes: 'القيمة التي تُقبل ثم تُقصّ إلى صفر بصمت (ضريبة سالبة، نوع سند مجهول، كمية جرد نكرة)',
   },

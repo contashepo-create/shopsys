@@ -8,7 +8,9 @@ import { PurchasesPage } from '../src/ui/pages/PurchasesPage.tsx'
 import { PurchaseReturnsPage } from '../src/ui/pages/PurchaseReturnsPage.tsx'
 const raw = useRawDataStore.getState(), app = useAppStore.getState(), S = () => useRawDataStore.getState()
 beforeEach(() => {
- const setup = { ...app.setup, completed: true, countryCode: 'EG', activityId: 'grocery' as const, vatPercent: 0, taxRegistrationStatus: 'exempt' as const }
+ // البند 3 (الفجوة 7): المنشأة المعفاة لم تعد تقبل ضريبة مدخلات على فاتورة الشراء؛ هذا الاختبار يحتاج فاتورة
+// بضريبة مدخلات (لحارس «لا يمكن فصل ضريبة البضاعة») فتكون المنشأة مسجلة بنسبة صفر (مؤهلة للخصم).
+const setup = { ...app.setup, completed: true, countryCode: 'EG', activityId: 'grocery' as const, vatPercent: 0, taxRegistrationStatus: 'registered' as const }
  useAppStore.setState({ setup, companySetup: setup, fiscalYears: [] })
  useRawDataStore.setState({ ...raw, currentUserId: null, activeBranchId: null, branches: [], suppliers: [{ id: 7, nameAr: 'مورد', phone: '', active: true }] as never, items: [{ ...draftFromCategory(undefined, 'RET'), id: 1, nameAr: 'سلعة', costMinor: 3000, priceMinor: 5000, stockQty: 30 }], purchases: [], purchaseReturns: [], journal: [], warehouses: [], batches: [], serials: [] })
 })
