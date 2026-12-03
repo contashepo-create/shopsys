@@ -148,6 +148,7 @@ export function OpeningBalancesPage() {
         <input
           id="opening-effective-date"
           type="date"
+          max={todayLocalIso()}
           value={effectiveDate}
           onChange={(event) => setEffectiveDate(event.target.value)}
           className={`${inputCls} !py-1.5 !text-[12px] w-44`}

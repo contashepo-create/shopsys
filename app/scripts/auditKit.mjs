@@ -40,6 +40,7 @@ const url = (rel) => new URL(rel, import.meta.url).href
 const { useAppStore } = await import(url('../src/stores/app.store.ts'))
 const { STANDARD_COA } = await import(url('../src/core/ledger.ts'))
 const { treasuryAccounts } = await import(url('../src/core/treasury.ts'))
+const { todayLocalIso } = await import(url('../src/core/time.ts'))
 const { ACTIVITY_TEMPLATES, ALL_MODULES, effectiveModules } = await import(url('../src/core/activities.ts'))
 
 export { STANDARD_COA, ACTIVITY_TEMPLATES, ALL_MODULES, effectiveModules, useAppStore }
@@ -187,6 +188,9 @@ export function checkInvariants(caseOrState, opts = {}) {
     if (!e.sourceType) errors.push(`ث3 قيد #${e.entryNumber} بلا sourceType`)
     if (e.sourceId == null) warnings.push(`ث3 قيد #${e.entryNumber} (${e.sourceType}) بلا sourceId`)
     if (!e.date || !/^\d{4}-\d{2}-\d{2}$/.test(e.date)) errors.push(`ث3 قيد #${e.entryNumber} بتاريخ غير صالح (${e.date})`)
+    // البند 7 — بيانات تاريخية: قيد بتاريخ مستقبلي (من طريقات قبل حارس تاريخ السريان الافتتاحي أو من فساد)
+    // لا يُعدَّل ولا يُخمَّن؛ يُعلَّم للمراجعة فقط، لأن التقارير (date <= to) لا تراه فيبدو الدفتر ناقصاً.
+    else if (e.date > todayLocalIso()) warnings.push(`ث3 قيد #${e.entryNumber} (${e.sourceType}) بتاريخ مستقبلي ${e.date} — لا تراه التقارير حتى يحين؛ راجعه`)
     else if (years.length) {
       // القيود التاريخية داخل السنة المقفلة مشروعة — هي التي أُقفلت.
       // المخالفة الحقيقية: قيد أُنشئ بعد لحظة الإقفال وحمل تاريخاً داخل السنة المقفلة (ترحيل بأثر رجعي).

@@ -194,6 +194,13 @@ function checkedOpeningEffectiveDate(value: string | undefined, fallback: string
   if (!Number.isFinite(parsed.getTime()) || calendarDateIso(parsed) !== date) {
     throw new Error('تاريخ سريان الرصيد الافتتاحي غير صالح — استخدم تاريخاً تقويمياً بصيغة YYYY-MM-DD')
   }
+  // البند 7: الرصيد الافتتاحي وضعٌ قائم بتاريخ الانتقال — لا يكون في المستقبل، ككل ترحيل مؤرخ آخر
+  // («تاريخ الفاتورة لا يكون في المستقبل»). كان يُقبل (بلا سنوات مالية، وحتى داخل السنة المفتوحة)،
+  // فيُرحَّل القيد بتاريخ لم يأتِ فلا تراه التقارير (date <= to) ويُقال للمالك «ثُبّت ✓».
+  const today = todayLocalIso()
+  if (date > today) {
+    throw new Error(`تاريخ سريان الرصيد الافتتاحي لا يكون في المستقبل (${date} بعد اليوم ${today}) — الرصيد الافتتاحي قائم بتاريخ الانتقال: اليوم أو قبله؛ صحّح التاريخ`)
+  }
   return date
 }
 
