@@ -811,44 +811,9 @@ export function computeProjectBillingGuard(input: {
 }
 
 /* ─── الدفعات المقدمة من العملاء — التزام 2109 يُسترد تدريجياً من المستخلصات ─── */
-
-/**
- * قيد استلام دفعة مقدمة: نقدية مدين ← 2109 دائن.
- * لماذا التزام لا إيراد؟ لأن الأعمال لم تُنفَّذ بعد — الاعتراف بالإيراد
- * يكون بالمستخلصات فقط، والدفعة تُستهلك منها (المعيار الدولي IFRS 15).
- */
-export function buildClientAdvanceEntry(amountMinor: Minor, treasury: string, projectLabel: string): JournalLine[] {
-  if (!Number.isInteger(amountMinor) || amountMinor <= 0) throw new Error('قيمة الدفعة المقدمة يجب أن تكون موجبة')
-  const lines: JournalLine[] = [
-    { accountCode: treasury, debit: amountMinor, credit: 0, note: `دفعة مقدمة — ${projectLabel}` },
-    { accountCode: '2109', debit: 0, credit: amountMinor, note: 'التزام حتى تنفيذ الأعمال' },
-  ]
-  assertBalanced(lines)
-  return lines
-}
-
-/**
- * قيد مستخلص باسترداد دفعة مقدمة (يوسّع buildExtractEntry):
- *   مدين: نقدية|عملاء (المستحق بعد الاسترداد) + 1105 محتجز + 2109 استرداد الدفعة
- *   دائن: 4107 إجمالي الأعمال + 2102 الضريبة
- */
-export function buildExtractEntryWithAdvance(
-  totals: ExtractTotals, payment: 'cash' | 'credit', extractNumber: string,
-  treasury: string, advanceRecoveryMinor: Minor,
-): JournalLine[] {
-  if (!Number.isInteger(advanceRecoveryMinor) || advanceRecoveryMinor < 0) throw new Error('استرداد الدفعة لا يكون سالباً')
-  if (advanceRecoveryMinor === 0) return buildExtractEntry(totals, payment, extractNumber, treasury)
-  if (advanceRecoveryMinor > totals.dueMinor) throw new Error('استرداد الدفعة أكبر من مستحق المستخلص')
-  const netDue = totals.dueMinor - advanceRecoveryMinor
-  const lines: JournalLine[] = []
-  if (netDue > 0) lines.push({ accountCode: payment === 'cash' ? treasury : '1104', debit: netDue, credit: 0, note: `مستخلص ${extractNumber} بعد استرداد الدفعة` })
-  if (totals.retentionMinor > 0) lines.push({ accountCode: '1105', debit: totals.retentionMinor, credit: 0, note: 'محتجز ضمان' })
-  lines.push({ accountCode: '2109', debit: advanceRecoveryMinor, credit: 0, note: 'استرداد من الدفعة المقدمة' })
-  lines.push({ accountCode: '4107', debit: 0, credit: totals.grossMinor, note: 'إيراد أعمال المستخلص' })
-  if (totals.vatMinor > 0) lines.push({ accountCode: '2102', debit: 0, credit: totals.vatMinor, note: 'ض.ق.م' })
-  assertBalanced(lines)
-  return lines
-}
+/* بناء القيود (قبض الدفعة بخريطتها الضريبية، مستخلص يسترد دفعة، رد دفعة) في
+   projectAdvanceTax.ts: buildClientAdvanceTaxEntry / buildExtractEntryWithAdvanceTax /
+   buildAdvanceRefundEntry — بلا واقعة ضريبية تنتج القيد القديم نفسه. */
 
 /* ─── مقاولو الباطن: عقد ← شهادات (مستخلصات باطن) بمحتجز ← دفعات ← إفراج ─── */
 export type SubContractStatus = 'active' | 'completed' | 'cancelled'

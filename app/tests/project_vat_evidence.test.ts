@@ -27,9 +27,9 @@ it.each([0, 15])('يقيد مستخلص مشروع بنسبة %s٪ على الإ
  expect(vatReport(S().journal, { from: '2026-01-01', to: '2026-12-31' }).outputVatMinor).toBe(rate * 100)
 })
 
-it('يوقف دفعة مشروع سعودية حتى يتوفر تحديد ضريبة القبض ومنع تكرارها في المستخلص', () => {
+it('يرفض دفعة مشروع سعودية بلا واقعة ضريبية موثقة ولا يغيّر الحالة (السجلات السابقة لا تُعدَّل)', () => {
  const p = project(), before = S()
- expect(() => S().receiveClientAdvance({ projectId: p.id, amountMinor: 11500, treasury: '1101' })).toThrow(/متوقف مؤقتاً/)
+ expect(() => S().receiveClientAdvance({ projectId: p.id, amountMinor: 11500, treasury: '1101' })).toThrow(/واقعة ضريبية موثقة/)
  expect(S()).toBe(before)
 })
 

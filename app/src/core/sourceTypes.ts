@@ -2,12 +2,12 @@
 import type { SourceType } from './ledger.ts'
 
 export const SOURCE_TYPE_VALUES = [
-  'sale', 'sale_return', 'purchase', 'purchase_return', 'purchase_expense_cancel', 'wallet_service',
+  'sale', 'sale_return', 'purchase', 'purchase_return', 'purchase_expense_cancel', 'purchase_expense_reversal', 'wallet_service',
   'receipt_voucher', 'payment_voucher', 'adjustment', 'payroll', 'rental_contract',
   'logistics_trip', 'maintenance_ticket', 'trade_in', 'lab_order', 'lab_commission',
   'lab_commission_payout', 'clinic_visit', 'project_extract', 'project_cost',
   'retention_release', 'sub_certificate', 'sub_payment', 'bond_issue', 'bond_settle',
-  'client_advance', 'daily_wages', 'production', 'processing', 'scrap_purchase',
+  'client_advance', 'client_advance_refund', 'daily_wages', 'production', 'processing', 'scrap_purchase',
   'scrap_sale', 'equipment_cost', 'vehicle_cost', 'consignment_sale', 'consignment_payout',
   'driver_settlement', 'sub_advance', 'material_issue', 'client_payment', 'wastage',
   'internal_use', 'insured_sale', 'insured_sale_return', 'claim_settlement', 'claim_refund_payment', 'car_purchase', 'car_sale',
@@ -31,6 +31,8 @@ export const SOURCE_REFERENCE_COLLECTIONS = {
   purchase: 'purchases',
   purchase_return: 'purchaseReturns',
   purchase_expense_cancel: 'purchaseExpensePayables',
+  /** مستند تسوية مصروف شراء (عكس استحقاق/استرداد/تخفيض دين مورد) بخطوة مستقلة. */
+  purchase_expense_reversal: 'purchaseExpenseReversals',
   payroll: 'payrollRuns',
   logistics_trip: 'trips',
   rental_contract: 'rentalContracts',
@@ -86,6 +88,7 @@ export const SOURCE_REFERENCE_COLLECTIONS = {
   owner_payout: 'properties',
   unit_maintenance: 'propertyUnits',
   client_advance: 'projects',
+  client_advance_refund: 'clientAdvanceRefunds',
   reversal: 'journal',
 } as const satisfies Partial<Record<SourceType, string>>
 

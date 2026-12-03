@@ -34,6 +34,7 @@ import { PrintTemplateModal } from '../components/PrintTemplateModal.tsx'
 import { ItemQuickPicker, PartyQuickPicker, QuickSelect } from '../components/KeyboardPickers.tsx'
 import { partyCode } from '../../core/partyCodes.ts'
 import { PurchaseExpenseManager } from '../components/PurchaseExpenseManager.tsx'
+import { PurchaseExpenseReversalsPanel } from '../components/PurchaseExpenseReversalsPanel.tsx'
 import { PartyQuickEditModal } from '../components/PartyQuickEditModal.tsx'
 import { rowOpenProps } from '../components/rowOpen.ts'
 import { openItemPricesWindow } from '../windows/windowStore.ts'
@@ -1098,7 +1099,8 @@ export function PurchasesPage() {
                 ))}
               </tbody>
             </table>
-            {viewing.expenses.length > 0 && <p role="note" className="text-xs text-amber-700 dark:text-amber-400">المصاريف تبقى مسجلة؛ لا يثبت تعديل الفاتورة أو مرتجع البضاعة إلغاءها أو استردادها. تغيير مصروف يحتاج تسوية مستقلة ومراجعة مستنداته.</p>}
+            {viewing.expenses.length > 0 && <p role="note" className="text-xs text-amber-700 dark:text-amber-400">المصاريف تبقى مسجلة؛ لا يثبت تعديل الفاتورة أو مرتجع البضاعة إلغاءها أو استردادها. تغيير مصروف يحتاج تسوية مستقلة بمرجع مستند — تُسجَّل لكل مصروف وحده أسفل الفاتورة دون المساس بالفاتورة أو المصروفات الأخرى.</p>}
+            {viewing.expenses.length > 0 && <PurchaseExpenseReversalsPanel purchase={viewing} busy={expenseBusy || cancelExpenseId != null} />}
             {viewing.expenses.length > 0 && (
               <div className="flex flex-wrap gap-1.5">
                 {viewing.expenses.map((e, i) => (

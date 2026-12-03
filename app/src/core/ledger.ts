@@ -62,13 +62,13 @@ export function allocateJournalLine(line: JournalLine, weights: CostCenterAlloca
 }
 
 export type SourceType =
-  | 'sale' | 'sale_return' | 'purchase' | 'purchase_return' | 'purchase_expense_cancel'
+  | 'sale' | 'sale_return' | 'purchase' | 'purchase_return' | 'purchase_expense_cancel' | 'purchase_expense_reversal'
   | 'wallet_service'
   | 'receipt_voucher' | 'payment_voucher' | 'adjustment'
   | 'payroll' | 'rental_contract' | 'logistics_trip' | 'maintenance_ticket' | 'trade_in'
   | 'lab_order' | 'lab_commission' | 'lab_commission_payout'
   | 'clinic_visit' | 'project_extract' | 'project_cost' | 'retention_release'
-  | 'sub_certificate' | 'sub_payment' | 'bond_issue' | 'bond_settle' | 'client_advance' | 'daily_wages'
+  | 'sub_certificate' | 'sub_payment' | 'bond_issue' | 'bond_settle' | 'client_advance' | 'client_advance_refund' | 'daily_wages'
   | 'production' | 'processing' | 'scrap_purchase' | 'scrap_sale' | 'equipment_cost' | 'vehicle_cost'
   | 'consignment_sale' | 'consignment_payout' | 'driver_settlement'
   | 'sub_advance' | 'material_issue' | 'client_payment' | 'wastage' | 'internal_use'

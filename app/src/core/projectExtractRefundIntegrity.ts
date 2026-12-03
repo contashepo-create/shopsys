@@ -7,10 +7,11 @@ import { creditedProjectRetention } from './projectExtractNet.ts'
 import { isValidExpiryDate } from './batches.ts'
 import type { ProjectAdvanceAllocation } from './projectAdvanceRecovery.ts'
 import { planAdvanceCredit, type AdvanceCreditEvidence } from './projectAdvanceCreditPlan.ts'
+import { isValidProjectExtractCreditEvidence, type ProjectExtractCreditEvidence } from './projectExtractCreditEvidence.ts'
 
 /** لا تعكس ولا ترد مستخلصاً إذا لم يطابق القيد الأصلي مستنده. */
 export function assertProjectExtractOriginalIntegrity(
-  extract: { id: number; extractNumber: string; journalEntryId: number; payment: 'cash' | 'credit'; advanceRecoveryMinor?: number; totals: { grossMinor: number; vatMinor: number; retentionMinor: number; dueMinor: number } },
+  extract: { id: number; extractNumber: string; journalEntryId: number; payment: 'cash' | 'credit'; advanceRecoveryMinor?: number; advanceAllocations?: readonly ProjectAdvanceAllocation[]; totals: { grossMinor: number; vatMinor: number; retentionMinor: number; dueMinor: number } },
   journal: ReadonlyMap<number, JournalEntry>,
 ): void {
   if (!extract || typeof extract !== 'object' || Array.isArray(extract)) throw new FinancialDataReviewError('المستخلص')
@@ -23,12 +24,17 @@ export function assertProjectExtractOriginalIntegrity(
   try { assertBalanced(entry.lines) } catch { return fail() }
   const sum = (account: string, side: 'debit' | 'credit') => entry.lines.filter(line => line.accountCode === account).reduce((n, line) => n + line[side], 0)
   const totalDebit = entry.lines.reduce((n, line) => n + line.debit, 0)
-  if (totalDebit !== t.grossMinor + t.vatMinor || sum('4107', 'credit') !== t.grossMinor || sum('2102', 'credit') !== t.vatMinor || sum('1105', 'debit') !== t.retentionMinor || sum('2109', 'debit') !== recovery || sum('1104', 'debit') !== (extract.payment === 'credit' ? t.dueMinor - recovery : 0) || sum('4107', 'debit') !== 0 || sum('2102', 'debit') !== 0 || sum('1105', 'credit') !== 0 || sum('2109', 'credit') !== 0 || sum('1104', 'credit') !== 0) return fail()
+  // حصة ضريبة الدفعة المستردة تُقيَّد 2102 مديناً (سبق احتسابها عند القبض) وتُخصم من مدين 2109؛
+  // يجب أن تطابق مجموع حصص التخصيص الموثق — لا سطر ضريبي بلا دليل.
+  const recoveredVat = sum('2102', 'debit')
+  // الصفوف التالفة تُرفض في مراجعة أساس التخصيص؛ هنا نقرأ الحصص الموثقة فقط ولا نثققا بنية الصف.
+  const documentedVat = Array.isArray(extract.advanceAllocations) ? extract.advanceAllocations.reduce((n, row) => n + (row && typeof row === 'object' && Number.isSafeInteger(row.vatMinor) ? row.vatMinor : 0), 0) : 0
+  if (recoveredVat !== documentedVat || recoveredVat > recovery || totalDebit !== t.grossMinor + t.vatMinor || sum('4107', 'credit') !== t.grossMinor || sum('2102', 'credit') !== t.vatMinor || sum('1105', 'debit') !== t.retentionMinor || sum('2109', 'debit') !== recovery - recoveredVat || sum('1104', 'debit') !== (extract.payment === 'credit' ? t.dueMinor - recovery : 0) || sum('4107', 'debit') !== 0 || sum('1105', 'credit') !== 0 || sum('2109', 'credit') !== 0 || sum('1104', 'credit') !== 0) return fail()
 }
 
 /** لا نعدّ الإشعار دليلاً على تخفيض الذمة أو الإيراد حتى يطابق قيده. */
 export function assertProjectExtractRefundIntegrity(
-  extracts: readonly { id: number; extractNumber: string; journalEntryId?: number; date?: string; totals: { dueMinor: number; vatMinor: number; grossMinor?: number; retentionMinor?: number }; lines?: readonly ProjectCreditLine[]; advanceRecoveryMinor?: number; advanceAllocations?: readonly ProjectAdvanceAllocation[]; refundedMinor?: number; refundedTaxMinor?: number; quantityCreditVersion?: number; refunds?: readonly (ServiceRefundRecord & { quantities?: readonly ProjectRefundQuantity[]; grossMinor?: number; retentionMinor?: number; restoredAdvanceMinor?: number; restoredAdvanceAllocations?: readonly ProjectAdvanceAllocation[] })[] }[],
+  extracts: readonly { id: number; extractNumber: string; journalEntryId?: number; date?: string; totals: { dueMinor: number; vatMinor: number; grossMinor?: number; retentionMinor?: number }; lines?: readonly ProjectCreditLine[]; advanceRecoveryMinor?: number; advanceAllocations?: readonly ProjectAdvanceAllocation[]; refundedMinor?: number; refundedTaxMinor?: number; quantityCreditVersion?: number; refunds?: readonly (ServiceRefundRecord & { quantities?: readonly ProjectRefundQuantity[]; grossMinor?: number; retentionMinor?: number; restoredAdvanceMinor?: number; restoredAdvanceAllocations?: readonly ProjectAdvanceAllocation[]; evidence?: ProjectExtractCreditEvidence })[] }[],
   journal: ReadonlyMap<number, JournalEntry>,
   options?: { experimentalAdvanceReplay?: boolean },
 ): void {
@@ -95,6 +101,8 @@ export function assertProjectExtractRefundIntegrity(
       used.add(refund.journalEntryId)
       const entry = journal.get(refund.journalEntryId)
       if (!entry || entry.sourceType !== 'project_extract' || entry.sourceId !== extract.id || (entry.sourceCollection != null && entry.sourceCollection !== 'projectExtracts') || entry.reversedByEntryId != null || entry.reversesEntryId != null || !Array.isArray(entry.lines) || entry.lines.some(line => !line || typeof line !== 'object' || !Number.isSafeInteger(line.debit) || !Number.isSafeInteger(line.credit))) return fail()
+      // دليل الإشعار الدائن (مرجع ضريبي/دليل تسوية) إن حُفظ يجب أن يتسق مع قيد الإشعار؛ السجلات القديمة بلا دليل لا تُختلق لها قيم.
+      if (refund.evidence != null && !isValidProjectExtractCreditEvidence(refund.evidence, refund.taxShareMinor, refund.mode)) return fail()
       if (extract.quantityCreditVersion != null && (!isValidExpiryDate(refund.date) || entry.date !== refund.date || refund.date < previousDate || refund.date < extract.date!.slice(0, 10) || refund.journalEntryId <= previousEntryId)) return fail()
       previousDate = refund.date
       previousEntryId = refund.journalEntryId

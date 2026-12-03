@@ -3,9 +3,17 @@ import { assertBalanced } from './ledger.ts'
 import { isValidExpiryDate } from './batches.ts'
 import { FinancialDataReviewError } from './financialDataReview.ts'
 import { planAdvanceCredit, type AdvanceCreditEvidence } from './projectAdvanceCreditPlan.ts'
+import { advanceTaxPortion, isValidAdvanceTaxEvidence, type ProjectAdvanceTaxEvidence } from './projectAdvanceTax.ts'
 
-export interface ProjectAdvanceAllocation { advanceId: number; journalEntryId: number; amountMinor: number }
-export interface ProjectAdvanceRecord { id: number; projectId: number; date: string; amountMinor: number; recoveredMinor: number; journalEntryId: number }
+/** تخصيص من دفعة لمستخلص؛ vatMinor = حصة ضريبة الدفعة ضمن المبلغ المسترد (غيابها = صفر للسجلات القديمة). */
+export interface ProjectAdvanceAllocation { advanceId: number; journalEntryId: number; amountMinor: number; vatMinor?: number }
+/** سجل الدفعة: amountMinor = المقبوض بالإجمالي (صافي + ضريبة إن وُجدت)؛ recovered/refunded بالإجمالي أيضاً. */
+export interface ProjectAdvanceRecord {
+  id: number; projectId: number; date: string; amountMinor: number; recoveredMinor: number; journalEntryId: number
+  /** واقعة الضريبة الموثقة عند القبض؛ غيابها = سجل قديم بلا ضريبة (يلزم مراجعة لا تعديل) */
+  tax?: ProjectAdvanceTaxEvidence | null
+  refundedMinor?: number; recoveredVatMinor?: number; refundedVatMinor?: number
+}
 interface RecoveryExtract {
   id: number; projectId: number; journalEntryId: number; date: string
   advanceRecoveryMinor?: number; advanceAllocations?: readonly ProjectAdvanceAllocation[]
@@ -25,7 +33,14 @@ export function assertAdvanceRecoveryBasis(projectId: number, advances: readonly
     try { assertBalanced(entry.lines) } catch { return fail() }
     const debit = entry.lines.reduce((sum, line) => sum + line.debit, 0)
     const advanceCredit = entry.lines.filter(line => line.accountCode === '2109').reduce((sum, line) => sum + line.credit - line.debit, 0)
-    if (!Number.isSafeInteger(debit) || debit !== a.amountMinor || advanceCredit !== a.amountMinor || entry.lines.some(line => line.debit > 0 && !treasuryCodes.has(line.accountCode))) return fail()
+    // واقعة ضريبية موثقة: 2109 بالصافي و2102 بالضريبة؛ سجل قديم: 2109 بكامل المقبوض وبلا 2102.
+    const tax = a.tax ?? null
+    if (tax != null && !isValidAdvanceTaxEvidence(tax)) return fail()
+    const netMinor = tax ? tax.netMinor : a.amountMinor
+    const vatCredit = entry.lines.filter(line => line.accountCode === '2102').reduce((sum, line) => sum + line.credit - line.debit, 0)
+    if (!Number.isSafeInteger(debit) || debit !== a.amountMinor || advanceCredit !== netMinor || vatCredit !== (tax ? tax.vatMinor : 0) || entry.lines.some(line => line.debit > 0 && !treasuryCodes.has(line.accountCode)) || entry.lines.some(line => line.debit === 0 && line.credit === 0) || entry.lines.some(line => line.debit > 0 && line.credit > 0)) return fail()
+    const refundedMinor = a.refundedMinor ?? 0, recoveredVatMinor = a.recoveredVatMinor ?? 0, refundedVatMinor = a.refundedVatMinor ?? 0
+    if (!Number.isSafeInteger(refundedMinor) || refundedMinor < 0 || a.recoveredMinor + refundedMinor > a.amountMinor || !Number.isSafeInteger(recoveredVatMinor) || recoveredVatMinor < 0 || !Number.isSafeInteger(refundedVatMinor) || refundedVatMinor < 0 || recoveredVatMinor + refundedVatMinor > (tax ? tax.vatMinor : 0)) return fail()
     byId.set(a.id, a)
     recovered += a.recoveredMinor
     if (!Number.isSafeInteger(recovered)) return fail()
@@ -44,7 +59,7 @@ export function assertAdvanceRecoveryBasis(projectId: number, advances: readonly
     for (const row of extract.advanceAllocations) {
       if (!row || typeof row !== 'object') return fail()
       const a = byId.get(row.advanceId)
-      if (!a || seen.has(row.advanceId) || row.journalEntryId !== a.journalEntryId || a.date > extract.date.slice(0, 10) || !Number.isSafeInteger(row.amountMinor) || row.amountMinor <= 0 || a.journalEntryId >= extract.journalEntryId) return fail()
+      if (!a || seen.has(row.advanceId) || row.journalEntryId !== a.journalEntryId || a.date > extract.date.slice(0, 10) || !Number.isSafeInteger(row.amountMinor) || row.amountMinor <= 0 || a.journalEntryId >= extract.journalEntryId || (row.vatMinor !== undefined && (!Number.isSafeInteger(row.vatMinor) || row.vatMinor < 0 || row.vatMinor > row.amountMinor || !a.tax))) return fail()
       seen.add(row.advanceId)
       amount += row.amountMinor
       attributed.set(a.id, (attributed.get(a.id) ?? 0) + row.amountMinor)
@@ -98,7 +113,8 @@ export function assertAdvanceRecoveryBasis(projectId: number, advances: readonly
   // إذا كان التاريخ كله موثقاً، أعد تشغيل FIFO حسب القيد الحالي؛ مجرد
   // تطابق المجاميع لا يكشف استبدال تخصيصَي مستخلصين بالقيمة نفسها.
   if (allAttributed) {
-    const running = advances.map(advance => ({ ...advance, recoveredMinor: 0 }))
+    // إعادة التشغيل تبدأ من صفر للمسترد ولحصته الضريبية معاً؛ وإلا تُقارن حصة مضاعفة بالحصة المحفوظة
+    const running = advances.map(advance => advance.recoveredVatMinor != null ? { ...advance, recoveredMinor: 0, recoveredVatMinor: 0 } : { ...advance, recoveredMinor: 0 })
     const recoveryExtracts = extracts.filter(row => (row.advanceRecoveryMinor ?? 0) > 0)
     if (creditExtracts.length) {
       // Replay only unambiguous journal events. The option remains experimental:
@@ -127,6 +143,7 @@ export function assertAdvanceRecoveryBasis(projectId: number, advances: readonly
             const advance = running.find(row => row.id === part.advanceId)
             if (!advance || advance.journalEntryId !== part.journalEntryId || advance.recoveredMinor < part.amountMinor) return fail()
             advance.recoveredMinor -= part.amountMinor
+            if (advance.recoveredVatMinor != null) advance.recoveredVatMinor -= part.vatMinor ?? 0
           }
           continue
         }
@@ -134,30 +151,34 @@ export function assertAdvanceRecoveryBasis(projectId: number, advances: readonly
         const expected: ProjectAdvanceAllocation[] = []
         for (const advance of running) {
           if (advance.journalEntryId >= event.id || advance.date > event.date || left === 0) continue
-          const take = Math.min(left, advance.amountMinor - advance.recoveredMinor)
+          const take = Math.min(left, advance.amountMinor - advance.recoveredMinor - (advance.refundedMinor ?? 0))
           if (take <= 0) continue
+          const vat = advanceTaxPortion(advance.tax, { recoveredMinor: advance.recoveredMinor, recoveredVatMinor: advance.recoveredVatMinor ?? 0, refundedMinor: advance.refundedMinor ?? 0, refundedVatMinor: advance.refundedVatMinor ?? 0 }, 'recover', take)
           advance.recoveredMinor += take; left -= take
-          expected.push({ advanceId: advance.id, journalEntryId: advance.journalEntryId, amountMinor: take })
+          if (advance.recoveredVatMinor != null) advance.recoveredVatMinor += vat
+          expected.push(advance.tax ? { advanceId: advance.id, journalEntryId: advance.journalEntryId, amountMinor: take, vatMinor: vat } : { advanceId: advance.id, journalEntryId: advance.journalEntryId, amountMinor: take })
         }
         const actual = event.extract.advanceAllocations
-        if (left || !actual || expected.length !== actual.length || expected.some((row, index) => row.advanceId !== actual[index]?.advanceId || row.journalEntryId !== actual[index]?.journalEntryId || row.amountMinor !== actual[index]?.amountMinor)) return fail()
+        if (left || !actual || expected.length !== actual.length || expected.some((row, index) => row.advanceId !== actual[index]?.advanceId || row.journalEntryId !== actual[index]?.journalEntryId || row.amountMinor !== actual[index]?.amountMinor || (row.vatMinor ?? 0) !== (actual[index]?.vatMinor ?? 0))) return fail()
       }
-      if (running.some((row, index) => row.recoveredMinor !== advances[index].recoveredMinor)) return fail()
+      if (running.some((row, index) => row.recoveredMinor !== advances[index].recoveredMinor || (row.recoveredVatMinor ?? 0) !== (advances[index].recoveredVatMinor ?? 0))) return fail()
     } else {
       for (const extract of [...recoveryExtracts].sort((a, b) => a.journalEntryId - b.journalEntryId)) {
         let left = extract.advanceRecoveryMinor!
         const expected: ProjectAdvanceAllocation[] = []
         for (const advance of running) {
           if (advance.journalEntryId >= extract.journalEntryId || advance.date > extract.date.slice(0, 10) || left === 0) continue
-          const take = Math.min(left, advance.amountMinor - advance.recoveredMinor)
+          const take = Math.min(left, advance.amountMinor - advance.recoveredMinor - (advance.refundedMinor ?? 0))
           if (take <= 0) continue
+          const vat = advanceTaxPortion(advance.tax, { recoveredMinor: advance.recoveredMinor, recoveredVatMinor: advance.recoveredVatMinor ?? 0, refundedMinor: advance.refundedMinor ?? 0, refundedVatMinor: advance.refundedVatMinor ?? 0 }, 'recover', take)
           advance.recoveredMinor += take; left -= take
-          expected.push({ advanceId: advance.id, journalEntryId: advance.journalEntryId, amountMinor: take })
+          if (advance.recoveredVatMinor != null) advance.recoveredVatMinor += vat
+          expected.push(advance.tax ? { advanceId: advance.id, journalEntryId: advance.journalEntryId, amountMinor: take, vatMinor: vat } : { advanceId: advance.id, journalEntryId: advance.journalEntryId, amountMinor: take })
         }
         const actual = extract.advanceAllocations
-        if (left || !actual || expected.length !== actual.length || expected.some((row, index) => row.advanceId !== actual[index]?.advanceId || row.journalEntryId !== actual[index]?.journalEntryId || row.amountMinor !== actual[index]?.amountMinor)) return fail()
+        if (left || !actual || expected.length !== actual.length || expected.some((row, index) => row.advanceId !== actual[index]?.advanceId || row.journalEntryId !== actual[index]?.journalEntryId || row.amountMinor !== actual[index]?.amountMinor || (row.vatMinor ?? 0) !== (actual[index]?.vatMinor ?? 0))) return fail()
       }
-      if (running.some((row, index) => row.recoveredMinor !== advances[index].recoveredMinor)) return fail()
+      if (running.some((row, index) => row.recoveredMinor !== advances[index].recoveredMinor || (row.recoveredVatMinor ?? 0) !== (advances[index].recoveredVatMinor ?? 0))) return fail()
     }
   }
 }
@@ -177,23 +198,26 @@ function assertAllocationAdvances(projectId: number, advances: readonly ProjectA
 }
 
 /** يوزع المتاح بالأقدم، ويعيد نسخة وتفصيلاً للتوثيق؛ لا يعدّل البيانات المدخلة. */
-export function allocateProjectAdvance(projectId: number, advances: readonly ProjectAdvanceRecord[], amount: number): { advances: ProjectAdvanceRecord[]; allocations: ProjectAdvanceAllocation[] } {
+export function allocateProjectAdvance(projectId: number, advances: readonly ProjectAdvanceRecord[], amount: number): { advances: ProjectAdvanceRecord[]; allocations: ProjectAdvanceAllocation[]; recoveredVatMinor: number } {
   if (!Number.isSafeInteger(amount) || amount < 0) throw new Error('مبلغ استرداد المقدمة غير صالح')
   // لا تغيّر مسار إصدار مستخلص بلا استرداد بسبب بيانات لم تُستخدم.
-  if (amount === 0) return { advances: [...advances], allocations: [] }
+  if (amount === 0) return { advances: [...advances], allocations: [], recoveredVatMinor: 0 }
   assertAllocationAdvances(projectId, advances)
-  let left = amount
+  let left = amount, recoveredVatMinor = 0
   const allocations: ProjectAdvanceAllocation[] = []
   const updated = advances.map(advance => {
     if (advance.projectId !== projectId || left === 0) return advance
-    const take = Math.min(left, advance.amountMinor - advance.recoveredMinor)
+    // المردود لا يُسترد: المتاح = المقبوض − المسترد − المردود.
+    const take = Math.min(left, advance.amountMinor - advance.recoveredMinor - (advance.refundedMinor ?? 0))
     if (!take) return advance
     left -= take
-    allocations.push({ advanceId: advance.id, journalEntryId: advance.journalEntryId, amountMinor: take })
-    return { ...advance, recoveredMinor: advance.recoveredMinor + take }
+    const vat = advanceTaxPortion(advance.tax, { recoveredMinor: advance.recoveredMinor, recoveredVatMinor: advance.recoveredVatMinor ?? 0, refundedMinor: advance.refundedMinor ?? 0, refundedVatMinor: advance.refundedVatMinor ?? 0 }, 'recover', take)
+    recoveredVatMinor += vat
+    allocations.push(advance.tax ? { advanceId: advance.id, journalEntryId: advance.journalEntryId, amountMinor: take, vatMinor: vat } : { advanceId: advance.id, journalEntryId: advance.journalEntryId, amountMinor: take })
+    return advance.recoveredVatMinor != null || advance.tax ? { ...advance, recoveredMinor: advance.recoveredMinor + take, recoveredVatMinor: (advance.recoveredVatMinor ?? 0) + vat } : { ...advance, recoveredMinor: advance.recoveredMinor + take }
   })
-  if (left !== 0) throw new Error('الاسترداد أكبر من رصيد الدفعات المقدمة')
-  return { advances: updated, allocations }
+  if (left !== 0) throw new Error('الاسترداد أكبر من رصيد الدفعات المقدمة (بعد استبعاد المردود)')
+  return { advances: updated, allocations, recoveredVatMinor }
 }
 
 /** عكس التوزيع المثبت فقط؛ السجلات التاريخية المتعددة بلا توزيع تحتاج مراجعة. */
@@ -236,6 +260,9 @@ export function undoProjectAdvanceRecovery(projectId: number, advances: readonly
   if (total !== amount) throw new Error('توزيع استرداد المقدمة غير مكتمل — راجع المستخلص')
   return advances.map(advance => {
     const allocation = advance.projectId === projectId ? byId.get(advance.id) : undefined
-    return allocation ? { ...advance, recoveredMinor: advance.recoveredMinor - allocation.amountMinor } : advance
+    if (!allocation) return advance
+    const recoveredVatMinor = (advance.recoveredVatMinor ?? 0) - (allocation.vatMinor ?? 0)
+    if (recoveredVatMinor < 0) throw new Error('حصة ضريبة الاسترداد غير مثبتة — يلزم مراجعة')
+    return advance.recoveredVatMinor != null || advance.tax ? { ...advance, recoveredMinor: advance.recoveredMinor - allocation.amountMinor, recoveredVatMinor } : { ...advance, recoveredMinor: advance.recoveredMinor - allocation.amountMinor }
   })
 }

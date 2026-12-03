@@ -2,6 +2,7 @@ import { assertProjectOperationalHistoryPreserved } from './projectOperationalHi
 import { assertJournalHistoryPreserved } from './ledgerHistoryGuard.ts'
 import { assertProjectExtractOriginalIntegrity } from './projectExtractRefundIntegrity.ts'
 import type { JournalEntry } from './ledger.ts'
+import { isValidProjectExtractCreditEvidence } from './projectExtractCreditEvidence.ts'
 
 type Row = Record<string, unknown>
 
@@ -148,9 +149,9 @@ function value(row: Row, key: string): number {
 }
 
 /** يفحص التخصيص الموثق دون اختلاق توزيع لسجل قديم لا يحفظه. */
-function allocationTotals(projectId: number, advances: Row[], extracts: Row[]): { complete: boolean; amounts: Map<unknown, number> } {
+function allocationTotals(projectId: number, advances: Row[], extracts: Row[]): { complete: boolean; amounts: Map<unknown, number>; vat: Map<unknown, number> } {
   const byId = new Map(advances.filter(row => row.projectId === projectId).map(row => [row.id, row]))
-  const amounts = new Map<unknown, number>()
+  const amounts = new Map<unknown, number>(), vat = new Map<unknown, number>()
   let complete = true
   for (const extract of extracts) {
     if (extract.projectId !== projectId) continue
@@ -170,10 +171,16 @@ function allocationTotals(projectId: number, advances: Row[], extracts: Row[]): 
       const sum = (amounts.get(row.advanceId) ?? 0) + (row.amountMinor as number)
       if (!Number.isSafeInteger(total) || !Number.isSafeInteger(sum)) throw new Error('مجموع تخصيص المقدمة غير آمن — راجع الأدلة')
       amounts.set(row.advanceId, sum)
+      // حصة الضريبة الموثقة في التوزيع: صحيحة غير سالبة ولا تتجاوز المبلغ المسترد، وعلى دفعة تحمل واقعة ضريبية
+      const share = row.vatMinor === undefined ? 0 : row.vatMinor
+      if (!Number.isSafeInteger(share) || (share as number) < 0 || (share as number) > (row.amountMinor as number) || ((share as number) > 0 && !(advance.tax && typeof advance.tax === 'object'))) throw new Error('حصة ضريبة توزيع المقدمة غير صالحة — راجع الأدلة')
+      const vatSum = (vat.get(row.advanceId) ?? 0) + (share as number)
+      if (!Number.isSafeInteger(vatSum)) throw new Error('مجموع حصص ضريبة المقدمة غير آمن — راجع الأدلة')
+      vat.set(row.advanceId, vatSum)
     }
     if (total !== recovery) throw new Error('توزيع استرداد المقدمة لا يطابق مبلغ المستخلص — راجع الأدلة')
   }
-  return { complete, amounts }
+  return { complete, amounts, vat }
 }
 
 /**
@@ -191,7 +198,57 @@ export function assertProjectFinancialHistoryPreserved(current: Row, incoming: R
     if (!Number.isSafeInteger(row.projectId) || (row.projectId as number) <= 0) throw new Error('مشروع استرداد المقدمة غير صالح — راجع الأدلة')
     changedProjects.add(row.projectId as number)
   }
-  const origin = (row: Row) => Object.fromEntries(Object.entries(row).filter(([key]) => key !== 'recoveredMinor'))
+  // الحقول التي تتحرك مع مستند موثق: الاسترداد (إجماليه وحصته الضريبية) والرد (إجماليه وحصته الضريبية).
+  // ما عداها أصلٌ لا يتغير؛ وحركة هذه الحقول تُفحص أدناه ولا تُقبل بصمت.
+  const MOVING_ADVANCE_KEYS = new Set(['recoveredMinor', 'recoveredVatMinor', 'refundedMinor', 'refundedVatMinor'])
+  const origin = (row: Row) => Object.fromEntries(Object.entries(row).filter(([key]) => !MOVING_ADVANCE_KEYS.has(key)))
+  const counter = (value: unknown): number => {
+    if (value === undefined || value === null) return 0
+    if (!Number.isSafeInteger(value) || (value as number) < 0) throw new Error('حصة ضريبة المقدمة أو مردودها غير صالح — راجع الأدلة')
+    return value as number
+  }
+  /** قيمة موجبة صحيحة أو صفراً؛ للحقول الجديدة التي لا يحملها سجل قديم */
+  const lenient = (value: unknown): number => Number.isSafeInteger(value) && (value as number) >= 0 ? value as number : 0
+  /**
+   * حصة الضريبة المستردة تتحرك مع الاسترداد فقط وفي حدود ضريبة الدفعة؛ والمردود
+   * وحصته الضريبية لا ينقصان ولا يُختلقان: كل مردود مُعلن في اللقطة الواردة يطابق
+   * مستندات رد محفوظة، كل منها بقيد واحد على 2109/2102 مطابق، ودليل وسبب وإقرار،
+   * وإشعار دائن عند وجود ضريبة. إسقاط المستند مع بقاء المردود مرفوض أيضاً.
+   */
+  const assertAdvanceTaxMovement = (old: Row, candidate: Row, incoming: Row): boolean => {
+    const tax = old.tax && typeof old.tax === 'object' && !Array.isArray(old.tax) ? old.tax as Row : null
+    const vatTotal = tax ? counter(tax.vatMinor) : 0
+    const beforeRecovered = lenient(old.recoveredMinor), afterRecovered = lenient(candidate.recoveredMinor)
+    const beforeRecoveredVat = counter(old.recoveredVatMinor), afterRecoveredVat = counter(candidate.recoveredVatMinor)
+    if (afterRecoveredVat > vatTotal || afterRecoveredVat > afterRecovered) throw new Error('حصة ضريبة المقدمة المستردة تتجاوز الضريبة أو المسترد — راجع الأدلة')
+    if (beforeRecoveredVat !== afterRecoveredVat && (beforeRecovered === afterRecovered || afterRecoveredVat < beforeRecoveredVat)) throw new Error('حصة ضريبة المقدمة تغيّرت دون استرداد — راجع الأدلة')
+    const beforeRefunded = counter(old.refundedMinor), afterRefunded = counter(candidate.refundedMinor)
+    const beforeRefundedVat = counter(old.refundedVatMinor), afterRefundedVat = counter(candidate.refundedVatMinor)
+    if (afterRefunded < beforeRefunded || afterRefundedVat < beforeRefundedVat) throw new Error('مردود الدفعة لا ينقص — راجع الأدلة')
+    if (afterRefundedVat > afterRefunded || afterRecoveredVat + afterRefundedVat > vatTotal) throw new Error('حصة ضريبة المردود تتجاوز الضريبة أو المردود — راجع الأدلة')
+    if (afterRefunded === 0) return beforeRefunded !== 0 || beforeRefundedVat !== 0 || beforeRecoveredVat !== afterRecoveredVat
+    if (!Array.isArray(incoming.clientAdvanceRefunds)) throw new Error('مردود الدفعة بلا مستندات رد محفوظة — راجع الأدلة')
+    const journal = Array.isArray(incoming.journal) ? incoming.journal as JournalEntry[] : []
+    let amount = 0, vat = 0
+    const seen = new Set<unknown>()
+    for (const row of incoming.clientAdvanceRefunds) {
+      if (!row || typeof row !== 'object' || Array.isArray(row)) throw new Error('مستند رد الدفعة غير صالح — راجع الأدلة')
+      if (row.advanceId !== candidate.id) continue
+      if (!Number.isSafeInteger(row.id) || seen.has(row.id)) throw new Error('مستند رد الدفعة بلا معرف أو مكرر — راجع الأدلة')
+      seen.add(row.id)
+      const total = counter(row.amountMinor), netMinor = counter(row.netMinor), vatMinor = counter(row.vatMinor)
+      if (total <= 0 || netMinor + vatMinor !== total) throw new Error('مستند رد الدفعة لا يطابق صافيه وضريبته — راجع الأدلة')
+      if (row.projectId !== candidate.projectId || row.confirmed !== true || typeof row.evidenceReference !== 'string' || !row.evidenceReference.trim() || typeof row.reason !== 'string' || !row.reason.trim()) throw new Error('مستند رد الدفعة بلا دليل أو سبب أو إقرار — راجع الأدلة')
+      if (vatMinor > 0 && (typeof row.taxNoticeReference !== 'string' || !row.taxNoticeReference.trim())) throw new Error('رد ضريبة الدفعة بلا إشعار دائن — راجع الأدلة')
+      const entries = journal.filter(entry => entry?.sourceType === 'client_advance_refund' && entry.sourceId === row.id)
+      if (entries.length !== 1 || entries[0].reversedByEntryId != null) throw new Error('رد الدفعة بلا قيد محاسبي واحد — راجع الأدلة')
+      const debit = (code: string) => entries[0].lines.filter(line => line.accountCode === code).reduce((sum, line) => sum + line.debit - line.credit, 0)
+      if (debit('2109') !== netMinor || debit('2102') !== vatMinor) throw new Error('قيد رد الدفعة لا يطابق الصافي والضريبة — راجع الأدلة')
+      amount += total; vat += vatMinor
+    }
+    if (amount !== afterRefunded || vat !== afterRefundedVat) throw new Error('مردود الدفعة لا يطابق مستندات الرد — راجع الأدلة')
+    return true
+  }
   for (const old of localAdvances) {
     const candidate = indexed.get(old.id)
     if (!candidate || !same(origin(old), origin(candidate))) throw new Error(`النسخة تسقط أو تغيّر أصل دفعة المقدمة #${String(old.id)} — راجع الأدلة`)
@@ -200,6 +257,8 @@ export function assertProjectFinancialHistoryPreserved(current: Row, incoming: R
       if (!Number.isSafeInteger(amount) || (amount as number) <= 0 || !Number.isSafeInteger(before) || (before as number) < 0 || (before as number) > (amount as number) || !Number.isSafeInteger(after) || (after as number) < 0 || (after as number) > (amount as number)) throw new Error('تغيّر رصيد استرداد المقدمة بقيمة غير صالحة — راجع الأدلة')
       addProject(old)
     }
+    // حركة الضريبة/الرد تُفحص بالدليل؛ وتُدخل المشروع في مطابقة الأرصدة أدناه
+    if (assertAdvanceTaxMovement(old, candidate, incoming)) addProject(candidate)
   }
   // الدفعات القديمة لا تحفظ وسيلة الدفع: لا نخترع لها ماكينة، لكن لا
   // نمحو أو نغيّر حركة مرتبطة معروفة أو نستحدث ردها دون تسوية محاسبية.
@@ -218,7 +277,12 @@ export function assertProjectFinancialHistoryPreserved(current: Row, incoming: R
     }
   }
   const localIds = new Set(localAdvances.map(row => row.id))
-  for (const row of incomingAdvances) if (!localIds.has(row.id) && row.recoveredMinor !== 0) addProject(row)
+  for (const row of incomingAdvances) {
+    if (localIds.has(row.id)) continue
+    if (row.recoveredMinor !== 0) addProject(row)
+    // دفعة أُضيفت ورُدّت أو استُردت ضمن لقطة واحدة: تُفحص حصصها الضريبية ومردودها بالدليل نفسه
+    if (assertAdvanceTaxMovement({ ...row, recoveredMinor: 0, recoveredVatMinor: 0, refundedMinor: 0, refundedVatMinor: 0 }, row, incoming)) addProject(row)
+  }
 
   const previousExtracts = rows(current.projectExtracts, 'سجل المستخلصات المحلي')
   const nextExtracts = rows(incoming.projectExtracts, 'سجل المستخلصات الوارد')
@@ -251,7 +315,8 @@ export function assertProjectFinancialHistoryPreserved(current: Row, incoming: R
           if (extract && row.quantityCreditVersion === 3) throw new Error('استرداد مقدمة بإشعار تجريبي يحتاج مراجعة منفصلة')
           const amount = extract ? (row.advanceRecoveryMinor === undefined ? 0 : row.advanceRecoveryMinor) : row.recoveredMinor
           if (!Number.isSafeInteger(amount) || (amount as number) < 0 || !Number.isSafeInteger(sum + (amount as number))) throw new Error('مجموع استرداد المقدمة غير صالح — راجع الأدلة')
-          if (!extract && (!Number.isSafeInteger(row.amountMinor) || (row.amountMinor as number) <= 0 || (amount as number) > (row.amountMinor as number))) throw new Error('رصيد دفعة المقدمة غير صالح — راجع الأدلة')
+          // المسترد مع المردود لا يتجاوز أصل الدفعة
+          if (!extract && (!Number.isSafeInteger(row.amountMinor) || (row.amountMinor as number) <= 0 || (amount as number) > (row.amountMinor as number) || (amount as number) + lenient(row.refundedMinor) > (row.amountMinor as number))) throw new Error('رصيد دفعة المقدمة غير صالح — راجع الأدلة')
           sum += amount as number
         }
         return sum
@@ -268,6 +333,8 @@ export function assertProjectFinancialHistoryPreserved(current: Row, incoming: R
           const oldRecovered = (oldById.get(id)?.recoveredMinor ?? 0) as number
           const newRecovered = (newById.get(id)?.recoveredMinor ?? 0) as number
           if (newRecovered - oldRecovered !== (newAllocations.amounts.get(id) ?? 0) - (oldAllocations.amounts.get(id) ?? 0)) throw new Error('تغيّر رصيد الدفعة لا يطابق توزيع استردادها — راجع الأدلة')
+          // الحصة الضريبية المستردة تأتي من التوزيع الموثق وحده؛ لا تُختلق ولا تُحرَّف
+          if (lenient(newById.get(id)?.recoveredVatMinor) !== (newAllocations.vat.get(id) ?? 0)) throw new Error('حصة الضريبة المستردة لا تطابق توزيع استردادها — راجع الأدلة')
         }
       }
     }
@@ -373,6 +440,8 @@ export function assertProjectFinancialHistoryPreserved(current: Row, incoming: R
       if (!event || typeof event !== 'object' || Array.isArray(event)) throw new Error('دليل إشعار مستخلص جديد غير صالح')
       const refund = event as Row, increment = value(refund, 'amountMinor'), taxIncrement = value(refund, 'taxShareMinor')
       if (increment <= 0 || !Number.isSafeInteger(amount + increment) || !Number.isSafeInteger(tax + taxIncrement)) throw new Error('مبلغ إشعار مستخلص جديد غير صالح')
+      // إشعار جديد يحمل دليل مرجع ضريبي/تسوية يجب أن يتسق مع قيده؛ ولا يُقبل دليل ناقض (مرجع ضريبي بلا ضريبة معكوسة).
+      if (refund.evidence != null && !isValidProjectExtractCreditEvidence(refund.evidence, taxIncrement, typeof refund.mode === 'string' ? refund.mode : '')) throw new Error('دليل إشعار مستخلص جديد لا يتسق مع قيمته الضريبية أو طريقته — راجع الأدلة')
       amount += increment; tax += taxIncrement
     }
     if (value(candidate, 'refundedMinor') !== amount || value(candidate, 'refundedTaxMinor') !== tax) throw new Error('مجاميع إشعارات المستخلص لا تطابق الأدلة المضافة')

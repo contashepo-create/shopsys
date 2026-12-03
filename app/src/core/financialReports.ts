@@ -458,7 +458,7 @@ export interface VatReport {
  * project_cost أُضيف مع عزل ضريبة تكاليف المشاريع (دفعة الـ18) — بدونه كانت
  * مدخلات المشروع تُخصم خطأً من بند المخرجات في الإقرار (الصافي صحيح والبندان مشوهان).
  */
-const VAT_INPUT_SOURCES = new Set(['purchase', 'purchase_return', 'project_cost'])
+const VAT_INPUT_SOURCES = new Set(['purchase', 'purchase_return', 'project_cost', 'purchase_expense_reversal'])
 /** تسويات لا تدخل الإقرار: سداد/استرداد مع المصلحة وقيود الإقفال */
 const VAT_SETTLEMENT_SOURCES = new Set(['payment_voucher', 'receipt_voucher', 'year_closing'])
 

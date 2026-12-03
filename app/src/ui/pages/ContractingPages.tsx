@@ -21,6 +21,8 @@ import { useAppStore } from '../../stores/app.store.ts'
 import { getCountry } from '../../core/countries.ts'
 import { formatMinor, toMinor } from '../../core/money.ts'
 import { COST_KIND_LABELS, CHANGE_ORDER_STATUS_LABELS, boqItemTotal, effectiveContractValue, type CostKind } from '../../core/contracting.ts'
+import { ADVANCE_TAX_DOCUMENT_KIND_LABELS, planProjectAdvanceTax, type ProjectAdvanceTaxFact } from '../../core/projectAdvanceTax.ts'
+import { allocateProjectAdvance } from '../../core/projectAdvanceRecovery.ts'
 import { Btn, Field, inputCls, Modal, useToast, EmptyState } from '../components/ui.tsx'
 import { InvoicePOSFrame } from '../components/InvoicePOSFrame.tsx'
 import { InvoiceDraftsModal } from '../components/InvoiceDraftsModal.tsx'
@@ -134,8 +136,8 @@ function previewProjectExtract(id: number, variant: 'engineering' | 'invoice', n
 export function ProjectsPage() {
   const navigate = useNavigate()
   const {
-    projects, projectExtracts, projectCosts, retentionReleases, journal, changeOrders, customers, suppliers, employees, boqItems, paymentTerminals, paymentTerminalTransactions, clientAdvances, activeBranchId, projectSurveys, projectCloseouts, projectExtractDrafts,
-    addProject, addProjectWithBoq, addProjectExtract, getProjectProfit,
+    projects, projectExtracts, projectCosts, retentionReleases, journal, changeOrders, customers, suppliers, employees, boqItems, paymentTerminals, paymentTerminalTransactions, clientAdvances, clientAdvanceRefunds, activeBranchId, projectSurveys, projectCloseouts, projectExtractDrafts,
+    addProject, addProjectWithBoq, addProjectExtract, getProjectProfit, refundClientAdvance,
     advancedInvoiceDrafts, upsertAdvancedInvoiceDraft, deleteAdvancedInvoiceDraft,
     getAdvanceBalance, refundProjectExtract,
     staffCommissions, addStaffCommission, editProjectExtract, sales, purchases, appUsers, currentUserId, roleOverrides, customRoles, projectBudgets, projectTasks, quotations, subContracts, custodyFiles,
@@ -753,10 +755,30 @@ export function ProjectsPage() {
   const [releaseTreasury, setReleaseTreasury] = useState('1101')
   const [releaseTerminal, setReleaseTerminal] = useState<TerminalPaymentDraft>({ terminalId: '', providerReference: '', cardLast4: '' })
 
-  /* دفعة مقدمة من العميل */
+  /* دفعة مقدمة من العميل — مع الواقعة الضريبية عند القبض ومستندها */
+  type AdvanceTaxMode = 'taxed' | 'none' | 'legacy'
   const [advanceFor, setAdvanceFor] = useState<Project | null>(null)
   const [advAmount, setAdvAmount] = useState('')
   const [advDate, setAdvDate] = useState(todayLocalIso())
+  // السعودية تبدأ على القرار الموثق (ضريبة عند القبض) ولا يُعرض خيار «بدون توثيق»؛ بقية الدول تبقى على المسار السابق افتراضياً مع توفر التوثيق
+  const [advTaxMode, setAdvTaxMode] = useState<AdvanceTaxMode>(setup.countryCode === 'SA' ? 'taxed' : 'legacy')
+  const [advVatPercent, setAdvVatPercent] = useState(String(setup.vatPercent ?? 0))
+  const [advInclusive, setAdvInclusive] = useState(true)
+  const [advTaxDocKind, setAdvTaxDocKind] = useState<'advance_tax_invoice' | 'advance_notice'>('advance_tax_invoice')
+  const [advTaxRef, setAdvTaxRef] = useState('')
+  const [advTaxIssuedDate, setAdvTaxIssuedDate] = useState(todayLocalIso())
+  const [advTaxBasis, setAdvTaxBasis] = useState('')
+  const [advConfirmed, setAdvConfirmed] = useState(false)
+  /* رد دفعة مقدمة */
+  const [refundFor, setRefundFor] = useState<number | null>(null)
+  const [refundAmount, setRefundAmount] = useState('')
+  const [refundDate, setRefundDate] = useState(todayLocalIso())
+  const [refundTreasury, setRefundTreasury] = useState('1101')
+  const [refundEvidence, setRefundEvidence] = useState('')
+  const [refundTaxNotice, setRefundTaxNotice] = useState('')
+  const [refundReason, setRefundReason] = useState('')
+  const [refundConfirmed, setRefundConfirmed] = useState(false)
+  const [refundError, setRefundError] = useState<string | null>(null)
   const [advBasis, setAdvBasis] = useState('')
   const [advSaving, setAdvSaving] = useState(false)
   const advPending = useRef(false)
@@ -765,8 +787,37 @@ export function ProjectsPage() {
   const openAdvance = (project: Project) => {
     if (advPending.current) return
     setAdvDate(todayLocalIso()); setAdvAmount(''); setAdvTerminal({ terminalId: '', providerReference: '', cardLast4: '' })
+    setAdvTaxMode(useAppStore.getState().setup.countryCode === 'SA' ? 'taxed' : 'legacy'); setAdvVatPercent(String(useAppStore.getState().setup.vatPercent ?? 0)); setAdvInclusive(true); setAdvTaxDocKind('advance_tax_invoice'); setAdvTaxRef(''); setAdvTaxIssuedDate(todayLocalIso()); setAdvTaxBasis(''); setAdvConfirmed(false)
+    setRefundFor(null); setRefundAmount(''); setRefundDate(todayLocalIso()); setRefundTreasury('1101'); setRefundEvidence(''); setRefundTaxNotice(''); setRefundReason(''); setRefundConfirmed(false); setRefundError(null)
     setAdvBasis(JSON.stringify({ fingerprint: projectExtractFingerprint(useDataStore.getState(), project.id), user: useRawDataStore.getState().currentUserId }))
     setAdvanceFor(project)
+  }
+  /** معاينة الواقعة الضريبية قبل التسجيل: المقبوض والصافي والضريبة وتاريخ الاستحقاق — أو نص الرفض. */
+  const advTaxPreview = ((): { plan: ReturnType<typeof planProjectAdvanceTax> } | { error: string } | null => {
+    if (!advanceFor || advTaxMode === 'legacy' || !advAmount.trim()) return null
+    const enteredMinor = toMinor(advAmount, cur.decimals)
+    const fact: ProjectAdvanceTaxFact = { percent: advTaxMode === 'taxed' ? Number(advVatPercent) : 0, inclusive: advInclusive, documentKind: advTaxMode === 'taxed' ? advTaxDocKind : 'none', documentReference: advTaxRef, issuedDate: advTaxIssuedDate, basis: advTaxBasis }
+    try { return { plan: planProjectAdvanceTax({ enteredMinor, fact, receiptDate: advDate }) } } catch (e) { return { error: (e as Error).message } }
+  })()
+  /** الرد يُرتكب بقفل الالتزام نفسه كالقبض: إعادة تحميل اللقطة ثم التحقق من بصمة المشروع قبل الكتابة */
+  const saveRefund = async () => {
+    if (!advanceFor || refundFor == null || !refundConfirmed || advPending.current) return
+    advPending.current = true; setAdvSaving(true)
+    setRefundError(null)
+    let committed = false
+    try {
+      await withInvoiceCommitLock(async () => { await useRawDataStore.persist.rehydrate() }, () => {
+        const current = useDataStore.getState()
+        if (JSON.stringify({ fingerprint: projectExtractFingerprint(current, advanceFor.id), user: useRawDataStore.getState().currentUserId }) !== advBasis) throw new Error('تغير المشروع أو دفعاته أو مستخلصاته — أغلق النافذة وراجع البيانات قبل المحاولة')
+        const doc = refundClientAdvance({ advanceId: refundFor, amountMinor: toMinor(refundAmount, cur.decimals), treasury: refundTreasury, date: refundDate, evidenceReference: refundEvidence, taxNoticeReference: refundTaxNotice.trim() || null, reason: refundReason, confirmed: refundConfirmed })
+        toast.show(`سُجّل رد الدفعة ${doc.number} — ${fmt(doc.amountMinor)} (صافي ${fmt(doc.netMinor)}${doc.vatMinor ? ` + ضريبة ${fmt(doc.vatMinor)}` : ''}) ✅`)
+        setRefundFor(null); setRefundAmount(''); setRefundEvidence(''); setRefundTaxNotice(''); setRefundReason(''); setRefundConfirmed(false)
+        committed = true
+      })
+    } catch (e) {
+      setRefundError((e as Error).message)
+      if (committed) setAdvanceFor(null)
+    } finally { advPending.current = false; setAdvSaving(false) }
   }
   const saveAdvance = async () => {
     if (!advanceFor || advPending.current) return
@@ -778,10 +829,11 @@ export function ProjectsPage() {
         if (JSON.stringify({ fingerprint: projectExtractFingerprint(current, advanceFor.id), user: useRawDataStore.getState().currentUserId }) !== advBasis) throw new Error('تغير المشروع أو دفعاته أو مستخلصاته — أغلق النافذة وراجع البيانات قبل المحاولة')
         const terminal = current.paymentTerminals.find(row => row.id === advTerminal.terminalId)
         if (advTerminal.terminalId && !terminal) throw new Error('ماكينة الدفع غير موجودة في الفرع الحالي')
-        useRawDataStore.getState().receiveClientAdvance({ projectId: advanceFor.id, date: advDate, amountMinor: toMinor(advAmount, cur.decimals), treasury: terminal?.settlementAccountCode ?? advTreasury, terminalPayment: terminal ? { terminalId: terminal.id, providerReference: advTerminal.providerReference.trim(), cardLast4: advTerminal.cardLast4 || undefined } : undefined })
+        const taxFact: ProjectAdvanceTaxFact | undefined = advTaxMode === 'legacy' ? undefined : { percent: advTaxMode === 'taxed' ? Number(advVatPercent) : 0, inclusive: advInclusive, documentKind: advTaxMode === 'taxed' ? advTaxDocKind : 'none', documentReference: advTaxRef, issuedDate: advTaxIssuedDate, basis: advTaxBasis }
+        useRawDataStore.getState().receiveClientAdvance({ projectId: advanceFor.id, date: advDate, amountMinor: toMinor(advAmount, cur.decimals), treasury: terminal?.settlementAccountCode ?? advTreasury, terminalPayment: terminal ? { terminalId: terminal.id, providerReference: advTerminal.providerReference.trim(), cardLast4: advTerminal.cardLast4 || undefined } : undefined, taxFact, confirmed: advTaxMode === 'legacy' ? undefined : advConfirmed })
         committed = true
       })
-      toast.show('سُجلت الدفعة المقدمة كالتزام 2109 — تُسترد من المستخلصات ✅')
+      toast.show(advTaxMode === 'taxed' ? 'سُجلت الدفعة المقدمة: التزام 2109 بالصافي وضريبة مخرجات 2102 عند القبض — تُسترد من المستخلصات بلا تكرار ضريبة ✅' : 'سُجلت الدفعة المقدمة كالتزام 2109 — تُسترد من المستخلصات ✅')
       setAdvanceFor(null); setAdvAmount('')
     } catch (e) {
       if (committed) { setAdvanceFor(null); toast.show('سُجلت الدفعة محلياً لكن تعذر تأكيد الحفظ — راجع المشروع والدفتر قبل إعادة المحاولة', 'error') }
@@ -1070,7 +1122,15 @@ export function ProjectsPage() {
                 </div>
               )}
               {getAdvanceBalance(extractFor.id) > 0 && (
-                <Field label={`استرداد من الدفعة المقدمة (رصيدها ${fmt(getAdvanceBalance(extractFor.id))})`} hint="يخصم من مستحق هذا المستخلص ويطفئ التزام 2109">
+                <Field label={`استرداد من الدفعة المقدمة (رصيدها ${fmt(getAdvanceBalance(extractFor.id))})`} hint={`يخصم من مستحق هذا المستخلص ويطفئ التزام 2109${(() => {
+                  const amount = exRecovery ? toMinor(exRecovery, cur.decimals) : 0
+                  if (!amount) return ''
+                  try {
+                    const preview = allocateProjectAdvance(extractFor.id, clientAdvances, amount)
+                    if (preview.recoveredVatMinor > 0) return ` · منها ضريبة تُعكس على 2102: ${fmt(preview.recoveredVatMinor)}`
+                  } catch { /* يُرفض عند الحفظ برسالة واضحة */ }
+                  return ''
+                })()}`}>
                   <input value={exRecovery} onChange={(e) => setExRecovery(e.target.value)} inputMode="decimal" className={inputCls} placeholder="0 = لا استرداد" />
                 </Field>
               )}
@@ -1671,15 +1731,79 @@ export function ProjectsPage() {
         {advanceFor && (
           <div className="space-y-3">
             <div className="text-[12px] text-slate-500 bg-sky-500/5 rounded-xl p-3">
-              الدفعة المقدمة التزام (2109) لا إيراد — لأن الأعمال لم تُنفَّذ بعد. تُسترد تدريجياً من المستخلصات القادمة.
+              الدفعة المقدمة التزام (2109) لا إيراد — لأن الأعمال لم تُنفَّذ بعد. تُسترد تدريجياً من المستخلصات القادمة، ويُخصم من مستحق المستخلص بما فيه حصتها الضريبية فلا تُحتسب الضريبة مرتين.
               {getAdvanceBalance(advanceFor.id) > 0 && <> الرصيد الحالي: <b>{fmt(getAdvanceBalance(advanceFor.id))}</b></>}
             </div>
-            {setup.countryCode === 'SA' && <p role="alert" className="rounded-xl bg-amber-500/10 p-3 text-sm text-amber-700">تسجيل دفعة مشروع جديدة متوقف مؤقتاً في السعودية؛ يلزم استكمال معالجة استحقاق الضريبة عند القبض والمستند وتسوية المستخلص. راجع المحاسب.</p>}
+            {/* الدفعات السابقة لهذا المشروع: واقعتها الضريبية، مسترد/مردود، ومراجعة السجلات القديمة بلا تعديل */}
+            {clientAdvances.filter(advance => advance.projectId === advanceFor.id).length > 0 && (
+              <section className="rounded-xl border border-slate-200 dark:border-slate-700 p-2.5 space-y-2" aria-label="دفعات المشروع السابقة">
+                <div className="text-[12px] font-bold text-sky-700 dark:text-sky-300">دفعات المشروع السابقة</div>
+                {clientAdvances.filter(advance => advance.projectId === advanceFor.id).map(advance => {
+                  const available = advance.amountMinor - advance.recoveredMinor - (advance.refundedMinor ?? 0)
+                  const vatRemaining = advance.tax ? advance.tax.vatMinor - (advance.recoveredVatMinor ?? 0) - (advance.refundedVatMinor ?? 0) : 0
+                  const refunds = clientAdvanceRefunds.filter(row => row.advanceId === advance.id)
+                  return (
+                    <div key={advance.id} className="rounded-lg bg-slate-50 dark:bg-slate-800/50 p-2 text-[11.5px] space-y-1.5" data-project-advance-row>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <b>{advance.date} · {fmt(advance.amountMinor)}</b>
+                        {advance.tax ? (advance.tax.vatMinor > 0
+                          ? <span className="text-emerald-700 dark:text-emerald-300">ضريبة عند القبض {fmt(advance.tax.vatMinor)} ({advance.tax.percent}٪) · مستند: {ADVANCE_TAX_DOCUMENT_KIND_LABELS[advance.tax.documentKind]} {advance.tax.documentReference} · استحقاق {advance.tax.taxPointDate}</span>
+                          : <span className="text-slate-500">بلا ضريبة عند القبض — الأساس: {advance.tax.basis}</span>)
+                          : <span className="text-amber-700 dark:text-amber-300" role="status">سجل قديم بلا واقعة ضريبية موثقة — مراجعة: قد تستحق الضريبة عند القبض؛ لا يُعدَّل تلقائياً</span>}
+                        <span className="ms-auto text-slate-500">مسترد {fmt(advance.recoveredMinor)}{advance.refundedMinor ? ` · مردود ${fmt(advance.refundedMinor)}` : ''} · متاح {fmt(available)}</span>
+                        {available > 0 && <button type="button" className="px-2.5 py-1 rounded-lg bg-rose-600 text-white text-[11px] font-bold disabled:opacity-40" disabled={advSaving} onClick={() => { setRefundFor(refundFor === advance.id ? null : advance.id); setRefundAmount(''); setRefundDate(todayLocalIso()); setRefundEvidence(''); setRefundTaxNotice(''); setRefundReason(''); setRefundConfirmed(false); setRefundError(null) }}>{refundFor === advance.id ? 'إغلاق' : `رد من الدفعة (متاح ${fmt(available)})`}</button>}
+                      </div>
+                      {refunds.map(row => <div key={row.id} className="text-slate-500">رد {row.number} · {row.date} · {fmt(row.amountMinor)} (صافي {fmt(row.netMinor)}{row.vatMinor ? ` + ضريبة ${fmt(row.vatMinor)}` : ''}) · دليل: {row.evidenceReference}{row.taxNoticeReference ? ` · إشعار: ${row.taxNoticeReference}` : ''} · السبب: {row.reason}</div>)}
+                      {refundFor === advance.id && (
+                        <div className="space-y-2 border-t border-rose-300/30 pt-2">
+                          <Field label={`المبلغ المردود (${cur.symbol})`}><input aria-label="مبلغ رد الدفعة" value={refundAmount} disabled={advSaving} onChange={event => setRefundAmount(event.target.value)} placeholder={String(available)} inputMode="numeric" className={inputCls} /></Field>
+                          <Field label="تاريخ الرد"><input aria-label="تاريخ رد الدفعة" type="date" max={todayLocalIso()} value={refundDate} disabled={advSaving} onChange={event => setRefundDate(event.target.value)} className={inputCls} /></Field>
+                          <Field label="الخزينة/البنك المردود منه"><PaymentMethodPicker value={{ treasury: refundTreasury, terminalPayment: { terminalId: '', providerReference: '', cardLast4: '' } }} onChange={value => setRefundTreasury(value.treasury)} operation="payment" /></Field>
+                          <Field label="مرجع مستند الرد (تحويل/شيك/إشعار)"><input aria-label="مرجع مستند رد الدفعة" value={refundEvidence} disabled={advSaving} onChange={event => setRefundEvidence(event.target.value)} className={inputCls} /></Field>
+                          {vatRemaining > 0 && <Field label="مرجع الإشعار الدائن الضريبي (إلزامي — الدفعة حملت ضريبة عند القبض)"><input aria-label="مرجع الإشعار الدائن الضريبي" value={refundTaxNotice} disabled={advSaving} onChange={event => setRefundTaxNotice(event.target.value)} className={inputCls} /></Field>}
+                          <Field label="سبب الرد"><input aria-label="سبب رد الدفعة" value={refundReason} disabled={advSaving} onChange={event => setRefundReason(event.target.value)} className={inputCls} /></Field>
+                          <label className="flex gap-2 text-xs"><input type="checkbox" checked={refundConfirmed} disabled={advSaving} onChange={event => setRefundConfirmed(event.target.checked)} />أؤكد وقوع الرد فعلاً وأن المرجع يثبته، وأن الضريبة تُعكس بالإشعار الدائن</label>
+                          {refundError && <p role="alert" className="text-xs text-rose-600 font-bold">{refundError}</p>}
+                          <button type="button" className="px-3 py-1.5 rounded-xl bg-rose-600 text-white text-xs font-bold disabled:opacity-40" disabled={advSaving || !refundConfirmed || !refundEvidence.trim() || !refundReason.trim() || (vatRemaining > 0 && !refundTaxNotice.trim())} onClick={saveRefund}>تسجيل رد الدفعة</button>
+                        </div>
+                      )}
+                    </div>
+                  )
+                })}
+              </section>
+            )}
             <Field label="تاريخ الدفعة" hint="يُحفظ في الدفعة والقيد؛ تحصيل الماكينة بتاريخ اليوم فقط. التواريخ السابقة لا تسبق دفعات أو مستخلصات مسجلة."><input type="date" max={todayLocalIso()} disabled={advSaving} aria-label="تاريخ الدفعة" value={advDate} onChange={event => setAdvDate(event.target.value)} className={inputCls} /></Field>
-            <Field label={`قيمة الدفعة (${cur.symbol})`}><input value={advAmount} disabled={advSaving} onChange={(e) => setAdvAmount(e.target.value)} inputMode="decimal" className={inputCls} /></Field>
+            <Field label={`قيمة الدفعة (${cur.symbol})`}><input aria-label="قيمة الدفعة" value={advAmount} disabled={advSaving} onChange={(e) => setAdvAmount(e.target.value)} inputMode="decimal" className={inputCls} /></Field>
             <Field label="طريقة التحصيل"><fieldset disabled={advSaving} className="space-y-2"><PaymentMethodPicker value={{treasury:advTreasury,terminalPayment:advTerminal}} onChange={value=>{setAdvTreasury(value.treasury);setAdvTerminal(value.terminalPayment)}} operation="receipt"/></fieldset></Field>
-            <DocOutcome>الأثر: <b>الخزينة</b> أو حساب تسوية الماكينة مديناً بالمحصَّل · <b>2109 دفعات مقدمة من العملاء</b> دائناً بنفس القيمة — التزام لا إيراد، يُسترد تدريجياً من المستخلصات القادمة.</DocOutcome>
-            <Btn onClick={saveAdvance} shortcut="F9" className="w-full" disabled={setup.countryCode === 'SA' || !advAmount || !advDate || advSaving}>استلام الدفعة</Btn>
+            <section className="rounded-xl border border-violet-300/40 p-2.5 space-y-2" aria-label="الواقعة الضريبية عند القبض">
+              <div className="text-[12px] font-bold text-violet-700 dark:text-violet-300">الواقعة الضريبية عند القبض</div>
+              <Field label="هل استحقت ضريبة مخرجات عند قبض الدفعة؟" hint="تستحق بصورة عامة حين يصدر للدفعة فاتورة أو إشعار ضريبي؛ وتاريخ الاستحقاق هو الأسبق من إصدار المستند والقبض. القرار للمنشأة ومحاسبها حسب طبيعة التوريد.">
+                <select aria-label="الواقعة الضريبية للدفعة" className={inputCls} value={advTaxMode} disabled={advSaving} onChange={event => { setAdvTaxMode(event.target.value as AdvanceTaxMode); setAdvConfirmed(false) }}>
+                  <option value="taxed">نعم — ضريبة مستحقة عند القبض بمستند ضريبي</option>
+                  <option value="none">لا — أساس مكتوب لعدم الاستحقاق</option>
+                  {setup.countryCode !== 'SA' && <option value="legacy">بدون توثيق (كما كان — التزام فقط)</option>}
+                </select>
+              </Field>
+              {advTaxMode === 'taxed' && (
+                <div className="grid md:grid-cols-2 gap-2">
+                  <Field label="نسبة الضريبة ٪"><input aria-label="نسبة ضريبة الدفعة" type="number" min={0} max={100} step="0.01" value={advVatPercent} disabled={advSaving} onChange={event => setAdvVatPercent(event.target.value)} className={inputCls} /></Field>
+                  <Field label="المبلغ"><select aria-label="هل مبلغ الدفعة شامل الضريبة" className={inputCls} value={advInclusive ? 'inclusive' : 'exclusive'} disabled={advSaving} onChange={event => setAdvInclusive(event.target.value === 'inclusive')}><option value="inclusive">شامل الضريبة (المقبوض = المبلغ)</option><option value="exclusive">قبل الضريبة (المقبوض = المبلغ + الضريبة)</option></select></Field>
+                  <Field label="نوع المستند الضريبي"><select aria-label="نوع مستند ضريبة الدفعة" className={inputCls} value={advTaxDocKind} disabled={advSaving} onChange={event => setAdvTaxDocKind(event.target.value as 'advance_tax_invoice' | 'advance_notice')}><option value="advance_tax_invoice">{ADVANCE_TAX_DOCUMENT_KIND_LABELS.advance_tax_invoice}</option><option value="advance_notice">{ADVANCE_TAX_DOCUMENT_KIND_LABELS.advance_notice}</option></select></Field>
+                  <Field label="مرجع المستند الضريبي"><input aria-label="مرجع مستند ضريبة الدفعة" value={advTaxRef} disabled={advSaving} onChange={event => setAdvTaxRef(event.target.value)} className={inputCls} /></Field>
+                  <Field label="تاريخ إصدار المستند الضريبي"><input aria-label="تاريخ إصدار مستند الضريبة" type="date" value={advTaxIssuedDate} disabled={advSaving} onChange={event => setAdvTaxIssuedDate(event.target.value)} className={inputCls} /></Field>
+                </div>
+              )}
+              {advTaxMode === 'none' && <Field label="الأساس المكتوب لعدم الاستحقاق"><input aria-label="أساس عدم استحقاق الضريبة" value={advTaxBasis} disabled={advSaving} onChange={event => setAdvTaxBasis(event.target.value)} placeholder="مثال: ضمان/كفالة لا توريد، أو توريد معفى موثق" className={inputCls} /></Field>}
+              {advTaxPreview && 'plan' in advTaxPreview && advTaxPreview.plan && (
+                <p role="note" aria-label="معاينة ضريبة الدفعة" className="text-[11.5px] rounded-lg bg-slate-100 dark:bg-slate-800 p-2">
+                  المقبوض {fmt(advTaxPreview.plan.receivedMinor)} = صافي الالتزام {fmt(advTaxPreview.plan.evidence.netMinor)}{advTaxPreview.plan.evidence.vatMinor ? ` + ضريبة 2102 ${fmt(advTaxPreview.plan.evidence.vatMinor)}` : ''}{advTaxPreview.plan.evidence.taxPointDate ? ` · تاريخ الاستحقاق الضريبي ${advTaxPreview.plan.evidence.taxPointDate}` : ''}
+                </p>
+              )}
+              {advTaxPreview && 'error' in advTaxPreview && <p role="alert" className="text-[11.5px] text-rose-600 font-bold">{advTaxPreview.error}</p>}
+              {advTaxMode !== 'legacy' && <label className="flex gap-2 text-xs"><input type="checkbox" checked={advConfirmed} disabled={advSaving} onChange={event => setAdvConfirmed(event.target.checked)} />أؤكد قراءة الواقعة الضريبية وتاريخ الاستحقاق وأن المستند المذكور صادر فعلاً</label>}
+            </section>
+            <DocOutcome>الأثر: <b>الخزينة</b> أو حساب تسوية الماكينة مديناً بالمقبوض · <b>2109 دفعات مقدمة من العملاء</b> دائناً بالصافي{advTaxMode === 'taxed' ? <> · <b>2102</b> دائناً بالضريبة المستحقة عند القبض</> : null}. عند المستخلص يُخصم المسترد بشامل حصته الضريبية من المستحق، ويُطفأ 2109 بالصافي وتُقيَّد حصة الضريبة 2102 مديناً.</DocOutcome>
+            <Btn onClick={saveAdvance} shortcut="F9" className="w-full" disabled={!advAmount || !advDate || advSaving || (advTaxMode !== 'legacy' && (!advConfirmed || !advTaxPreview || 'error' in advTaxPreview))}>استلام الدفعة</Btn>
           </div>
         )}
       </Modal>
@@ -1806,7 +1930,7 @@ export function ProjectsPage() {
               {viewExtract.refunds?.length ? (
                 <div className="rounded-xl border border-amber-500/30 bg-amber-500/5 p-3 text-[12px]">
                   <b className="text-amber-700 dark:text-amber-300">إشعارات دائنة على المستخلص:</b>
-                  {viewExtract.refunds.map((r, i) => <div key={i} className="flex justify-between px-1 py-1"><span>{r.date.slice(0, 10)} — {r.reason}</span><b>{fmt(r.amountMinor)} {r.mode === 'cash' ? 'نقدي' : 'على العميل'}</b></div>)}
+                  {viewExtract.refunds.map((r, i) => <div key={i} className="flex justify-between px-1 py-1"><span>{r.date.slice(0, 10)} — {r.reason}{r.evidence?.taxNoticeReference ? ` · إشعار ${r.evidence.taxNoticeReference}` : ''}{r.evidence?.settlementReference && r.mode === 'cash' ? ` · تسوية ${r.evidence.settlementReference}` : ''}</span><b>{fmt(r.amountMinor)} {r.mode === 'cash' ? 'نقدي' : 'على العميل'}</b></div>)}
                 </div>
               ) : null}
 
@@ -1847,6 +1971,7 @@ export function ProjectsPage() {
             hasRetentionRelease={retentionReleases.some(row => row.projectId === refundingExtract.projectId)}
             hasDocumentationInvoice={sales.some(row => row.projectId === refundingExtract.projectId && row.projectBilling === 'documentation' && (!Array.isArray(row.extractIds) || row.extractIds.length !== 1 || row.extractIds[0] === refundingExtract.id))}
             currencySymbol={cur.symbol}
+            requireCreditNoteEvidence={setup.countryCode === 'SA'}
             fmt={fmt}
             terminalOriginal={(() => { const x = paymentTerminalTransactions.find((row) => row.kind === 'charge' && row.documentType === 'project_extract' && row.documentId === String(refundingExtract.id)); return x ? { transactionId: x.id, terminalName: paymentTerminals.find((t) => t.id === x.terminalId)?.nameAr ?? x.terminalId } : undefined })()}
             onSubmit={(a) => { void (async () => {
@@ -2913,7 +3038,23 @@ export function ProjectExtractsPage() {
                 {getAdvanceBalance(selectedProject.id) + (editingExtract?.advanceRecoveryMinor ?? 0) > 0 && (
                   <Field
                     label={`استرداد من الدفعة المقدمة (${cur.symbol})`}
-                    hint={`رصيد الدفعة المقدمة: ${fmt(getAdvanceBalance(selectedProject.id) + (editingExtract?.advanceRecoveryMinor ?? 0))}`}
+                    hint={`رصيد الدفعة المقدمة: ${fmt(getAdvanceBalance(selectedProject.id) + (editingExtract?.advanceRecoveryMinor ?? 0))}${(() => {
+                      // معاينة الحصة الضريبية للاسترداد: تُطفئ 2109 بالصافي وتُقيَّد 2102 مديناً بالحصة — لا تُحتسب الضريبة مرتين
+                      const amount = exRecovery ? toMinor(exRecovery, cur.decimals) : 0
+                      const editingAllocations = editingExtract?.advanceAllocations ?? []
+                      if (!amount) return ''
+                      try {
+                        // عند التعديل: تُستبعد حصة هذا المستخلص من المسترد لأنها ستُعاد احتسابها
+                        const basis = clientAdvances.filter(advance => advance.projectId === selectedProject.id).map(advance => {
+                          const own = editingAllocations.filter(row => row.advanceId === advance.id)
+                          if (!own.length) return advance
+                          return { ...advance, recoveredMinor: advance.recoveredMinor - own.reduce((sum, row) => sum + row.amountMinor, 0), recoveredVatMinor: (advance.recoveredVatMinor ?? 0) - own.reduce((sum, row) => sum + (row.vatMinor ?? 0), 0) }
+                        })
+                        const preview = allocateProjectAdvance(selectedProject.id, basis, amount)
+                        if (preview.recoveredVatMinor > 0) return ` · منها ضريبة تُعكس على 2102: ${fmt(preview.recoveredVatMinor)}`
+                      } catch { /* الرصيد غير كافٍ — يُرفض عند الحفظ برسالة واضحة */ }
+                      return ''
+                    })()}`}
                   >
                     <input value={exRecovery} onChange={(e) => setExRecovery(e.target.value)} inputMode="decimal" className={inputCls} dir="ltr" placeholder="0" />
                   </Field>
@@ -3059,6 +3200,7 @@ export function ProjectExtractsPage() {
             hasRetentionRelease={retentionReleases.some(row => row.projectId === refundingExtract.projectId)}
             hasDocumentationInvoice={sales.some(row => row.projectId === refundingExtract.projectId && row.projectBilling === 'documentation' && (!Array.isArray(row.extractIds) || row.extractIds.length !== 1 || row.extractIds[0] === refundingExtract.id))}
             currencySymbol={cur.symbol}
+            requireCreditNoteEvidence={setup.countryCode === 'SA'}
             fmt={fmt}
             terminalOriginal={(() => { const x = paymentTerminalTransactions.find((row) => row.kind === 'charge' && row.documentType === 'project_extract' && row.documentId === String(refundingExtract.id)); return x ? { transactionId: x.id, terminalName: paymentTerminals.find((t) => t.id === x.terminalId)?.nameAr ?? x.terminalId } : undefined })()}
             onSubmit={(a) => { void (async () => {

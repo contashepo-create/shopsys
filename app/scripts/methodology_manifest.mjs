@@ -38,7 +38,7 @@ export const LAYERS = [
     numeral: '③',
     title: 'مطابقة المستند بالدفتر',
     question: 'هل كل رقم في المستند له حركة حساب بالقرش — في الاتجاه الصحيح؟',
-    scripts: ['verify_document_ledger.mjs'],
+    scripts: ['verify_document_ledger.mjs', 'verify_purchase_expense_reversal.mjs', 'verify_project_advance_vat.mjs', 'verify_project_extract_credit_note.mjs'],
     minChecks: 40,
     closes: 'الحالة المتوازنة الخاطئة: قيد متوازن لكنه لا يمثّل المستند',
   },

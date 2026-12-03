@@ -31,6 +31,7 @@ import { computeTotals, buildSaleEntry, buildSaleEntryWithAllocations, baseQty, 
 import { cumulativeSaleReturnTotals, buildReturnLines, buildReturnLinesPerLine, buildReturnEntryAlloc, allocationOf, validateRefundAllocation, deriveTaxConfig, returnCashRefundMinor, returnCreditRefundMinor, damagedCostOf, type RefundMode, type RefundAllocation, type ReturnLine, type ReturnLineSpec } from '../core/returns.ts'
 import { saleEditBlocks } from '../core/invoiceEdit.ts'
 import { assertPurchaseExpenseCancellationsSafe } from '../core/purchaseExpenseCancellationGuard.ts'
+import { assertPurchaseExpenseReversalsSafe, planPurchaseExpenseReversal, PURCHASE_EXPENSE_REVERSAL_MODE_LABELS, type PurchaseExpenseReversalMode, type PriorReversalLike } from '../core/purchaseExpenseReversal.ts'
 import { auditFromPatch, appendAudit, sanitizeText, validateIssue, verifyPin, isModernPinHash, hashPin, DEFAULT_OWNER_PROFILE, type OwnerProfile, type AuditEvent, type AppUser, type IssueReport, type IssueStatus } from '../core/audit.ts'
 import { userPrefsKey, type UserPreferences } from '../core/userPreferences.ts'
 import { effectivePermissionsFor, rolesWithOverrides } from '../core/permissions.ts'
@@ -64,6 +65,7 @@ import { validateCustomAccount, customAsAccounts, rootOfParent, type CustomAccou
 import { validateLaundryOrder, laundryTotal, buildLaundryPrepaidEntry, buildLaundryDeliverEntry, buildLaundryCancelEntry, assertLaundryTransition, type LaundryLine, type LaundryStatus } from '../core/laundry.ts'
 import { buildServiceRefundEntry, type ServiceRefundRecord } from '../core/serviceRefund.ts'
 import { planProjectCreditAmounts, projectCreditEvidence } from '../core/projectCreditAllocation.ts'
+import { planProjectExtractCreditEvidence, type ProjectExtractCreditEvidence, type ProjectExtractCreditEvidenceInput } from '../core/projectExtractCreditEvidence.ts'
 import type { ProjectRefundQuantity } from '../core/projectRefundQuantities.ts'
 import { assertQuantityChangeLinks, computeQuantityExtractLines, quantityChangeValue, type QuantityExtractInput } from '../core/projectExtractQuantity.ts'
 import { closeoutLines, closeoutNetLines, type ProjectCloseout } from '../core/projectCloseout.ts'
@@ -73,6 +75,7 @@ import { creditedProjectRetention } from '../core/projectExtractNet.ts'
 import { fullRetentionAllocations, planRetentionAllocations, type RetentionExtractAllocation } from '../core/projectRetentionAllocation.ts'
 import { projectNetQuantityHistory, type ProjectNetQuantityReport } from '../core/projectNetQuantityHistory.ts'
 import { assertAdvanceRecoveryBasis, allocateProjectAdvance, undoProjectAdvanceRecovery, type ProjectAdvanceAllocation } from '../core/projectAdvanceRecovery.ts'
+import { advanceTaxPortion, buildAdvanceRefundEntry, buildClientAdvanceTaxEntry, buildExtractEntryWithAdvanceTax, isValidAdvanceTaxEvidence, planProjectAdvanceTax, type ProjectAdvanceTaxEvidence, type ProjectAdvanceTaxFact } from '../core/projectAdvanceTax.ts'
 import { validateCommissionParty, buildEarnedAccrualEntry, buildEarnedCollectEntry, buildOwedAccrualEntry, buildOwedPayEntry, type CommissionParty, type CommissionDirection } from '../core/commissions.ts'
 import { validateStaffCommission, buildStaffCommissionAccrual, buildStaffCommissionPayout, buildStaffCommissionCancel, unpaidCommissionsMinor, type StaffCommission, type StaffCommissionSource } from '../core/staffCommissions.ts'
 import { commissionStatementRows } from '../core/staffCommissionStatement.ts'
@@ -139,7 +142,7 @@ import {
   type CustodyFile, type CustodyTx, type CustodySummary,
 } from '../core/custody.ts'
 import { computeExtractLines, budgetVarianceReport, validateProject, computeExtractTotals, buildExtractEntry, buildProjectCostEntry, buildRetentionReleaseEntry, projectProfit, validateQuotation, quotationTotals, quotationLineNetMinor, QUOTATION_TRANSITIONS, type Project, type ProjectOperationalStatus, type LegacyCustomerReviewDocument, type LegacyCustomerReviewEvidence, type CostKind, type ExtractTotals, type ProjectProfit, type Quotation, type QuotationLine, type QuotationStatus,
-  validateBoqItem, boqItemTotal, effectiveContractValue, buildClientAdvanceEntry, buildExtractEntryWithAdvance,
+  validateBoqItem, boqItemTotal, effectiveContractValue,
   validateSubContract, buildSubCertificateEntry, buildSubPaymentEntry, buildSubRetentionReleaseEntry, buildSubAdvanceEntry,
   validateBond, buildBondIssueEntry, buildBondReleaseEntry, buildBondForfeitEntry, buildDailyWorkSettlementEntry, computeWip, type ExtractLineComputed, type ExtractLineInput, type ProjectBudgetLine, type BudgetVarianceRow,
   type BoqItem, type ChangeOrder, type SubContract, type SubAdvance, type SubCertificate, type SubPayment, type Bond, type BondType, type DailyWorker, type DailyWorkRecord, type WipResult, type ProjectTask, validateProjectTask,
@@ -600,7 +603,7 @@ export interface ProjectExtract {
   refundedTaxMinor?: number
   /** دليل إصدار إشعارات كمية؛ لا يُحوّل سجل قديم مالياً إلى سجل كمي تلقائياً. */
   quantityCreditVersion?: 1 | 2
-  refunds?: (ServiceRefundRecord & { quantities?: ProjectRefundQuantity[]; grossMinor?: number; retentionMinor?: number; restoredAdvanceMinor?: number })[]
+  refunds?: (ServiceRefundRecord & { quantities?: ProjectRefundQuantity[]; grossMinor?: number; retentionMinor?: number; restoredAdvanceMinor?: number; evidence?: ProjectExtractCreditEvidence })[]
   /** §94: أثر التعديل بعد الإصدار — قيد عاكس ثم إعادة بناء بنفس الرقم (سجل تدقيق) */
   lastEditReason?: string
   editedAt?: string
@@ -1289,10 +1292,68 @@ export interface PurchaseExpensePayable {
   status: 'open' | 'partial' | 'paid'
   createdAt: string
   settlementEntryIds: number[]
+  /** المبلغ الملغى من الاستحقاق بتسويات مصروف الشراء (عكس الاستحقاق)؛ المتبقي = amount − paid − cancelled */
+  cancelledMinor?: number
+  /** ما استُرد فعلياً من المسدد بخزينة مع دليل استرداد */
+  refundedMinor?: number
   /** السيارة التي حُمّلت عليها التكلفة، إن وُجدت */
   vehicleId?: number | null
   /** حركة مركز التكلفة التي ستتحول لحالة مسددة مع السداد */
   vehicleCostEntryId?: number | null
+}
+
+/**
+ * مستند تسوية مصروف فاتورة شراء — قيد عكسي مستقل بمستند: عكس استحقاق غير
+ * مسدد، أو استرداد مصروف مدفوع إلى خزينة محددة، أو تخفيض دين المورد.
+ * يثبت المصروف وحده ولقطتيه ولقطة استحقه وقت التنفيذ، وأثره في المخزون
+ * (1103/5101) والمشروع (5110) والمركبة وضريبة المدخلات (2102) ومراجع الأدلة.
+ */
+export interface PurchaseExpenseReversal {
+  id: number
+  /** رقم المستند PER-0001 */
+  number: string
+  purchaseId: number
+  expenseIndex: number
+  /** مشروع فاتورة الشراء عند المصروف المحمّل على 5110 */
+  projectId: number | null
+  date: string
+  mode: PurchaseExpenseReversalMode
+  /** الجهة المستفيدة/صاحبة الاستحقاق كما في المستند الأصلي */
+  beneficiaryName: string
+  /** إجمالي ما عُكس من الدفع/الاستحقاق شامل حصة الضريبة */
+  amountMinor: number
+  /** صافي المصروف المعكوس قبل الضريبة القابلة للخصم */
+  baseMinor: number
+  /** حصة ض.ق.م المدخلات المعكوسة */
+  taxMinor: number
+  inventoryMinor: number
+  cogsMinor: number
+  projectMinor: number
+  /** ما بقي متاحاً للعكس بنفس النمط بعد هذه التسوية */
+  remainingMinor: number
+  /** خزينة/بنك الاسترداد عند refund_treasury */
+  treasury: string | null
+  /** مرجع مستند الإلغاء/الإشعار الدائن من الجهة أو دليل الاسترداد الفعلي */
+  evidenceReference: string
+  /** مرجع الإشعار الضريبي عند عكس ضريبة مدخلات */
+  taxNoticeReference: string | null
+  reason: string
+  journalEntryId: number
+  /** قيد المصروف الأصلي (فاتورة الشراء أو قيد المصروف اللاحق) */
+  originEntryId: number
+  payableId: number | null
+  expenseSnapshot: PurchaseExpense
+  payableSnapshot: PurchaseExpensePayable | null
+  /** تخفيض قيمة المخزون لكل صنف كما طُبّق */
+  itemReductions: { itemId: number; valueMinor: number }[]
+  vehicleAmountMinor: number
+  /** البند العاكس في دفتر مركز تكلفة المركبة */
+  vehicleCostEntryId: number | null
+  /** البند العاكس في تكاليف المشروع (5110) */
+  projectCostId: number | null
+  createdBy: string
+  createdAt: string
+  branchId?: number
 }
 
 /**
@@ -1320,6 +1381,8 @@ export interface VehicleCostCenterEntry {
   /** ربط اختياري بقطعة غيار من vehicleParts (سد فجوة تقرير النشاط #9 — Future #1): يخصم رصيدها تلقائياً بدل وصف نصي حر فقط */
   partId?: number | null
   partQty?: number
+  /** بند عاكس سالب لتسوية مصروف شراء (PER-####)؛ يشير إلى الحركة الأصلية التي عكسها إن عُرفت */
+  reversesVehicleCostEntryId?: number | null
 }
 
 /** إصلاح ساق أجنبي موثق؛ التاريخ يخص المذكرة لا تاريخ القيد الأصلي. */
@@ -1920,7 +1983,13 @@ interface DataState {
   /** حركة حساب كل مالك عقار مدار: + نصيبه من التحصيل، − سداد له، − صيانة على حسابه */
   ownerTxns: { id: number; propertyId: number; kind: 'collection' | 'payout' | 'maintenance'; amountMinor: number; date: string; note: string; journalEntryId: number }[]
   changeOrders: ChangeOrder[] // أوامر التغيير على العقود
-  clientAdvances: { id: number; projectId: number; date: string; amountMinor: number; recoveredMinor: number; journalEntryId: number; createdAt?: string; paymentEvidence?: { version: 1; treasuryCode: string; terminalCharge?: PaymentTerminalTransaction } }[]
+  /**
+   * دفعة مقدمة من عميل المشروع. amountMinor = المقبوض بالإجمالي (صافي + ضريبة عند القبض إن وُجدت)؛
+   * recoveredMinor/refundedMinor بالإجمالي أيضاً. tax = الواقعة الضريبية الموثقة (غيابها = سجل قديم بلا ضريبة).
+   */
+  clientAdvances: { id: number; projectId: number; date: string; amountMinor: number; recoveredMinor: number; journalEntryId: number; createdAt?: string; paymentEvidence?: { version: 1; treasuryCode: string; terminalCharge?: PaymentTerminalTransaction }; tax?: ProjectAdvanceTaxEvidence | null; refundedMinor?: number; recoveredVatMinor?: number; refundedVatMinor?: number }[]
+  /** رد دفعة مقدمة (كلي/جزئي) بمستند ودليل — مستند مستقل لا يعدّل قيد القبض */
+  clientAdvanceRefunds: { id: number; number: string; advanceId: number; projectId: number; date: string; amountMinor: number; netMinor: number; vatMinor: number; treasury: string; evidenceReference: string; taxNoticeReference: string | null; reason: string; journalEntryId: number; originEntryId: number; taxEvidenceSnapshot: ProjectAdvanceTaxEvidence | null; confirmed: boolean; createdBy: string; createdAt: string }[]
   subContracts: SubContract[] // عقود مقاولي الباطن
   subCertificates: SubCertificate[] // شهادات أعمال الباطن
   subPayments: SubPayment[] // دفعات الباطن وإفراجات محتجزاته
@@ -2082,6 +2151,19 @@ interface DataState {
   purchaseExpensePayables: PurchaseExpensePayable[]
   cancelPurchaseExpensePayable: (args: { payableId: number; evidenceReference: string; reason: string; confirmed: boolean }) => JournalEntry
   settlePurchaseExpensePayable: (args: { payableId: number; amountMinor: number; treasury: TreasuryAccount; date: string }) => PurchaseExpensePayable
+  /** تسويات مصروفات الشراء: عكس استحقاق / استرداد مدفوع / تخفيض دين مورد — لكل مصروف وحده. */
+  purchaseExpenseReversals: PurchaseExpenseReversal[]
+  reversePurchaseExpense: (args: {
+    purchaseId: number
+    expenseIndex: number
+    mode: PurchaseExpenseReversalMode
+    amountMinor?: number
+    treasury?: TreasuryAccount
+    evidenceReference: string
+    taxNoticeReference?: string | null
+    reason: string
+    confirmed: boolean
+  }) => PurchaseExpenseReversal
   purchaseReturns: PurchaseReturn[]
   stocktakes: Stocktake[]
   /** مستندات الإتلاف (هالك وتوالف) — 5111/1103 */
@@ -3151,7 +3233,8 @@ interface DataState {
   addChangeOrder: (args: { projectId: number; titleAr: string; amountMinor: number; date?: string; quantityChange?: { originalBoqItemId: number; qty: number } }) => ChangeOrder
   setChangeOrderStatus: (id: number, status: 'approved' | 'invoiced' | 'rejected') => void
   /** دفعة مقدمة من عميل المشروع: نقدية ← 2109 (التزام حتى تنفيذ الأعمال) */
-  receiveClientAdvance: (args: { projectId: number; amountMinor: number; treasury: string; date?: string; terminalPayment?: { terminalId: string; providerReference: string; cardLast4?: string } }) => void
+  receiveClientAdvance: (args: { projectId: number; amountMinor: number; treasury: string; date?: string; terminalPayment?: { terminalId: string; providerReference: string; cardLast4?: string }; /** واقعة الضريبة عند القبض ومستندها — إلزامية في السعودية */ taxFact?: ProjectAdvanceTaxFact; /** تأكيد المستخدم قراءة الواقعة الضريبية وتاريخ الاستحقاق */ confirmed?: boolean }) => void
+  refundClientAdvance: (args: { advanceId: number; amountMinor: number; treasury: string; date?: string; evidenceReference: string; taxNoticeReference?: string | null; reason: string; confirmed: boolean }) => { id: number; number: string; journalEntryId: number; amountMinor: number; netMinor: number; vatMinor: number }
   /** رصيد الدفعات المقدمة غير المستردة لمشروع */
   getAdvanceBalance: (projectId: number) => number
   addSubContract: (args: Omit<SubContract, 'id' | 'contractNumber' | 'status' | 'supplierId' | 'taxWithholdPercent' | 'boqItemIds' | 'advanceRecoveryPercent' | 'progressPercent'> & { supplierId?: number | null; taxWithholdPercent?: number; boqItemIds?: number[]; advanceRecoveryPercent?: number }) => SubContract
@@ -3522,7 +3605,7 @@ interface DataState {
   /** مرتجع عقد إيجار (خصم تعويضي): يعكس 4102+2102 نسبياً — التأمين له مساره في إقفال العقد */
   refundRental: (args: { contractId: number; amountMinor: number; mode: 'cash' | 'customer_credit'; treasury?: string; reason: string; approvedBy?: string; terminalRefund?: { originalTransactionId: string; providerReference: string } }) => RentalContract
   /** إشعار دائن على مستخلص (رفض المالك/الاستشاري جزءاً من الأعمال بعد الاعتماد): يعكس 4102+2102 نسبياً */
-  refundProjectExtract: (args: { extractId: number; amountMinor: number; quantities: ProjectRefundQuantity[]; restoredAdvanceMinor?: number; mode: 'cash' | 'customer_credit'; treasury?: string; reason: string; approvedBy?: string; terminalRefund?: { originalTransactionId: string; providerReference: string } }) => ProjectExtract
+  refundProjectExtract: (args: { extractId: number; amountMinor: number; quantities: ProjectRefundQuantity[]; restoredAdvanceMinor?: number; mode: 'cash' | 'customer_credit'; treasury?: string; reason: string; approvedBy?: string; terminalRefund?: { originalTransactionId: string; providerReference: string }; evidence?: ProjectExtractCreditEvidenceInput | null }) => ProjectExtract
   /** §94: تعديل مستخلص صادر — عكس قيده وإرجاع تقدم BOQ واسترداد الدفعة ثم إعادة بناء بنفس الرقم */
   editProjectExtract: (args: { extractId: number; grossMinor?: number; extractLines?: ExtractLineInput[]; extractQtyLines?: QuantityExtractInput[]; acceptEstimatedPrior?: boolean; vatPercent: number; payment: 'cash' | 'credit'; description: string; treasury?: string; advanceRecoveryMinor?: number; creditLimitOverrideBy?: string | null; isFinal?: boolean; reason: string }) => ProjectExtract
   /** ترحيل إهلاك شهر واحد لكل الأصول المستحقة — قيد مجمع واحد 5107/1202 */
@@ -4292,7 +4375,7 @@ const BRANCH_STAMP_ID_KEYS = [
   'sales', 'saleReturns', 'purchases', 'purchaseReturns', 'purchaseOrders',
   'vouchers', 'cheques', 'custodyFiles', 'custodyTxs', 'projects', 'projectDeletionRecords', 'quotationDeletionRecords', 'surveyDeletionRecords', 'projectSurveys', 'projectCloseouts', 'projectExtractDrafts', 'projectExtracts',
   'projectCosts', 'retentionReleases', 'projectBudgets', 'projectTasks', 'changeOrders',
-  'clientAdvances', 'boqItems', 'subContracts', 'subCertificates', 'subPayments',
+  'clientAdvances', 'clientAdvanceRefunds', 'boqItems', 'subContracts', 'subCertificates', 'subPayments',
   'subAdvances', 'bonds', 'dailyWorkers', 'dailyWorkRecords', 'materialRequisitions',
   'clientSettlements', 'equipment', 'rentalContracts', 'rentalInvoices', 'equipmentCosts',
   'operatorShifts', 'vehicles', 'vehicleCostEntries', 'trips', 'tripExpenses', 'driverDues',
@@ -4306,7 +4389,7 @@ const BRANCH_STAMP_ID_KEYS = [
   'consumptions', 'settlements', 'partyOffsets', 'exchanges', 'restaurantOrders',
   'goldTradeIns', 'shifts', 'recipes', 'productionOrders', 'processingOrders', 'scrapLots',
   'scrapSales', 'costCenters', 'costCenterBudgets', 'expenseTemplates', 'externalCommissions',
-  'commissionParties', 'priceLists', 'promotions', 'purchaseExpensePayables',
+  'commissionParties', 'priceLists', 'promotions', 'purchaseExpensePayables', 'purchaseExpenseReversals',
   'docApprovals', 'stockMoves', 'approvalFlows', 'approvalRequests', 'fxConversions',
   'attendanceImports', 'patientAttachments', 'documentFiles', 'insuranceProviders', 'insuranceClaims',
   'loyaltyRedemptions', 'batches', 'serials', 'letters', 'letterTemplates', 'advancedInvoiceDrafts', 'partyNotes', 'issues', 'transfers',
@@ -5771,6 +5854,9 @@ export function getBranchScopedDataState(state: DataState): DataState {
   const scopedClientAdvances = state.clientAdvances.filter(
     (ca) => inBranchOrRelated(ca, scopedProjectIds.has(ca.projectId)),
   )
+  const scopedClientAdvanceRefunds = (state.clientAdvanceRefunds ?? []).filter(
+    (refund) => inBranchOrRelated(refund, scopedProjectIds.has(refund.projectId)),
+  )
   const scopedMaterialRequisitions = state.materialRequisitions.filter(
     (mr) => inBranchOrRelated(mr, scopedProjectIds.has(mr.projectId)),
   )
@@ -5953,6 +6039,7 @@ export function getBranchScopedDataState(state: DataState): DataState {
   const scopedPriceLists = inBranch(state.priceLists)
   const scopedPromotions = inBranch(state.promotions)
   const scopedPurchaseExpensePayables = inBranch(state.purchaseExpensePayables)
+  const scopedPurchaseExpenseReversals = inBranch(state.purchaseExpenseReversals ?? [])
   const scopedPriceListIds = new Set(scopedPriceLists.map((list) => list.id))
   const scopedPriceListEntries = state.priceListEntries.filter((entry) => scopedPriceListIds.has(entry.listId) && scopedItemIds.has(entry.itemId))
   const scopedPriceListCategoryRules = state.priceListCategoryRules.filter((rule) => scopedPriceListIds.has(rule.listId) && scopedCategories.some((category) => category.id === rule.categoryId))
@@ -6102,6 +6189,7 @@ export function getBranchScopedDataState(state: DataState): DataState {
     projectTasks: scopedProjectTasks,
     changeOrders: scopedChangeOrders,
     clientAdvances: scopedClientAdvances,
+    clientAdvanceRefunds: scopedClientAdvanceRefunds,
     materialRequisitions: scopedMaterialRequisitions,
     boqItems: scopedBoqItems,
     subContracts: scopedSubContracts,
@@ -6178,6 +6266,7 @@ export function getBranchScopedDataState(state: DataState): DataState {
     priceLists: scopedPriceLists,
     promotions: scopedPromotions,
     purchaseExpensePayables: scopedPurchaseExpensePayables,
+    purchaseExpenseReversals: scopedPurchaseExpenseReversals,
     paymentTerminals: scopedTerminals,
     paymentTerminalTransactions: scopedTerminalTransactions,
     paymentTerminalSettlements: scopedTerminalSettlements,
@@ -6649,6 +6738,7 @@ function assertNoProjectFinancialReferences(state: DataState, id: number): void 
   }
   if (Object.entries(state).some(([key, value]) => !ignored.has(key) && Array.isArray(value) && hasRef(value))) throw new Error('المشروع مرتبط بمستند أو حركة قد تكون مرحّلة — عالج الارتباط قبل الحذف')
   if (state.journal.some(entry => entry.sourceType === 'client_advance' && entry.sourceId === id)) throw new Error('المشروع مرتبط بقيد دفعة مقدمة — راجع الدفتر قبل الحذف')
+  if (state.clientAdvanceRefunds.some(row => row.projectId === id)) throw new Error('المشروع مرتبط برد دفعة مقدمة — راجع الدفتر قبل الحذف')
 }
 
 function nextSurveyId(state: DataState, preferred: number): number {
@@ -7460,6 +7550,10 @@ export const useRawDataStore = create<DataState>()(
         }
         if (patch && ['journal', 'purchases', 'purchaseExpensePayables', 'vouchers'].some(key => Object.prototype.hasOwnProperty.call(finalPatch, key))) {
           assertPurchaseExpenseCancellationsSafe({ ...state, ...finalPatch } as unknown as Record<string, unknown>)
+        }
+        // تسويات مصروفات الشراء: تُفحص مع كل ما تمس قيدها أو مستنداتها أو أثرها (مخزون/مركبة/مشروع/استحقاق).
+        if (patch && ['journal', 'purchases', 'purchaseExpensePayables', 'purchaseExpenseReversals', 'items', 'vehicleCostEntries', 'projectCosts', 'treasuries'].some(key => Object.prototype.hasOwnProperty.call(finalPatch, key))) {
+          assertPurchaseExpenseReversalsSafe({ ...state, ...finalPatch } as unknown as Record<string, unknown>)
         }
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         ;(rawSet as any)(finalPatch, replace)
@@ -8338,6 +8432,7 @@ export const useRawDataStore = create<DataState>()(
       ownerTxns: [],
       changeOrders: [],
       clientAdvances: [],
+      clientAdvanceRefunds: [],
       subContracts: [],
       subCertificates: [],
       subPayments: [],
@@ -8402,6 +8497,7 @@ export const useRawDataStore = create<DataState>()(
       cheques: [],
       purchases: [],
       purchaseExpensePayables: [],
+      purchaseExpenseReversals: [],
       cancelPurchaseExpensePayable: (args) => {
         const state = get()
         if (state.loggedOut) throw new Error('يلزم تسجيل الدخول لتأكيد إلغاء المصروف')
@@ -8416,6 +8512,7 @@ export const useRawDataStore = create<DataState>()(
         const rows = state.purchaseExpensePayables.filter(row => row.id === args.payableId)
         if (rows.length !== 1 || !getBranchScopedDataState(state).purchaseExpensePayables.some(row => row.id === args.payableId)) throw new Error('استحقاق المصروف غير موجود أو غير فريد في الفرع')
         const payable = rows[0]
+        if ((payable.cancelledMinor ?? 0) > 0 || (payable.refundedMinor ?? 0) > 0 || state.purchaseExpenseReversals?.some(row => row.payableId === payable.id)) throw new Error('لهذا الاستحقاق تسويات سابقة — استخدم تسوية المصروف بالمبلغ المتبقي بدل الإلغاء الكلي')
         const invoices = state.purchases.filter(row => row.id === payable.purchaseId)
         if (invoices.length !== 1 || !getBranchScopedDataState(state).purchases.some(row => row.id === payable.purchaseId)) throw new Error('فاتورة الشراء غير موجودة أو غير فريدة في الفرع')
         const invoice = invoices[0]
@@ -8443,7 +8540,7 @@ export const useRawDataStore = create<DataState>()(
         if (state.journal.some(row => row.sourceType === 'purchase_expense_cancel' && row.sourceId === args.payableId)) throw new Error('استحقاق هذا المصروف ملغى — لا يمكن إصدار سند سداده')
         const payable = state.purchaseExpensePayables.find((row) => row.id === args.payableId)
         if (!payable) throw new Error('استحقاق المصروف غير موجود')
-        const remaining = payable.amountMinor - payable.paidMinor
+        const remaining = payable.amountMinor - payable.paidMinor - (payable.cancelledMinor ?? 0)
         if (!Number.isInteger(args.amountMinor) || args.amountMinor <= 0 || args.amountMinor > remaining) throw new Error('مبلغ سداد الاستحقاق غير صالح')
         if (!state.treasuries.some((row) => row.code === args.treasury)) throw new Error('الخزينة/البنك غير موجود')
         const activeUser = state.appUsers.find((user) => user.id === state.currentUserId)
@@ -8464,6 +8561,132 @@ export const useRawDataStore = create<DataState>()(
           : row)
         set({ purchaseExpensePayables: state.purchaseExpensePayables.map((row) => row.id === payable.id ? updated : row), vehicleCostEntries, vouchers: [...state.vouchers, voucher], journal: [...state.journal, entry] })
         return updated
+      },
+      reversePurchaseExpense: (args) => {
+        const state = get()
+        if (state.loggedOut) throw new Error('يلزم تسجيل الدخول لتأكيد تسوية المصروف')
+        if (state.currentUserId != null) {
+          const scoped = getBranchScopedDataState(state)
+          const user = scoped.appUsers.find(row => row.id === state.currentUserId && row.active)
+          const roles = rolesWithOverrides(scoped.roleOverrides, scoped.customRoles, appSetupForState(state).activityId)
+          if (!user || !effectivePermissionsFor(user, roles).has('acc.journal.reverse')) throw new Error('تسوية مصروف شراء تتطلب صلاحية عكس قيد')
+        }
+        if (args.confirmed !== true || typeof args.evidenceReference !== 'string' || !args.evidenceReference.trim() || typeof args.reason !== 'string' || !args.reason.trim()) throw new Error('أكد التسوية فعلياً واكتب مرجع المستند والسبب')
+        if (args.evidenceReference.length > 240 || args.reason.length > 500) throw new Error('مرجع المستند أو سبب التسوية طويل جداً')
+        if (args.taxNoticeReference != null && (typeof args.taxNoticeReference !== 'string' || args.taxNoticeReference.length > 240)) throw new Error('مرجع الإشعار الضريبي غير صالح')
+        if (args.amountMinor !== undefined && (!Number.isSafeInteger(args.amountMinor) || args.amountMinor <= 0)) throw new Error('مبلغ التسوية غير صالح')
+        if (args.mode !== 'cancel_payable' && args.mode !== 'refund_treasury' && args.mode !== 'supplier_credit') throw new Error('نمط التسوية غير صالح')
+        const scopedState = getBranchScopedDataState(state)
+        const purchaseRows = state.purchases.filter(row => row.id === args.purchaseId)
+        if (purchaseRows.length !== 1 || !scopedState.purchases.some(row => row.id === args.purchaseId)) throw new Error('فاتورة الشراء غير موجودة أو غير فريدة في الفرع')
+        const purchase = purchaseRows[0]
+        if (!Number.isSafeInteger(args.expenseIndex) || args.expenseIndex < 0) throw new Error('المصروف غير موجود في الفاتورة')
+        const expense = purchase.expenses?.[args.expenseIndex]
+        if (!expense) throw new Error('المصروف غير موجود في الفاتورة')
+        const payables = state.purchaseExpensePayables.filter(row => row.purchaseId === purchase.id && row.expenseIndex === args.expenseIndex)
+        if (payables.length > 1) throw new Error('سجلات استحقاق متعددة لنفس المصروف — يلزم مراجعة')
+        const payable = payables[0] ?? null
+        if (payable && !scopedState.purchaseExpensePayables.some(row => row.id === payable.id)) throw new Error('استحقاق المصروف خارج نطاق الفرع')
+        // قيد المصدر: قيد الفاتورة، أو قيد المصروف اللاحق المستقل (يجب أن يكون وحيداً غير ملتبس).
+        let origin: JournalEntry
+        if (expense.late) {
+          const prefix = `مصروف لاحق «${expense.nameAr}» على فاتورة الشراء ${purchase.invoiceNumber}`
+          const candidates = state.journal.filter(row => row.sourceType === 'purchase' && row.sourceId === purchase.id && typeof row.description === 'string' && row.description.startsWith(prefix))
+          if (candidates.length !== 1) throw new Error('قيد المصروف اللاحق غير وحيد أو غير موجود — يلزم مراجعة')
+          origin = candidates[0]
+        } else {
+          if (purchase.journalEntryId == null) throw new Error('فاتورة الشراء غير مرحّلة')
+          const origins = state.journal.filter(row => row.id === purchase.journalEntryId)
+          if (origins.length !== 1) throw new Error('قيد فاتورة الشراء غير موجود')
+          origin = origins[0]
+        }
+        if (!scopedState.journal.some(row => row.id === origin.id)) throw new Error('قيد الفاتورة الأصلية خارج نطاق الفرع')
+        if (args.mode === 'refund_treasury' && (typeof args.treasury !== 'string' || !state.treasuries.some(row => row.code === args.treasury))) throw new Error('الخزينة/البنك غير موجود')
+        const now = assertReturnPostingContext(state, purchase.date, [])
+        const today = now.slice(0, 10)
+        const priorReversals: PriorReversalLike[] = (state.purchaseExpenseReversals ?? [])
+          .filter(row => row.purchaseId === purchase.id && row.expenseIndex === args.expenseIndex)
+          .map(row => ({ id: row.id, journalEntryId: row.journalEntryId, mode: row.mode, amountMinor: row.amountMinor, baseMinor: row.baseMinor, taxMinor: row.taxMinor }))
+        const plan = planPurchaseExpenseReversal({
+          purchase, expenseIndex: args.expenseIndex, originEntry: origin, payable,
+          items: state.items.map(item => ({ id: item.id, stockQty: item.stockQty, costMinor: item.costMinor, stockValueMinor: item.stockValueMinor })),
+          priorReversals, mode: args.mode, amountMinor: args.amountMinor, treasury: args.treasury,
+        })
+        const taxNotice = args.taxNoticeReference?.trim() ?? ''
+        if (plan.taxMinor > 0 && !taxNotice) throw new Error('عكس ضريبة المدخلات يشترط مرجع الإشعار الضريبي للمصروف')
+        if (plan.taxMinor === 0 && taxNotice) throw new Error('لا ضريبة مدخلات مثبتة لهذا المصروف في القيد الأصلي — احذف مرجع الإشعار الضريبي أو راجع القيد')
+        if (args.mode === 'refund_treasury') {
+          const activeUser = state.appUsers.find(user => user.id === state.currentUserId)
+          const accessErrors = validateTreasuryAccess(activeUser?.treasuryAccess, args.treasury!, 'receipt', plan.amountMinor)
+          if (accessErrors.length) throw new Error(accessErrors.join(' — '))
+        }
+        const branchId = getEffectiveActiveBranch(state)?.id
+        const reversalId = nextId(state.purchaseExpenseReversals)
+        const entryId = nextId(state.journal)
+        const supplier = state.suppliers.find(row => row.id === purchase.supplierId)
+        const treasuryName = args.treasury ? (state.treasuries.find(row => row.code === args.treasury)?.nameAr ?? args.treasury) : ''
+        const beneficiaryName = (expense.beneficiaryName?.trim() || (expense.paidBy === 'treasury' ? treasuryName : (supplier?.nameAr ?? `مورد #${purchase.supplierId}`))).trim()
+        const originalVehicleEntry = expense.vehicleId == null ? null
+          : (payable?.vehicleCostEntryId != null ? state.vehicleCostEntries.find(row => row.id === payable.vehicleCostEntryId) : undefined)
+            ?? state.vehicleCostEntries.find(row => row.purchaseId === purchase.id && row.payableId == null && row.vehicleId === expense.vehicleId && row.journalEntryId === origin.id)
+            ?? null
+        const doc: PurchaseExpenseReversal = {
+          id: reversalId, number: `PER-${String(reversalId).padStart(4, '0')}`, purchaseId: purchase.id, expenseIndex: args.expenseIndex, projectId: plan.projectId, date: today, mode: args.mode,
+          beneficiaryName,
+          amountMinor: plan.amountMinor, baseMinor: plan.baseMinor, taxMinor: plan.taxMinor, inventoryMinor: plan.inventoryMinor, cogsMinor: plan.cogsMinor, projectMinor: plan.projectMinor, remainingMinor: plan.remainingMinor,
+          treasury: args.mode === 'refund_treasury' ? args.treasury! : null,
+          evidenceReference: args.evidenceReference.trim(), taxNoticeReference: plan.taxMinor > 0 ? taxNotice : null, reason: args.reason.trim(),
+          journalEntryId: entryId, originEntryId: origin.id, payableId: payable?.id ?? null,
+          expenseSnapshot: { ...expense }, payableSnapshot: payable ? { ...payable } : null,
+          itemReductions: plan.itemReductions.map(row => ({ ...row })), vehicleAmountMinor: plan.vehicle?.amountMinor ?? 0, vehicleCostEntryId: null, projectCostId: null,
+          createdBy: activeUserName(state), createdAt: now, ...(branchId != null ? { branchId } : {}),
+        }
+        const entry: JournalEntry = {
+          id: entryId, entryNumber: entryId, ...(branchId != null ? { branchId } : {}), date: today,
+          description: `${PURCHASE_EXPENSE_REVERSAL_MODE_LABELS[args.mode]} «${expense.nameAr}» — فاتورة شراء ${purchase.invoiceNumber} (${doc.number}) — ${args.reason.trim()}`,
+          sourceType: 'purchase_expense_reversal', sourceId: reversalId, lines: plan.lines,
+          createdBy: activeUserName(state), createdAt: now, reversedByEntryId: null, reversesEntryId: null,
+        }
+        assertBalanced(entry.lines)
+        // تخفيض قيمة المخزون دون تغيير الكمية؛ القيمة دقيقة فلا يعاد حسابها مركزياً.
+        const reductionByItem = new Map<number, number>()
+        for (const row of plan.itemReductions) reductionByItem.set(row.itemId, (reductionByItem.get(row.itemId) ?? 0) + row.valueMinor)
+        const itemsAfter = reductionByItem.size ? state.items.map(item => {
+          const reduction = reductionByItem.get(item.id)
+          if (!reduction) return item
+          const currentValue = Number.isSafeInteger(item.stockValueMinor) && item.stockValueMinor! >= 0 ? item.stockValueMinor! : Math.round(item.stockQty * item.costMinor)
+          const newValue = currentValue - reduction
+          if (newValue < 0 || item.stockQty <= 0) throw new Error(`قيمة المخزون الحالية للصنف «${item.nameAr}» لا تكفي لخفض نصيب المصروف — راجع حركة الصنف`)
+          return withExactStockValue({ ...item, costMinor: Math.round(newValue / item.stockQty), stockValueMinor: newValue })
+        }) : state.items
+        const vehicleCostEntry: VehicleCostCenterEntry | null = plan.vehicle ? {
+          id: nextId(state.vehicleCostEntries), vehicleId: plan.vehicle.vehicleId, date: today, kind: 'internal_revenue', amountMinor: -plan.vehicle.amountMinor,
+          description: `عكس مصروف ${expense.nameAr} — فاتورة شراء ${purchase.invoiceNumber} (${doc.number})`, category: plan.vehicle.category,
+          status: originalVehicleEntry?.status ?? 'accrued', purchaseId: purchase.id, payableId: payable?.id ?? null, journalEntryId: entryId, settlementEntryIds: [],
+          reversesVehicleCostEntryId: originalVehicleEntry?.id ?? null,
+        } : null
+        const projectCost: ProjectCost | null = plan.projectMinor > 0 && purchase.projectId != null ? {
+          id: nextId(state.projectCosts), projectId: purchase.projectId, kind: 'materials', amountMinor: -plan.projectMinor, date: today,
+          description: `عكس مصروف ${expense.nameAr} — فاتورة شراء ${purchase.invoiceNumber} (${doc.number})`,
+          payment: 'credit', journalEntryId: entryId, source: 'purchase',
+        } : null
+        if (vehicleCostEntry) doc.vehicleCostEntryId = vehicleCostEntry.id
+        if (projectCost) doc.projectCostId = projectCost.id
+        const payablesAfter = payable ? state.purchaseExpensePayables.map(row => {
+          if (row.id !== payable.id) return row
+          if (args.mode === 'cancel_payable') return { ...row, cancelledMinor: (row.cancelledMinor ?? 0) + plan.amountMinor }
+          if (args.mode === 'refund_treasury') return { ...row, refundedMinor: (row.refundedMinor ?? 0) + plan.amountMinor }
+          return row
+        }) : state.purchaseExpensePayables
+        set({
+          purchaseExpenseReversals: [...(state.purchaseExpenseReversals ?? []), doc],
+          purchaseExpensePayables: payablesAfter,
+          vehicleCostEntries: vehicleCostEntry ? [...state.vehicleCostEntries, vehicleCostEntry] : state.vehicleCostEntries,
+          projectCosts: projectCost ? [...state.projectCosts, projectCost] : state.projectCosts,
+          items: itemsAfter,
+          journal: [...state.journal, entry],
+        })
+        return doc
       },
       purchaseReturns: [],
       stocktakes: [],
@@ -15028,11 +15251,13 @@ export const useRawDataStore = create<DataState>()(
                 debitMinor: pay.amountMinor, creditMinor: 0,
               })),
             ]),
-            // قيود يدوية تحمل هذا المورد على 2101 (AUDIT-011)
+            // قيود يدوية تحمل هذا المورد على 2101 (AUDIT-011)، وتسويات مصروفات الشراء التي تخفض دينه
             ...state.journal.flatMap((entry) => entry.lines
               .filter((line) => line.partyKind === 'supplier' && line.partyId === supplierId && line.accountCode === '2101')
               .map((line) => ({
-                docLabel: `قيد يدوي #${entry.entryNumber}${line.note ? ` — ${line.note}` : ''}`, date: entry.date,
+                docLabel: entry.sourceType === 'purchase_expense_reversal'
+                  ? `تسوية مصروف شراء ${state.purchaseExpenseReversals?.find((row) => row.id === entry.sourceId)?.number ?? `#${entry.sourceId}`}${line.note ? ` — ${line.note}` : ''}`
+                  : `قيد يدوي #${entry.entryNumber}${line.note ? ` — ${line.note}` : ''}`, date: entry.date,
                 debitMinor: line.debit, creditMinor: line.credit,
               }))),
             // AUDIT-014: الأصول الثابتة المشتراة آجلاً تُحمّل 2101 — فيجب أن يراها كشف المورد،
@@ -17623,7 +17848,8 @@ export const useRawDataStore = create<DataState>()(
           assertProjectExtractOriginalIntegrity(extract, journal)
           const entry = journal.get(extract.journalEntryId)!
           if (entry.lines.some(line => line.accountCode === '1104' && (line.partyKind != null || line.partyId != null))) throw new Error('قيد المستخلص يحمل طرفاً صريحاً — يلزم تسوية يدوية منفصلة')
-          if (extract.payment === 'cash' && entry.lines.some(line => line.debit > 0 && line.accountCode !== '1105' && line.accountCode !== '2109' && !state.treasuries.some(treasury => treasury.code === line.accountCode))) throw new FinancialDataReviewError(`خزينة المستخلص ${extract.extractNumber}`)
+          // مدين 2102 في المستخلص = حصة ضريبة دفعة مستردة سبقت (تُطابق تخصيصها الموثق في مراجعة المستخلص) لا تحصيلاً.
+          if (extract.payment === 'cash' && entry.lines.some(line => line.debit > 0 && line.accountCode !== '1105' && line.accountCode !== '2109' && line.accountCode !== '2102' && !state.treasuries.some(treasury => treasury.code === line.accountCode))) throw new FinancialDataReviewError(`خزينة المستخلص ${extract.extractNumber}`)
           for (const refund of extract.refunds ?? []) {
             if (state.journal.filter(entry => entry.id === refund.journalEntryId).length !== 1) throw new FinancialDataReviewError(`إشعارات المستخلص ${extract.extractNumber}`)
             const refundEntry = journal.get(refund.journalEntryId)
@@ -17644,7 +17870,11 @@ export const useRawDataStore = create<DataState>()(
           try { assertBalanced(entry.lines) } catch { fail() }
           const credit = entry.lines.filter(line => line.accountCode === '2109').reduce((sum, line) => sum + line.credit - line.debit, 0)
           const total = entry.lines.reduce((sum, line) => sum + line.debit, 0)
-          if (credit !== advance.amountMinor || total !== advance.amountMinor || entry.lines.some(line => line.debit > 0 && !state.treasuries.some(treasury => treasury.code === line.accountCode)) || entry.lines.some(line => line.accountCode === '1104' && (line.debit !== 0 || line.credit !== 0))) fail()
+          // دفعة بواقعة ضريبية موثقة: 2109 بالصافي و2102 بالضريبة المستحقة عند القبض؛ القديمة: 2109 بكامل المقبوض.
+          const tax = advance.tax ?? null
+          if (tax != null && !isValidAdvanceTaxEvidence(tax)) fail()
+          const vatCredit = entry.lines.filter(line => line.accountCode === '2102').reduce((sum, line) => sum + line.credit - line.debit, 0)
+          if (credit !== (tax ? tax.netMinor : advance.amountMinor) || vatCredit !== (tax ? tax.vatMinor : 0) || total !== advance.amountMinor || (advance.refundedMinor ?? 0) < 0 || advance.recoveredMinor + (advance.refundedMinor ?? 0) > advance.amountMinor || entry.lines.some(line => line.debit > 0 && !state.treasuries.some(treasury => treasury.code === line.accountCode)) || entry.lines.some(line => line.accountCode === '1104' && (line.debit !== 0 || line.credit !== 0))) fail()
           recovered += advance.recoveredMinor
           if (!Number.isSafeInteger(recovered)) fail()
         }
@@ -18563,7 +18793,7 @@ export const useRawDataStore = create<DataState>()(
           guardCreditLimit(get(), project.clientId ?? null, Math.max(totals.dueMinor - recovery, 0), args.creditLimitOverrideBy)
         }
         const lines = recovery > 0
-          ? buildExtractEntryWithAdvance(totals, args.payment, extractNumber, treasury, recovery)
+          ? buildExtractEntryWithAdvanceTax(totals, args.payment, extractNumber, treasury, recovery, advancePlan.recoveredVatMinor)
           : buildExtractEntry(totals, args.payment, extractNumber, treasury)
         const now = localIsoTimestamp()
         const entryId = nextId(state.journal)
@@ -18661,7 +18891,7 @@ export const useRawDataStore = create<DataState>()(
         if (extract.payment === 'cash' && previousReceipt > 0) {
           // عكس قيد نقدي يعيد إخراج المبلغ من حساب التحصيل الأصلي؛ لا يُخمن
           // من الإعداد الحالي ولا يتجاوز صلاحية الرد حتى لو تغيّر الدفع لآجل.
-          const receiptLines = original.lines.filter(line => line.debit > 0 && !['1105', '2109'].includes(line.accountCode))
+          const receiptLines = original.lines.filter(line => line.debit > 0 && !['1105', '2109', '2102'].includes(line.accountCode))
           if (receiptLines.length !== 1 || receiptLines[0].debit !== previousReceipt || receiptLines[0].credit !== 0) throw new FinancialDataReviewError(`خزينة المستخلص ${extract.extractNumber}`)
           assertTreasuryForPosting(state, receiptLines[0].accountCode, 'refund', previousReceipt)
         }
@@ -18751,7 +18981,7 @@ export const useRawDataStore = create<DataState>()(
           guardCreditLimit(get(), project.clientId ?? null, increase, args.creditLimitOverrideBy)
         }
         const lines = recovery > 0
-          ? buildExtractEntryWithAdvance(totals, args.payment, extract.extractNumber, treasury, recovery)
+          ? buildExtractEntryWithAdvanceTax(totals, args.payment, extract.extractNumber, treasury, recovery, advancePlan.recoveredVatMinor)
           : buildExtractEntry(totals, args.payment, extract.extractNumber, treasury)
         const entryId = reversalId + 1 /* القيد العاكس استولى على nextId — البديل بعده مباشرة */
         const entry: JournalEntry = {
@@ -19555,9 +19785,13 @@ export const useRawDataStore = create<DataState>()(
         /* تصنيف بنود projectCosts بوسم المصدر — لا جمع فوقها (التدفقات الآلية
            تُنشئ بندها هنا مباشرة منذ نشأتها) */
         const rows = state.projectCosts.filter((c) => c.projectId === projectId)
+        // بند عاكس سالب مقبول فقط إذا كان مسجلاً بتسوية مصروف شراء (قيد 5110 دائن بمستند PER)؛
+        // غير ذلك يبقى المبلغ السالب بند تكلفة غير صالح.
+        const reversalEntryIds = new Set(raw.journal.filter(entry => entry.sourceType === 'purchase_expense_reversal').map(entry => entry.id))
         try {
           for (const cost of rows) {
-            if (!Number.isSafeInteger(cost.amountMinor) || cost.amountMinor < 0 || (cost.source && !['manual', 'sub_certificate', 'daily_work', 'purchase', 'material_issue'].includes(cost.source))) throw new Error('تكلفة غير صالحة')
+            const provenReversalRow = cost.source === 'purchase' && cost.amountMinor < 0 && reversalEntryIds.has(cost.journalEntryId)
+            if (!Number.isSafeInteger(cost.amountMinor) || (cost.amountMinor < 0 && !provenReversalRow) || (cost.source && !['manual', 'sub_certificate', 'daily_work', 'purchase', 'material_issue'].includes(cost.source))) throw new Error('تكلفة غير صالحة')
             if (cost.lines != null) {
               if (!Array.isArray(cost.lines)) throw new Error('بنود تكلفة غير صالحة')
               if (cost.lines.length && cost.lines.reduce((sum, line) => {
@@ -19790,30 +20024,37 @@ export const useRawDataStore = create<DataState>()(
         assertProjectCustomerBranch(state, project)
         if (project.status === 'completed') throw new Error('المشروع مقفل')
         assertProjectOperationalRunning(project)
-        // مسار الدفعات الحالي يثبت التزاماً فقط ولا يحدد طبيعة التوريد أو الضريبة
-        // المستحقة عند القبض؛ منعه في السعودية أفضل من إسقاط ضريبة أو تكرارها
-        // عند الاسترداد. السجلات السابقة لا تُعدّل تلقائياً.
-        if (useAppStore.getState().setup.countryCode === 'SA') throw new Error('استلام دفعة مشروع في السعودية متوقف مؤقتاً: المسار الحالي لا يثبت استحقاق الضريبة أو مستندها وتسوية المستخلص. راجع المحاسب قبل التسجيل')
+        // الدفعة تحتاج واقعة ضريبية موثقة: هل استحقت ضريبة مخرجات عند القبض (بفاتورة/إشعار للدفعة
+        // وتاريخ الاستحقاق هو الأسبق من الإصدار والقبض) أم لا (بأساس مكتوب)؟ بدونها في السعودية يُرفض
+        // التسجيل بدل إسقاط ضريبة أو تكرارها عند الاسترداد. السجلات السابقة لا تُعدَّل تلقائياً.
+        if (args.taxFact) {
+          if (args.confirmed !== true) throw new Error('أكد قراءة الواقعة الضريبية للدفعة وتاريخ استحقاقها قبل التسجيل')
+        } else if (useAppStore.getState().setup.countryCode === 'SA') {
+          throw new Error('استلام دفعة مشروع في السعودية يتطلب واقعة ضريبية موثقة: نسبة الضريبة عند القبض ومستندها وتاريخه، أو أساساً مكتوباً لعدم الاستحقاق — راجع المحاسب. السجلات السابقة لا تُعدَّل تلقائياً')
+        }
         if (state.currentUserId != null) {
           const user = scoped.appUsers.find(row => row.id === state.currentUserId && row.active)
           if (!user || !effectivePermissionsFor(user, rolesWithOverrides(scoped.roleOverrides, scoped.customRoles, appSetupForState(state).activityId)).has('ops.activity.use')) throw new Error('لا تملك صلاحية تسجيل دفعة المشروع')
         }
         if (!Number.isSafeInteger(args.amountMinor) || args.amountMinor <= 0) throw new Error('قيمة الدفعة المقدمة غير صالحة')
-        assertTreasuryForPosting(state, args.treasury, 'receipt', args.amountMinor)
         const now = localIsoTimestamp()
         const date = args.date ?? now.slice(0, 10)
         if (!isValidExpiryDate(date) || date > now.slice(0, 10)) throw new Error('تاريخ الدفعة غير صالح أو في المستقبل')
+        // المقبوض بالإجمالي = الصافي + الضريبة المستحقة عند القبض (حين تُضاف على المبلغ المُدخل).
+        const taxPlan = args.taxFact ? planProjectAdvanceTax({ enteredMinor: args.amountMinor, fact: args.taxFact, receiptDate: date }) : null
+        const receivedMinor = taxPlan?.receivedMinor ?? args.amountMinor
+        assertTreasuryForPosting(state, args.treasury, 'receipt', receivedMinor)
         const branch = getEffectiveActiveBranch(state)
         const closed = dateInClosedYear(date, fiscalYearsForBranch(useAppStore.getState().fiscalYears, branch?.id ?? null, Boolean(branch?.isMain)))
         if (closed) throw new Error(`تاريخ الدفعة داخل السنة المالية المقفلة «${closed.nameAr}»`)
         if (args.terminalPayment && date !== now.slice(0, 10)) throw new Error('تاريخ عملية الماكينة لا يُعدّل إلى يوم سابق — راجع إثبات التحصيل')
         // لا نعكس ترتيب FIFO ولا نُدرج دفعة قبل مستخلص مسجل دون إعادة بناء تاريخ التخصيص.
         if (state.clientAdvances.some(row => row.projectId === project.id && (!isValidExpiryDate(row.date) || row.date > date)) || state.projectExtracts.some(row => row.projectId === project.id && (!isValidExpiryDate(row.date?.slice(0, 10)) || row.date.slice(0, 10) > date))) throw new Error('تاريخ الدفعة يسبق دفعة أو مستخلصاً مسجلاً للمشروع — راجع تسلسل الاسترداد')
-        const lines = buildClientAdvanceEntry(args.amountMinor, args.treasury, project.nameAr)
+        const lines = buildClientAdvanceTaxEntry({ receivedMinor, evidence: taxPlan?.evidence ?? null, treasury: args.treasury, projectLabel: project.nameAr })
         const entryId = nextId(state.journal)
         const entry: JournalEntry = {
           id: entryId, entryNumber: entryId, date,
-          description: `دفعة مقدمة من عميل ${project.nameAr}`,
+          description: `دفعة مقدمة من عميل ${project.nameAr}${taxPlan?.evidence.vatMinor ? ` — ضريبة عند القبض ${taxPlan.evidence.vatMinor}` : ''}`,
           sourceType: 'client_advance', sourceId: project.id, lines,
           createdBy: activeUserName(get()), createdAt: now, reversedByEntryId: null, reversesEntryId: null,
         }
@@ -19823,16 +20064,70 @@ export const useRawDataStore = create<DataState>()(
           if (!terminal || terminal.status !== 'active' || terminal.settlementAccountCode !== args.treasury || (branch && terminal.branchId !== String(branch.id))) throw new Error('ماكينة الدفع أو حسابها غير صالح للتحصيل أو لا يتبع الفرع')
           if (state.paymentTerminalTransactions.some((row) => row.terminalId === terminal.id && row.providerReference === args.terminalPayment!.providerReference.trim() && row.kind === 'charge')) throw new Error('مرجع مزود الدفع مستخدم مسبقاً')
           const activeUser = state.appUsers.find((user) => user.id === state.currentUserId); if (activeUser && activeUser.roleId !== 'owner' && activeUser.paymentTerminalAccess) assertTerminalOperation(activeUser.paymentTerminalAccess, terminal.id, 'charge', args.amountMinor)
-          terminalTransaction = buildTerminalCharge({ terminal, documentType: 'project_extract', documentId: `advance:${project.id}:${entryId}`, amountMinor: args.amountMinor, providerReference: args.terminalPayment.providerReference, occurredAt: now, userId: state.currentUserId ?? 0, cardLast4: args.terminalPayment.cardLast4 })
+          terminalTransaction = buildTerminalCharge({ terminal, documentType: 'project_extract', documentId: `advance:${project.id}:${entryId}`, amountMinor: receivedMinor, providerReference: args.terminalPayment.providerReference, occurredAt: now, userId: state.currentUserId ?? 0, cardLast4: args.terminalPayment.cardLast4 })
         }
         set({
-          clientAdvances: [...state.clientAdvances, { id: nextId(state.clientAdvances), projectId: project.id, date, createdAt: now, amountMinor: args.amountMinor, recoveredMinor: 0, journalEntryId: entryId, paymentEvidence: { version: 1 as const, treasuryCode: args.treasury, ...(terminalTransaction ? { terminalCharge: { ...terminalTransaction } } : {}) } }],
+          clientAdvances: [...state.clientAdvances, { id: nextId(state.clientAdvances), projectId: project.id, date, createdAt: now, amountMinor: receivedMinor, recoveredMinor: 0, journalEntryId: entryId, paymentEvidence: { version: 1 as const, treasuryCode: args.treasury, ...(terminalTransaction ? { terminalCharge: { ...terminalTransaction } } : {}) }, ...(taxPlan ? { tax: taxPlan.evidence, recoveredVatMinor: 0 } : {}) }],
           journal: [...state.journal, entry],
           ...(terminalTransaction ? { paymentTerminalTransactions: [...state.paymentTerminalTransactions, terminalTransaction] } : {}),
         })
       },
+      /** رد دفعة مقدمة (كلي/جزئي) من رصيدها غير المسترد: 2109 بالصافي + 2102 بحصة الضريبة مقابل الخزينة بالإجمالي. */
+      refundClientAdvance: (args) => {
+        const state = get()
+        const scoped = getBranchScopedDataState(state)
+        const advance = scoped.clientAdvances.find((row) => row.id === args.advanceId)
+        if (!advance || state.clientAdvances.filter((row) => row.id === args.advanceId).length !== 1) throw new Error('الدفعة المقدمة غير موجودة أو غير فريدة في الفرع الحالي')
+        const project = scoped.projects.find((row) => row.id === advance.projectId)
+        if (!project) throw new Error('مشروع الدفعة المقدمة غير موجود')
+        assertProjectCustomerBranch(state, project)
+        if (state.currentUserId != null) {
+          const user = scoped.appUsers.find(row => row.id === state.currentUserId && row.active)
+          if (!user || !effectivePermissionsFor(user, rolesWithOverrides(scoped.roleOverrides, scoped.customRoles, appSetupForState(state).activityId)).has('ops.activity.use')) throw new Error('لا تملك صلاحية رد دفعة المشروع')
+        }
+        if (args.confirmed !== true) throw new Error('أكد وقوع رد الدفعة فعلاً وأن مرجع المستند يثبته')
+        const evidenceReference = (args.evidenceReference ?? '').trim(), reason = (args.reason ?? '').trim()
+        if (!evidenceReference || !reason) throw new Error('مرجع مستند الرد وسببه إلزاميان')
+        if (!Number.isSafeInteger(args.amountMinor) || args.amountMinor <= 0) throw new Error('قيمة رد الدفعة غير صالحة')
+        const available = advance.amountMinor - advance.recoveredMinor - (advance.refundedMinor ?? 0)
+        if (args.amountMinor > available) throw new Error(`الرد أكبر من المتاح من الدفعة (${available}) بعد استبعاد المسترد من المستخلصات والمردود سابقاً`)
+        const now = localIsoTimestamp()
+        const date = args.date ?? now.slice(0, 10)
+        if (!isValidExpiryDate(date) || date > now.slice(0, 10)) throw new Error('تاريخ الرد غير صالح أو في المستقبل')
+        if (date < advance.date) throw new Error('تاريخ الرد يسبق تاريخ قبض الدفعة — راجع التسلسل')
+        // لا يُرد بتاريخ سابق لحدث لاحق للمشروع حتى يبقى ترتيب الاسترداد/الرد قابلاً لإعادة التشغيل.
+        if (state.clientAdvances.some(row => row.projectId === project.id && row.id !== advance.id && row.date > date) || state.projectExtracts.some(row => row.projectId === project.id && (!isValidExpiryDate(row.date?.slice(0, 10)) || row.date.slice(0, 10) > date)) || (state.clientAdvanceRefunds ?? []).some(row => row.projectId === project.id && row.date > date)) throw new Error('تاريخ الرد يسبق دفعة أو مستخلصاً أو رداً مسجلاً للمشروع — راجع تسلسل الاسترداد')
+        assertTreasuryForPosting(state, args.treasury, 'payment', args.amountMinor)
+        const branch = getEffectiveActiveBranch(state)
+        const closed = dateInClosedYear(date, fiscalYearsForBranch(useAppStore.getState().fiscalYears, branch?.id ?? null, Boolean(branch?.isMain)))
+        if (closed) throw new Error(`تاريخ الرد داخل السنة المالية المقفلة «${closed.nameAr}»`)
+        const tax = advance.tax ?? null
+        if (tax != null && !isValidAdvanceTaxEvidence(tax)) throw new Error('واقعة الضريبة المحفوظة للدفعة غير سليمة — يلزم مراجعة قبل الرد')
+        const vatMinor = advanceTaxPortion(tax, { recoveredMinor: advance.recoveredMinor, recoveredVatMinor: advance.recoveredVatMinor ?? 0, refundedMinor: advance.refundedMinor ?? 0, refundedVatMinor: advance.refundedVatMinor ?? 0 }, 'refund', args.amountMinor)
+        const netMinor = args.amountMinor - vatMinor
+        const taxNoticeReference = args.taxNoticeReference?.trim() || null
+        if (vatMinor > 0 && !taxNoticeReference) throw new Error('رد دفعة حملت ضريبة مخرجات عند القبض يشترط مرجع الإشعار الدائن الضريبي')
+        if (vatMinor === 0 && taxNoticeReference) throw new Error('مرجع إشعار ضريبي لردٍّ لا يحمل ضريبة — راجع الواقعة')
+        const lines = buildAdvanceRefundEntry({ grossMinor: args.amountMinor, netMinor, vatMinor, treasury: args.treasury, projectLabel: project.nameAr })
+        const entryId = nextId(state.journal)
+        const refundId = nextId(state.clientAdvanceRefunds ?? [])
+        const number = `CAR-${String(refundId).padStart(4, '0')}`
+        const entry: JournalEntry = {
+          id: entryId, entryNumber: entryId, date,
+          description: `رد دفعة مقدمة ${number} — ${project.nameAr}`,
+          sourceType: 'client_advance_refund', sourceId: refundId, sourceCollection: 'clientAdvanceRefunds', lines,
+          createdBy: activeUserName(get()), createdAt: now, reversedByEntryId: null, reversesEntryId: null,
+        }
+        const doc = { id: refundId, number, advanceId: advance.id, projectId: project.id, date, amountMinor: args.amountMinor, netMinor, vatMinor, treasury: args.treasury, evidenceReference, taxNoticeReference, reason, journalEntryId: entryId, originEntryId: advance.journalEntryId, taxEvidenceSnapshot: tax, confirmed: true, createdBy: activeUserName(get()), createdAt: now }
+        set({
+          clientAdvanceRefunds: [...(state.clientAdvanceRefunds ?? []), doc],
+          clientAdvances: state.clientAdvances.map(row => row.id === advance.id ? { ...row, refundedMinor: (row.refundedMinor ?? 0) + args.amountMinor, refundedVatMinor: (row.refundedVatMinor ?? 0) + vatMinor } : row),
+          journal: [...state.journal, entry],
+        })
+        return { id: refundId, number, journalEntryId: entryId, amountMinor: args.amountMinor, netMinor, vatMinor }
+      },
       getAdvanceBalance: (projectId) => {
-        return getBranchScopedDataState(get()).clientAdvances.filter((a) => a.projectId === projectId).reduce((s, a) => s + a.amountMinor - a.recoveredMinor, 0)
+        return getBranchScopedDataState(get()).clientAdvances.filter((a) => a.projectId === projectId).reduce((s, a) => s + a.amountMinor - a.recoveredMinor - (a.refundedMinor ?? 0), 0)
       },
 
       addSubContract: (args) => {
@@ -23560,6 +23855,9 @@ export const useRawDataStore = create<DataState>()(
         const quantityCredit = planProjectCreditAmounts({ lines: extract.lines, totals: extract.totals, refunds: projectCreditEvidence(extract.refunds ?? []), refundedMinor: extract.refundedMinor ?? 0, refundedTaxMinor: extract.refundedTaxMinor ?? 0, selected: args.quantities })
         if (quantityCredit.amountMinor !== args.amountMinor) throw new Error('تغيرت قيمة الإشعار منذ اختيار الكميات — أعد المعاينة')
         if (recovery > 0 && (extract.refundedMinor ?? 0) + args.amountMinor > extract.totals.dueMinor - recovery) throw new Error('المتبقي من المستخلص لا يغطي المقدمة المستردة — يلزم تسوية المقدمة قبل الإشعار')
+        // دليل الإشعار الدائن: السعودية تشترط مرجع الإشعار الضريبي عند عكس ضريبة المخرجات ودليل التسوية عند الرد النقدي؛
+        // مرجع رد الماكينة دليل تسوية إن لم يُذكر غيره. السجلات القديمة بلا دليل لا تُعدَّل ولا تُختلق لها قيم.
+        const creditEvidence = planProjectExtractCreditEvidence({ taxShareMinor: quantityCredit.taxShareMinor, mode: args.mode, evidence: args.evidence ?? null, terminalProviderReference: args.terminalRefund?.providerReference ?? null, required: useAppStore.getState().setup.countryCode === 'SA' })
         const built = {
           taxShareMinor: quantityCredit.taxShareMinor,
           lines: [
@@ -23573,7 +23871,7 @@ export const useRawDataStore = create<DataState>()(
         const entryId = nextId(state.journal)
         const entry: JournalEntry = {
           id: entryId, entryNumber: entryId, date: now.slice(0, 10),
-          description: `إشعار دائن على مستخلص ${extract.extractNumber}${args.reason ? ` (${args.reason})` : ''}`,
+          description: `إشعار دائن على مستخلص ${extract.extractNumber}${creditEvidence.taxNoticeReference ? ` — إشعار ${creditEvidence.taxNoticeReference}` : ''}${args.reason ? ` (${args.reason})` : ''}`,
           sourceType: 'project_extract', sourceId: extract.id, lines: built.lines,
           createdBy: activeUserName(get()), createdAt: now, reversedByEntryId: null, reversesEntryId: null,
         }
@@ -23582,7 +23880,7 @@ export const useRawDataStore = create<DataState>()(
           refundedMinor: (extract.refundedMinor ?? 0) + args.amountMinor,
           refundedTaxMinor: (extract.refundedTaxMinor ?? 0) + built.taxShareMinor,
           quantityCreditVersion: extract.totals.retentionMinor > 0 ? 2 : 1,
-          refunds: [...(extract.refunds ?? []), { date: now.slice(0, 10), amountMinor: args.amountMinor, taxShareMinor: built.taxShareMinor, mode: args.mode, reason: args.reason, journalEntryId: entryId, quantities: args.quantities.map(row => ({ ...row })), grossMinor: quantityCredit.grossMinor, retentionMinor: quantityCredit.retentionMinor, ...(recovery > 0 ? { restoredAdvanceMinor: 0 } : {}), ...approvalStamp(get(), args.approvedBy) }],
+          refunds: [...(extract.refunds ?? []), { date: now.slice(0, 10), amountMinor: args.amountMinor, taxShareMinor: built.taxShareMinor, mode: args.mode, reason: args.reason, journalEntryId: entryId, quantities: args.quantities.map(row => ({ ...row })), grossMinor: quantityCredit.grossMinor, retentionMinor: quantityCredit.retentionMinor, ...(recovery > 0 ? { restoredAdvanceMinor: 0 } : {}), evidence: creditEvidence, ...approvalStamp(get(), args.approvedBy) }],
         }
         let terminalRefund: PaymentTerminalTransaction | null = null
         if (args.terminalRefund) {
@@ -23942,6 +24240,7 @@ export const useRawDataStore = create<DataState>()(
           })),
           changeOrders: s.changeOrders ?? [],
           clientAdvances: s.clientAdvances ?? [],
+          clientAdvanceRefunds: Array.isArray(s.clientAdvanceRefunds) ? s.clientAdvanceRefunds : [],
           projectBudgets: s.projectBudgets ?? [],
           projectTasks: s.projectTasks ?? [],
           properties: s.properties ?? [],
