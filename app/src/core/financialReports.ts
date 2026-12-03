@@ -466,6 +466,15 @@ export interface VatReport {
   netDueMinor: Minor // إقرار الفترة: مخرجات − مدخلات (موجب = مستحق للدولة)
   settledMinor: Minor // المسدد للمصلحة خلال الفترة (سندات على 2102) — لا يدخل الإقرار
   remainingMinor: Minor // المتبقي بعد السداد = netDue − settled
+  /**
+   * تسوية حساب الضريبة (البند 7 — الأرصدة الافتتاحية): الرصيد الوارد من نظام سابق التزام حقيقي
+   * (اكتمال المركز المالي الافتتاحي — IAS 1 / IFRS for SMEs §34) لا يدخل إقرار أي فترة، لكن
+   * «المتبقي» الذي يراه المالك كان يخفيه: 2102 دائن بالدفتر والتقرير يقول صفر. الحدود نفسها
+   * لميزان المراجعة (قبل `from` = أول الفترة)، والقيود المرئية فقط (`date <= to`).
+   */
+  openingBalanceMinor: Minor // رصيد حساب الضريبة أول الفترة (دائن − مدين) — وارد لا حركة فترة
+  openingAdjustmentsMinor: Minor // قيود أصلها الاقتصادي `opening` داخل الفترة: تعديل على الوضع الوارد (صافي دائن − مدين)
+  closingBalanceMinor: Minor // رصيد الحساب آخر الفترة = opening + openingAdjustments + netDue − settled = رصيد 2102 الدفتري (دائن − مدين)
   /** تفصيل المصادر المكوِّنة للبنود؛ مجموعها يساوي البنود بالقرش */
   rows: VatReportRow[]
 }
@@ -481,6 +490,8 @@ const VAT_BOX_ORDER: Record<VatBox, number> = { output: 0, mixed: 1, input: 2, s
  * - قيود بلا sourceType (بيانات خارجية) والقيود اليدوية: تصنيف اتجاهي (دائن مخرجات/مدين مدخلات) بصف مستقل.
  * - كان «ما عدا ذلك» يسقط في المخرجات بصافيها، فظهرت ضريبة مدخلات فاتورة شراء السيارات والمصروفات
  *   الداخلية لفاتورة البيع «مخرجات سالبة»؛ الصافي كان صحيحاً وبندا الإقرار مشوهان.
+ * - الافتتاحي لا يدخل البنود كما كان (رصيد لا حركة)، لكن يُعرض **تسوية الحساب** صراحةً (البند 7):
+ *   رصيد أول الفترة + التعديلات الافتتاحية داخلها + صافي الإقرار − السداد = رصيد 2102 الدفتري آخر الفترة.
  */
 export function vatReport(journal: readonly JournalEntry[], p: FinPeriod, vatCode = '2102'): VatReport {
   let output = 0, input = 0, settled = 0
@@ -491,6 +502,19 @@ export function vatReport(journal: readonly JournalEntry[], p: FinPeriod, vatCod
   // عدد حلقات العكس حتى الأصل الاقتصادي (لتقليب أثر القيد العاكس للمصدر المختلط).
   const reversalHops = (entry: JournalEntry): number => reversalHopsOf(entry, byId)
   const custodyVatOrigin = (entry: JournalEntry): boolean => isCustodyInputVatOrigin(rootOf(entry))
+  // تسوية الحساب: الرصيد الوارد قبل الفترة (كل القيود المرئية — افتتاحية وسواها — بنفس حدود ميزان
+  // المراجعة)، والقيود الافتتاحية داخل الفترة تعديلٌ على الوضع الوارد لا حركة ضريبية للفترة.
+  let openingBalance = 0, openingAdjustments = 0
+  for (const e of visibleJournal) {
+    let credit = 0, debit = 0
+    for (const l of e.lines) {
+      if (l.accountCode !== vatCode) continue
+      credit += l.credit; debit += l.debit
+    }
+    if (credit === 0 && debit === 0) continue
+    if (e.date < p.from) openingBalance += credit - debit
+    else if (sourceOf(e) === 'opening') openingAdjustments += credit - debit
+  }
   const rows = new Map<string, VatReportRow>()
   for (const e of visibleJournal) {
     if (!inP(e.date, p)) continue
@@ -518,7 +542,11 @@ export function vatReport(journal: readonly JournalEntry[], p: FinPeriod, vatCod
   }
   const netDueMinor = output - input
   const sortedRows = [...rows.values()].sort((a, b) => VAT_BOX_ORDER[a.box] - VAT_BOX_ORDER[b.box] || a.label.localeCompare(b.label, 'ar') || String(a.sourceType ?? '').localeCompare(String(b.sourceType ?? '')))
-  return { outputVatMinor: output, inputVatMinor: input, netDueMinor, settledMinor: settled, remainingMinor: netDueMinor - settled, rows: sortedRows }
+  return {
+    outputVatMinor: output, inputVatMinor: input, netDueMinor, settledMinor: settled, remainingMinor: netDueMinor - settled,
+    openingBalanceMinor: openingBalance, openingAdjustmentsMinor: openingAdjustments, closingBalanceMinor: openingBalance + openingAdjustments + netDueMinor - settled,
+    rows: sortedRows,
+  }
 }
 
 /* ─── تصدير CSV احترافي (أمر المالك: تصدير Excel بكل التقارير) ─── */

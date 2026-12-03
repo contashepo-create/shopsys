@@ -11,7 +11,7 @@ import { formatMinor, type CurrencyConfig } from '../../core/money.ts'
 import { useActivityBaseCoa } from '../activityCoa.ts'
 import {
   trialBalanceDetail, validFinancialPeriod, incomeStatement, generalLedger, cashFlowReport, vatReport, toCsv,
-  type FinPeriod, type TrialBalanceDetailAmounts,
+  type FinPeriod, type TrialBalanceDetailAmounts, type VatReport,
 } from '../../core/financialReports.ts'
 import { Btn, inputCls } from '../components/ui.tsx'
 import { printHtml } from '../print/printReceipt.ts'
@@ -38,6 +38,32 @@ const CF_NOTICE = 'تصنيف التدفقات تقديري حسب الحساب 
 const VAT_NOTICE = 'تلخيص لحركة حساب الضريبة بتصنيف صريح لمصدر كل قيد (مخرجات/مدخلات/تسوية/مختلط/اتجاهي)، وليس إقرار ضريبة قيمة مضافة أو مبلغاً مستحقاً معتمداً. ضريبة المدخلات هنا هي ما رُحّل دفترياً على أنه قابل للخصم وقت الترحيل؛ الخصم الفعلي يشترط فاتورة ضريبية سليمة واستخداماً في نشاط خاضع وسداد أو استحقاق المقابل — مراجعة المنشأة مع المختص قبل الإقرار.'
 /** ترتيب بنود تفصيل الضريبة للعرض (مطابق لترتيب `vatReport().rows`). */
 const VAT_BOX_ORDER: VatBox[] = ['output', 'mixed', 'input', 'settlement', 'directional']
+/**
+ * تسوية حساب الضريبة (البند 7 — الأرصدة الافتتاحية): الرصيد الوارد من نظام سابق التزام حقيقي لا يدخل
+ * إقرار أي فترة، لكنه كان يختفي من التقرير فيرى المالك «صفراً» والحساب دائن. الصفوف نفسها في الشاشة
+ * وCSV والطباعة؛ آخرها رصيد 2102 الدفتري آخر الفترة = رصيد أول الفترة + التعديلات الافتتاحية + صافي
+ * الإقرار − السداد (موجب = مستحق للدولة، سالب = لصالح المنشأة).
+ */
+type VatReconciliationKey = 'openingBalanceMinor' | 'netDueMinor' | 'settledMinor' | 'openingAdjustmentsMinor' | 'closingBalanceMinor'
+const VAT_RECONCILIATION_LABELS: Record<VatReconciliationKey, string> = {
+  openingBalanceMinor: 'رصيد حساب الضريبة أول الفترة (وارد: الأرصدة الافتتاحية وحركة الفترات السابقة)',
+  netDueMinor: '+ صافي إقرار الفترة (مخرجات − مدخلات)',
+  settledMinor: '− السداد / الاسترداد المصنّف خلال الفترة',
+  openingAdjustmentsMinor: '± تعديلات الأرصدة الافتتاحية داخل الفترة (على الوضع الوارد — ليست حركة ضريبية)',
+  closingBalanceMinor: '= رصيد حساب الضريبة 2102 آخر الفترة — يطابق الدفتر',
+}
+function vatReconciliationRows(vat: VatReport): { key: VatReconciliationKey; labelAr: string; amountMinor: number; total?: boolean }[] {
+  return [
+    { key: 'openingBalanceMinor', labelAr: VAT_RECONCILIATION_LABELS.openingBalanceMinor, amountMinor: vat.openingBalanceMinor },
+    { key: 'netDueMinor', labelAr: VAT_RECONCILIATION_LABELS.netDueMinor, amountMinor: vat.netDueMinor },
+    { key: 'settledMinor', labelAr: VAT_RECONCILIATION_LABELS.settledMinor, amountMinor: -vat.settledMinor },
+    { key: 'openingAdjustmentsMinor', labelAr: VAT_RECONCILIATION_LABELS.openingAdjustmentsMinor, amountMinor: vat.openingAdjustmentsMinor },
+    { key: 'closingBalanceMinor', labelAr: VAT_RECONCILIATION_LABELS.closingBalanceMinor, amountMinor: vat.closingBalanceMinor, total: true },
+  ]
+}
+const vatSignLabel = (minor: number): string => (minor > 0 ? 'مستحق للدولة' : minor < 0 ? 'لصالح المنشأة' : 'صفر')
+/** التسوية تُعرض متى وُجد وضع وارد أو تعديل افتتاحي — بلا إزعاج لمنشأة بلا أرصدة افتتاحية ضريبية. */
+const hasVatReconciliation = (vat: VatReport): boolean => vat.openingBalanceMinor !== 0 || vat.openingAdjustmentsMinor !== 0
 /** شرح كل بند في التفصيل — ما يدخل فيه وما لا يدخل. */
 const VAT_BOX_HINTS: Record<VatBox, string> = {
   output: 'صافي ضريبة المبيعات والخدمات والمستخلصات والعقود ومرتجعاتها وإشعاراتها الدائنة (دائن 2102 − مدينه).',
@@ -195,6 +221,10 @@ export function FinancialReportsTab({ period, cur, companyName }: { period: { fr
         ...vatEvidenceFlagged.map(i => [`${i.date} · قيد #${i.entryId} · السبب`, i.reasons.map(r => VAT_EVIDENCE_REASON_LABELS[r]).join(' | '), '', '', '', '']),
       ] : []),
       [vat.remainingMinor >= 0 ? 'صافي الحركة بعد التسويات موجب' : 'صافي الحركة بعد التسويات سالب', '', '', '', '', vat.remainingMinor],
+      ...(hasVatReconciliation(vat) ? [
+        ['تسوية حساب الضريبة مع الدفتر (الأرصدة الافتتاحية الواردة لا تدخل إقرار الفترة)', '', '', '', '', ''],
+        ...vatReconciliationRows(vat).map((r) => [r.labelAr, r.total ? ` (${vatSignLabel(r.amountMinor)})` : '', '', '', '', r.amountMinor]),
+      ] : []),
     ])
     // بيانات النطاق جزء من الملف نفسه لا من اسم الملف فقط. CSV للمراجعة
     // وليس تنسيق قوائم أو إقرار الهيئة؛ يحافظ كل جزء على حماية خلايا الصيغ.
@@ -214,7 +244,7 @@ export function FinancialReportsTab({ period, cur, companyName }: { period: { fr
     if (inc) body = `<p>${escHtml(INCOME_NOTICE)}</p><table><tr><th>البند</th><th>المبلغ</th></tr><tr class="sec"><td colspan="2">الإيرادات</td></tr>${inc.revenues.map((r) => `<tr><td>${escHtml(r.code)} — ${escHtml(r.nameAr)}</td>${num(r.amountMinor)}</tr>`).join('')}<tr class="total"><td>إجمالي الإيرادات</td>${num(inc.totalRevenueMinor)}</tr><tr class="sec"><td colspan="2">التكاليف المباشرة (تكلفة الإيراد)</td></tr>${inc.costOfSales.map((r) => `<tr><td>${escHtml(r.code)} — ${escHtml(r.nameAr)}</td>${num(r.amountMinor)}</tr>`).join('')}<tr class="total"><td>إجمالي التكاليف المباشرة</td>${num(inc.totalCostOfSalesMinor)}</tr><tr class="total"><td>مجمل الربح</td>${num(inc.grossProfitMinor)}</tr><tr class="sec"><td colspan="2">المصروفات التشغيلية</td></tr>${inc.operatingExpenses.map((r) => `<tr><td>${escHtml(r.code)} — ${escHtml(r.nameAr)}</td>${num(r.amountMinor)}</tr>`).join('')}<tr class="total"><td>إجمالي المصروفات التشغيلية</td>${num(inc.totalOperatingExpenseMinor)}</tr><tr class="total"><td>${inc.netProfitMinor >= 0 ? 'صافي الربح' : 'صافي الخسارة'}</td>${num(Math.abs(inc.netProfitMinor))}</tr></table>`
     if (gl) body = `<p>دفتر خام يشمل الافتتاح والإقفال وعواكسهما — الحساب ${escHtml(gl.accountCode)} — ${escHtml(gl.accountName)}</p><table><tr><th>التاريخ</th><th>قيد</th><th>البيان</th><th>مدين</th><th>دائن</th><th>الرصيد</th></tr><tr class="sec"><td colspan="5">رصيد أول الفترة — ${escHtml(gl.accountName)}</td>${num(gl.openingMinor)}</tr>${gl.rows.map((r) => `<tr><td dir="ltr">${r.date.slice(0, 10)}</td><td dir="ltr">#${escHtml(String(r.entryNumber))}</td><td>${escHtml(r.description)}</td>${num(r.debitMinor)}${num(r.creditMinor)}${num(r.balanceMinor)}</tr>`).join('')}<tr class="total"><td colspan="5">رصيد آخر الفترة</td>${num(gl.closingMinor)}</tr></table>`
     if (cf) body = `<p>${escHtml(CF_NOTICE)}</p><table><tr><th>البند</th><th>المبلغ</th></tr><tr><td>رصيد النقدية أول الفترة</td>${num(cf.openingCashMinor)}</tr><tr><td>تسويات أرصدة افتتاحية داخل الفترة</td>${num(cf.openingBalanceAdjustmentsMinor)}</tr><tr class="sec"><td colspan="2">المقبوضات</td></tr>${cf.inflows.map((r) => `<tr><td>${escHtml(r.label)} <small>(${CF_ACTIVITY_LABELS[r.activity]})</small></td>${num(r.amountMinor)}</tr>`).join('')}<tr class="total"><td>إجمالي المقبوضات</td>${num(cf.totalInMinor)}</tr><tr class="sec"><td colspan="2">المدفوعات</td></tr>${cf.outflows.map((r) => `<tr><td>${escHtml(r.label)} <small>(${CF_ACTIVITY_LABELS[r.activity]})</small></td>${num(r.amountMinor)}</tr>`).join('')}<tr class="total"><td>إجمالي المدفوعات</td>${num(cf.totalOutMinor)}</tr><tr class="sec"><td colspan="2">صافي التدفقات حسب التصنيف التقديري</td></tr><tr><td>التشغيلي</td>${num(cf.operatingNetMinor)}</tr><tr><td>الاستثماري</td>${num(cf.investingNetMinor)}</tr><tr><td>التمويلي</td>${num(cf.financingNetMinor)}</tr><tr class="total"><td>رصيد النقدية آخر الفترة</td>${num(cf.closingCashMinor)}</tr></table>`
-    if (vat) body = `<p>${escHtml(VAT_NOTICE)}</p><table><tr><th>البند</th><th>التصنيف</th><th>قيود</th><th>مدين</th><th>دائن</th><th>الأثر</th></tr><tr class="sec"><td colspan="6">ضريبة المخرجات — ${escHtml(VAT_BOX_HINTS.output)}</td></tr>${vat.rows.filter(r => r.box === 'output' || r.box === 'mixed').map(r => `<tr><td>${escHtml(r.label)}</td><td>${escHtml(VAT_BOX_LABELS[r.box])}</td><td>${r.entries}</td><td>${num(r.debitMinor)}</td><td>${num(r.creditMinor)}</td><td>${num(r.outputMinor)}</td></tr>`).join('')}<tr class="total"><td>ضريبة المخرجات</td><td></td><td></td><td></td><td></td><td>${num(vat.outputVatMinor)}</td></tr><tr class="sec"><td colspan="6">ضريبة المدخلات — ${escHtml(VAT_BOX_HINTS.input)}</td></tr>${vat.rows.filter(r => r.box === 'input' || r.box === 'mixed').map(r => `<tr><td>${escHtml(r.label)}</td><td>${escHtml(VAT_BOX_LABELS[r.box])}</td><td>${r.entries}</td><td>${num(r.debitMinor)}</td><td>${num(r.creditMinor)}</td><td>${num(r.inputMinor)}</td></tr>`).join('')}<tr class="total"><td>ضريبة المدخلات</td><td></td><td></td><td></td><td></td><td>${num(vat.inputVatMinor)}</td></tr><tr class="total"><td>${vat.netDueMinor >= 0 ? 'صافي الحركة الدفترية الموجب' : 'صافي الحركة الدفترية السالب'}</td><td></td><td></td><td></td><td></td><td>${num(Math.abs(vat.netDueMinor))}</td></tr><tr class="sec"><td colspan="6">تسويات مصنفة كسداد / استرداد — ${escHtml(VAT_BOX_HINTS.settlement)}</td></tr>${vat.rows.filter(r => r.box === 'settlement').map(r => `<tr><td>${escHtml(r.label)}</td><td>${escHtml(VAT_BOX_LABELS[r.box])}</td><td>${r.entries}</td><td>${num(r.debitMinor)}</td><td>${num(r.creditMinor)}</td><td>${num(r.settledMinor)}</td></tr>`).join('')}<tr class="total"><td>تسويات مصنفة كسداد / استرداد</td><td></td><td></td><td></td><td></td><td>${num(vat.settledMinor)}</td></tr>${vat.rows.some(r => r.box === 'directional') ? `<tr class="sec"><td colspan="6">قيود يدوية/بلا مصدر تحتاج مراجعة — ${escHtml(VAT_BOX_HINTS.directional)}</td></tr>${vat.rows.filter(r => r.box === 'directional').map(r => `<tr><td>${escHtml(r.label)}</td><td>${escHtml(VAT_BOX_LABELS[r.box])}</td><td>${r.entries}</td><td>${num(r.debitMinor)}</td><td>${num(r.creditMinor)}</td><td>${num(r.outputMinor - r.inputMinor)}</td></tr>`).join('')}` : ''}<tr class="total"><td>${vat.remainingMinor >= 0 ? 'صافي الحركة بعد التسويات موجب' : 'صافي الحركة بعد التسويات سالب'}</td><td></td><td></td><td></td><td></td><td>${num(Math.abs(vat.remainingMinor))}</td></tr>${vatEvidence ? `<tr class="sec"><td colspan="6">مراجعة أدلة خصم المدخلات من السجلات فقط — لا تحذف مبلغاً ولا تختلق مرجعاً: موثّق ${num(vatEvidence.documentedMinor)} · يحتاج مراجعة ${num(vatEvidence.needsReviewMinor)} · غير قابل للتحقق ${num(vatEvidence.unverifiableMinor)} · تخفيضات ${num(vatEvidence.reductionsMinor)}</td></tr>${vatEvidenceFlagged.map(i => `<tr><td>${escHtml(i.date)} — ${escHtml(i.label)} (#${i.entryId})</td><td>${escHtml(VAT_EVIDENCE_STATUS_LABELS[i.status])}</td><td></td><td></td><td>${escHtml(i.documentReference ?? '— لا شيء محفوظ')}</td><td>${num(i.inputMinor)}<br/><span class="small">${escHtml(i.reasons.map(r => VAT_EVIDENCE_REASON_LABELS[r]).join(' · '))}</span></td></tr>`).join('')}${isSaudiVat ? `<tr><td colspan="6">قائمة مراجعة المختص (المادة 50 — لا تُطبَّق آلياً): ${escHtml(SA_RESTRICTED_INPUT_TAX_REVIEW.map(c => c.label).join('، '))}</td></tr>` : ''}` : ''}</table>`
+    if (vat) body = `<p>${escHtml(VAT_NOTICE)}</p><table><tr><th>البند</th><th>التصنيف</th><th>قيود</th><th>مدين</th><th>دائن</th><th>الأثر</th></tr><tr class="sec"><td colspan="6">ضريبة المخرجات — ${escHtml(VAT_BOX_HINTS.output)}</td></tr>${vat.rows.filter(r => r.box === 'output' || r.box === 'mixed').map(r => `<tr><td>${escHtml(r.label)}</td><td>${escHtml(VAT_BOX_LABELS[r.box])}</td><td>${r.entries}</td><td>${num(r.debitMinor)}</td><td>${num(r.creditMinor)}</td><td>${num(r.outputMinor)}</td></tr>`).join('')}<tr class="total"><td>ضريبة المخرجات</td><td></td><td></td><td></td><td></td><td>${num(vat.outputVatMinor)}</td></tr><tr class="sec"><td colspan="6">ضريبة المدخلات — ${escHtml(VAT_BOX_HINTS.input)}</td></tr>${vat.rows.filter(r => r.box === 'input' || r.box === 'mixed').map(r => `<tr><td>${escHtml(r.label)}</td><td>${escHtml(VAT_BOX_LABELS[r.box])}</td><td>${r.entries}</td><td>${num(r.debitMinor)}</td><td>${num(r.creditMinor)}</td><td>${num(r.inputMinor)}</td></tr>`).join('')}<tr class="total"><td>ضريبة المدخلات</td><td></td><td></td><td></td><td></td><td>${num(vat.inputVatMinor)}</td></tr><tr class="total"><td>${vat.netDueMinor >= 0 ? 'صافي الحركة الدفترية الموجب' : 'صافي الحركة الدفترية السالب'}</td><td></td><td></td><td></td><td></td><td>${num(Math.abs(vat.netDueMinor))}</td></tr><tr class="sec"><td colspan="6">تسويات مصنفة كسداد / استرداد — ${escHtml(VAT_BOX_HINTS.settlement)}</td></tr>${vat.rows.filter(r => r.box === 'settlement').map(r => `<tr><td>${escHtml(r.label)}</td><td>${escHtml(VAT_BOX_LABELS[r.box])}</td><td>${r.entries}</td><td>${num(r.debitMinor)}</td><td>${num(r.creditMinor)}</td><td>${num(r.settledMinor)}</td></tr>`).join('')}<tr class="total"><td>تسويات مصنفة كسداد / استرداد</td><td></td><td></td><td></td><td></td><td>${num(vat.settledMinor)}</td></tr>${vat.rows.some(r => r.box === 'directional') ? `<tr class="sec"><td colspan="6">قيود يدوية/بلا مصدر تحتاج مراجعة — ${escHtml(VAT_BOX_HINTS.directional)}</td></tr>${vat.rows.filter(r => r.box === 'directional').map(r => `<tr><td>${escHtml(r.label)}</td><td>${escHtml(VAT_BOX_LABELS[r.box])}</td><td>${r.entries}</td><td>${num(r.debitMinor)}</td><td>${num(r.creditMinor)}</td><td>${num(r.outputMinor - r.inputMinor)}</td></tr>`).join('')}` : ''}<tr class="total"><td>${vat.remainingMinor >= 0 ? 'صافي الحركة بعد التسويات موجب' : 'صافي الحركة بعد التسويات سالب'}</td><td></td><td></td><td></td><td></td><td>${num(Math.abs(vat.remainingMinor))}</td></tr>${hasVatReconciliation(vat) ? `<tr class="sec"><td colspan="6">تسوية حساب الضريبة مع الدفتر — الرصيد الوارد من الأرصدة الافتتاحية التزام حقيقي لا يدخل إقرار الفترة</td></tr>${vatReconciliationRows(vat).map(r => `<tr class="${r.total ? 'total' : ''}"><td>${escHtml(r.labelAr)}${r.total ? ` (${escHtml(vatSignLabel(r.amountMinor))})` : ''}</td><td></td><td></td><td></td><td></td><td>${num(r.amountMinor)}</td></tr>`).join('')}` : ''}${vatEvidence ? `<tr class="sec"><td colspan="6">مراجعة أدلة خصم المدخلات من السجلات فقط — لا تحذف مبلغاً ولا تختلق مرجعاً: موثّق ${num(vatEvidence.documentedMinor)} · يحتاج مراجعة ${num(vatEvidence.needsReviewMinor)} · غير قابل للتحقق ${num(vatEvidence.unverifiableMinor)} · تخفيضات ${num(vatEvidence.reductionsMinor)}</td></tr>${vatEvidenceFlagged.map(i => `<tr><td>${escHtml(i.date)} — ${escHtml(i.label)} (#${i.entryId})</td><td>${escHtml(VAT_EVIDENCE_STATUS_LABELS[i.status])}</td><td></td><td></td><td>${escHtml(i.documentReference ?? '— لا شيء محفوظ')}</td><td>${num(i.inputMinor)}<br/><span class="small">${escHtml(i.reasons.map(r => VAT_EVIDENCE_REASON_LABELS[r]).join(' · '))}</span></td></tr>`).join('')}${isSaudiVat ? `<tr><td colspan="6">قائمة مراجعة المختص (المادة 50 — لا تُطبَّق آلياً): ${escHtml(SA_RESTRICTED_INPUT_TAX_REVIEW.map(c => c.label).join('، '))}</td></tr>` : ''}` : ''}</table>`
     // الغلاف الموحّد بإعدادات طباعة التقارير (طلب المالك: إعدادات لكل مطبوعة لا الفواتير فقط)
     const { reportPrint, receipt } = useAppStore.getState()
     printHtml(renderReportShell({
@@ -397,6 +427,23 @@ export function FinancialReportsTab({ period, cur, companyName }: { period: { fr
             <div className={`font-black text-xl mt-1 tabular-nums ${vat.remainingMinor > 0 ? 'text-amber-600' : 'text-emerald-600'}`}>{fmt(Math.abs(vat.remainingMinor))}</div>
           </div>
         </div>
+        {hasVatReconciliation(vat) && (
+          /* تسوية حساب الضريبة مع الدفتر — البند 7: الرصيد الوارد من الأرصدة الافتتاحية التزام حقيقي لا يدخل
+             إقرار الفترة، لكنه كان يختفي فيرى المالك «المتبقي صفراً» والحساب دائن */
+          <div className="rounded-xl border border-amber-500/25 bg-amber-500/[0.04] p-3" data-testid="vat-reconciliation">
+            <div className="text-[11.5px] font-black text-amber-700 dark:text-amber-400 mb-2">تسوية حساب الضريبة مع الدفتر — الرصيد الوارد من الأرصدة الافتتاحية لا يدخل إقرار الفترة</div>
+            <table className="w-full text-[12px]">
+              <tbody>
+                {vatReconciliationRows(vat).map((r) => (
+                  <tr key={r.key} className={r.total ? 'border-t border-amber-500/20 font-black' : ''} data-testid={`vat-reconciliation-row-${r.key}`}>
+                    <td className="py-1 text-slate-600 dark:text-slate-300">{r.labelAr}{r.total ? ` (${vatSignLabel(r.amountMinor)})` : ''}</td>
+                    <td className={`py-1 text-left tabular-nums ${r.total ? (r.amountMinor > 0 ? 'text-rose-600' : r.amountMinor < 0 ? 'text-emerald-600' : 'text-slate-500') : 'text-slate-700 dark:text-slate-200'}`}>{fmt(r.amountMinor)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
         {/* تفصيل المصادر المكوِّنة لكل بند — مطابقة البنود مع الدفتر تكشف التصنيف الخاطئ بدل إخفائه في الصافي */}
         <div className="rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden">
           <div className="px-4 py-2 bg-slate-50 dark:bg-slate-900 flex items-center justify-between">

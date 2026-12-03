@@ -17,6 +17,8 @@ import { getCountry } from '../../core/countries.ts'
 import { formatMinor, toMinor } from '../../core/money.ts'
 import { openingKey, summarizeOpeningBalances, OPENING_COVERED_SYSTEM_KEYS, type OpeningKind } from '../../core/openingBalances.ts'
 import { STANDARD_COA, accountNature } from '../../core/ledger.ts'
+/** حساب ضريبة القيمة المضافة المستحقة — رصيده الافتتاحي له تلميح خاص (تسوية الحساب في تقرير الضريبة). */
+const VAT_PAYABLE_CODE = '2102'
 import { todayLocalIso } from '../../core/time.ts'
 import { Btn, inputCls, useToast } from '../components/ui.tsx'
 
@@ -308,7 +310,11 @@ export function OpeningBalancesPage() {
                 const posted = openingBalances[key] ?? 0
                 return (
                   <tr key={key} className="border-b border-slate-50 dark:border-slate-800/50 hover:bg-slate-50/50 dark:hover:bg-slate-800/30 transition-colors">
-                    <td className="px-4 py-2 font-bold text-slate-700 dark:text-slate-200">{r.nameAr}{(r as { natureAr?: string }).natureAr && <span className={`text-[10px] font-bold ${(r as { natureAr?: string }).natureAr === 'مدين' ? 'text-sky-600' : 'text-amber-600'}`}> ({(r as { natureAr?: string }).natureAr})</span>}</td>
+                    <td className="px-4 py-2 font-bold text-slate-700 dark:text-slate-200">{r.nameAr}{(r as { natureAr?: string }).natureAr && <span className={`text-[10px] font-bold ${(r as { natureAr?: string }).natureAr === 'مدين' ? 'text-sky-600' : 'text-amber-600'}`}> ({(r as { natureAr?: string }).natureAr})</span>}{tab === 'account' && r.refId === VAT_PAYABLE_CODE && (
+                      /* البند 7: رصيد الضريبة الوارد التزام حقيقي يُقبل، وتقرير الضريبة يعرضه في «تسوية الحساب»
+                         كرصيد أول الفترة لا كإقرار فترة — فيطابق رصيد 2102 الدفتري */
+                      <span className="block text-[10.5px] text-slate-400 mt-0.5" data-opening-vat-hint>ضريبة مستحقة (أو لصالحك) لدى الهيئة من النظام السابق عند تاريخ السريان — تُعرض في تقرير الضريبة ضمن «تسوية حساب الضريبة» كرصيد أول الفترة ولا تدخل إقرار أي فترة.</span>
+                    )}</td>
                     <td className="px-4 py-2">
                       {posted > 0 ? (
                         <span className="inline-flex items-center gap-1 text-emerald-600 font-bold"><CheckCircle2 size={13} /> {fmt(posted)}</span>
