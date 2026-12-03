@@ -84,7 +84,7 @@ export function CarPurchaseInvoiceModal({ open, onClose, cur }: { open: boolean;
   const [expenses, setExpenses] = useState<{ label: string; amount: string }[]>([])
   const [taxPercent, setTaxPercent] = useState('0')
   const { setup } = useAppStore()
-  /* البند 3 (الفجوة 7): «قابلة للخصم» افتراضياً وبالإمكان فقط حين تؤهل المنشأة (الصفة الضريبية) لخصم المدخلات؛
+  /* البند 6 (الفجوة 7): «قابلة للخصم» افتراضياً وبالإمكان فقط حين تؤهل المنشأة (الصفة الضريبية) لخصم المدخلات؛
      المعفاة تُرسل الضريبة كلها للتكلفة — والمتجر يرفض 2102 لها من أي مسار آخر. */
   const { taxRegistrationStatus, vatPercent } = setup
   const inputVatEligible = useMemo(() => { try { return inputTaxRecoverable({ taxRegistrationStatus, vatPercent }) } catch { return false } }, [taxRegistrationStatus, vatPercent])

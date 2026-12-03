@@ -9445,7 +9445,7 @@ export const useRawDataStore = create<DataState>()(
         const expenseInputVatMinor = landedExpensesOriginal.reduce((sum, expense) => sum + expenseParts.get(expense)!.recoverableTaxMinor, 0)
         const inputVatMinor = (inv.inputVatMinor ?? linesInputVatMinor) + expenseInputVatMinor
         if (!Number.isInteger(inputVatMinor) || inputVatMinor < 0) throw new Error('ضريبة المدخلات لا تكون سالبة')
-        // البند 3 (الفجوة 7): منشأة غير مؤهلة (معفاة) لا تقيّد ضريبة مدخلات على 2102 — مثل حارسَي العهدة وتكلفة المشروع.
+        // البند 6 (الفجوة 7): منشأة غير مؤهلة (معفاة) لا تقيّد ضريبة مدخلات على 2102 — مثل حارسَي العهدة وتكلفة المشروع.
         // الواجهة تُصفّر الضريبة للمعفاة؛ هذا يغلق بقية المسارات (استيراد/تعديل/سكربت) بلا أثر جزئي.
         assertInputTaxRecoverable(useAppStore.getState().setup, inputVatMinor, `فاتورة الشراء${inv.supplierInvoiceNumber ? ` ${inv.supplierInvoiceNumber}` : ''}`)
         // مستحق المورد = البضاعة + ضريبة المدخلات + المصاريف المحملة على حسابه فقط
@@ -13413,7 +13413,7 @@ export const useRawDataStore = create<DataState>()(
         // إصلاح (مراجعة المالك 2026-10-01): تُؤخذ من المحرر عند تعديل الكميات/النسب —
         // كانت تبقى ضريبة الأصل كما هي فلا يتبعها مستحق المورد ولا القيد
         const keptInputVat = args.inputVatMinor ?? inv.inputVatMinor ?? 0
-        // البند 3 (الفجوة 7): إعادة بناء القيد بضريبة مدخلات لمنشأة غير مؤهلة تُرفض كما تُرفض عند الإنشاء
+        // البند 6 (الفجوة 7): إعادة بناء القيد بضريبة مدخلات لمنشأة غير مؤهلة تُرفض كما تُرفض عند الإنشاء
         assertInputTaxRecoverable(useAppStore.getState().setup, keptInputVat, `تعديل فاتورة الشراء${inv.supplierInvoiceNumber ? ` ${inv.supplierInvoiceNumber}` : ''}`)
         const periodExpenseTotal = periodExpenses.reduce((sum, expense) => sum + expense.amountMinor, 0)
         const editedSupplierDue = grandTotal + keptInputVat + periodExpenseTotal
@@ -21715,7 +21715,7 @@ export const useRawDataStore = create<DataState>()(
         const labels = lines.map((line) => `${line.make} ${line.model} ${line.year} (${line.plateOrVin})`)
         const invoiceId = nextId(state.carPurchaseInvoices)
         const invoiceNumber = `CPI-${String(invoiceId).padStart(4, '0')}`
-        // البند 3 (الفجوة 7): الجزء «القابل للخصم» لا يُقيَّد على 2102 لمنشأة غير مؤهلة — يُرسمل كله (taxRecoverable=false) أو يُرفض
+        // البند 6 (الفجوة 7): الجزء «القابل للخصم» لا يُقيَّد على 2102 لمنشأة غير مؤهلة — يُرسمل كله (taxRecoverable=false) أو يُرفض
         assertInputTaxRecoverable(useAppStore.getState().setup, totals.recoverableTaxMinor, `فاتورة شراء السيارات ${invoiceNumber}`)
         const entryId = nextId(state.journal)
         const entryLines = buildCarPurchaseInvoiceEntry({ totals, labels, paidMinor, treasury, supplierLabel: supplier?.nameAr })
