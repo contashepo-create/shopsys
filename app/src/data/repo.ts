@@ -204,6 +204,23 @@ function checkedOpeningEffectiveDate(value: string | undefined, fallback: string
   return date
 }
 
+/**
+ * البند 7 (متابعة 2) — حارس «تاريخ الترحيل لا يكون في المستقبل» المشترك.
+ * المسح الشامل لمصادر الترحيل (gap #5 في مراجعة المشاريع والضريبة) أثبت بالتجربة أن خمسة مسارات
+ * تقبل تاريخاً مستقبلياً وترحّل القيد به: القيد اليدوي، استبعاد أصل، سداد استحقاق مصروف شراء،
+ * تكلفة مشروع، والتصنيع. القيد المستقبلي لا تراه التقارير (date <= to) ولا كشوف الأطراف ولا
+ * ميزان المراجعة، فيظهر النظام «متوازناً» بينما المال خرج أو دخل فعلاً — والمالك يُقال له «ثُبّت ✓».
+ * المستند الذي وقع فعلاً يُرحَّل بتاريخ وقوعه (اليوم أو قبله)؛ ما لم يقع لا يُرحَّل.
+ * السنة المقفلة يغطيها ledgerGuard/الحارس المحلي في كل مسار، وهذا الحارس يكملها بمنع المستقبل فقط.
+ */
+function assertPostingDateNotFuture(label: string, date: string): void {
+  if (!isValidExpiryDate(date)) throw new Error(`${label} غير صالح — استخدم تاريخاً تقويمياً بصيغة YYYY-MM-DD`)
+  const today = todayLocalIso()
+  if (date > today) {
+    throw new Error(`${label} لا يكون في المستقبل (${date} بعد اليوم ${today}) — الترحيل بتاريخ الوقوع: اليوم أو قبله؛ صحّح التاريخ`)
+  }
+}
+
 export interface Warehouse {
   id: number
   nameAr: string
@@ -8555,6 +8572,8 @@ export const useRawDataStore = create<DataState>()(
         if (state.journal.some(row => row.sourceType === 'purchase_expense_cancel' && row.sourceId === args.payableId)) throw new Error('استحقاق هذا المصروف ملغى — لا يمكن إصدار سند سداده')
         const payable = state.purchaseExpensePayables.find((row) => row.id === args.payableId)
         if (!payable) throw new Error('استحقاق المصروف غير موجود')
+        // البند 7 (متابعة 2): سداد الاستحقاق يُرحَّل بتاريخ الوقوع — لا مستقبل
+        assertPostingDateNotFuture('تاريخ سداد الاستحقاق', args.date)
         const remaining = payable.amountMinor - payable.paidMinor - (payable.cancelledMinor ?? 0)
         if (!Number.isInteger(args.amountMinor) || args.amountMinor <= 0 || args.amountMinor > remaining) throw new Error('مبلغ سداد الاستحقاق غير صالح')
         if (!state.treasuries.some((row) => row.code === args.treasury)) throw new Error('الخزينة/البنك غير موجود')
@@ -12592,6 +12611,8 @@ export const useRawDataStore = create<DataState>()(
           const branchYears = fiscalYearsForBranch(appState.fiscalYears, branchContext?.id ?? null, Boolean(branchContext?.isMain))
           const closed = dateInClosedYear(args.date, branchYears)
           if (closed) throw new Error(`التاريخ ${args.date} داخل السنة المالية المقفلة «${closed.nameAr}» — لا قيود في فترة مقفلة`)
+          // البند 7 (متابعة 2): القيد اليدوي كان يقبل تاريخاً مستقبلياً — يُرحَّل بتاريخ الوقوع فقط
+          assertPostingDateNotFuture('تاريخ القيد اليدوي', args.date)
         }
         const meaningful = args.lines.filter((l) => l.debit !== 0 || l.credit !== 0)
         const entryId = nextId(state.journal)
@@ -19573,6 +19594,8 @@ export const useRawDataStore = create<DataState>()(
         const project = branchState.projects.find((p) => p.id === args.projectId)
         if (!project) throw new Error('المشروع غير موجود في هذا الفرع')
         if (project.status === 'completed') throw new Error('المشروع مقفل — لا تكاليف جديدة عليه')
+        // البند 7 (متابعة 2): تكلفة المشروع تُرحَّل بتاريخ الوقوع — لا مستقبل (كل مسارات الدفع)
+        if (args.date) assertPostingDateNotFuture('تاريخ تكلفة المشروع', args.date)
         assertProjectOperationalRunning(project)
         if (args.costCenterId != null && !branchState.costCenters.some((center) => center.id === args.costCenterId && center.isActive)) throw new Error('مركز التكلفة العام غير موجود أو غير نشط')
         // دعم فاتورة مصروفات متعددة البنود (شامل/غير شامل/بدون ضريبة) مع توافق كامل مع البند المفرد
@@ -20872,6 +20895,8 @@ export const useRawDataStore = create<DataState>()(
         const now = localIsoTimestamp()
         const productionDate = args.date || now.slice(0, 10)
         if (!/^\d{4}-\d{2}-\d{2}$/.test(productionDate)) throw new Error('تاريخ التصنيع غير صالح')
+        // البند 7 (متابعة 2): التصنيع يُرحَّل بتاريخ الوقوع — لا مستقبل (القيد وتاريخ التشغيلة)
+        assertPostingDateNotFuture('تاريخ التصنيع', productionDate)
         const entryId = nextId(state.journal)
         const orderId = nextId(state.productionOrders)
         const orderNumber = `PRD-${String(orderId).padStart(4, '0')}`
@@ -22678,6 +22703,8 @@ export const useRawDataStore = create<DataState>()(
         const preview = assetDisposalPreview(asset, proceeds)
         const now = localIsoTimestamp()
         const date = args.date ?? now.slice(0, 10)
+        // البند 7 (متابعة 2): الاستبعاد يُرحَّل بتاريخ الوقوع — لا مستقبل (يحدد أيضاً تاريخ آخر إهلاك)
+        assertPostingDateNotFuture('تاريخ الاستبعاد', date)
         const entryId = nextId(state.journal)
         const entry: JournalEntry = {
           id: entryId,

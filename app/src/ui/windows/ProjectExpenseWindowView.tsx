@@ -375,7 +375,7 @@ export function ProjectExpenseWindowView() {
 
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         <Field label="التاريخ">
-          <input type="date" value={date} onChange={(e) => { setDate(e.target.value); touch() }} className={inputCls} data-expense-date />
+          <input type="date" max={todayLocalIso()} value={date} onChange={(e) => { setDate(e.target.value); touch() }} className={inputCls} data-expense-date />
         </Field>
         <Field label="رقم فاتورة/إيصال مرجعي">
           <input value={invoiceRef} onChange={(e) => { setInvoiceRef(e.target.value); touch() }} className={inputCls} placeholder="مثال: INV-8821" dir="ltr" />
