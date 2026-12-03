@@ -1380,10 +1380,15 @@ export function ProjectsPage() {
       <Modal open={!!viewingLive} onClose={() => setViewing(null)} title={viewingLive ? `${viewingLive.code} — ${viewingLive.nameAr}` : ''} wide>
         {viewingLive && <div className="text-xs text-slate-500 space-y-1"><p><CustomerProfileSummary profile={customers.find(customer => customer.id === viewingLive.clientId)} /></p><p><DocumentContactSummary history={viewingLive.customerContactHistory} customerId={viewingLive.clientId} /></p></div>}
         {viewingLive && <ProjectClosureReview project={viewingLive} date={todayLocalIso()} extracts={projectExtracts} drafts={projectExtractDrafts} orders={changeOrders} context={{ advances: clientAdvances, tasks: projectTasks, subContracts, custodyFiles }} />}
-        {viewingLive && !profit && <p role="alert" className="text-amber-700">يلزم مراجعة المستخلصات وتحصيلات المحتجز وتكاليف المشروع ومرتجعات الشراء أو توزيعات الرواتب وقيودها قبل عرض الربحية.</p>}
+        {viewingLive && !profit && <p role="alert" className="text-amber-700">يلزم مراجعة المستخلصات وتحصيلات المحتجز وتكاليف المشروع ومرتجعات الشراء أو توزيعات الرواتب وقيودها — أو فاتورة بيع إضافية مربوطة بالمشروع لا تطابق قيدها — قبل عرض الربحية.</p>}
         {viewingLive && profit && (
           <div className="space-y-4 text-sm">
             <p className="text-amber-700 text-xs">الربحية تشمل توزيعات قسائم 5102 المثبتة فقط؛ لا تشمل المسير المجمّع أو القسائم بلا توزيع. راجع اكتمال الرواتب قبل الاعتماد.</p>
+            {profit.additionalSalesCount > 0 && (
+              <p data-project-additional-sales className="text-xs text-slate-600" title="الإيراد من حسابات 4xxx والتكلفة من 5xxx في قيود الفواتير الإضافية ومرتجعاتها — بعد مطابقة 4101/4102 و5101 بمستنداتها بالقرش">
+                تشمل البطاقة {profit.additionalSalesCount} فاتورة بيع إضافية مربوطة بالمشروع{profit.additionalReturnsCount > 0 ? ` و${profit.additionalReturnsCount} مرتجعاً لها` : ''}: إيراد {fmt(profit.additionalRevenueMinor)} وتكلفة {fmt(profit.additionalCostMinor)} — من قيودها بعد مطابقتها بمستنداتها. أي فاتورة أو مرتجع لا يطابق قيده يوقف البطاقة برسالة محددة.
+              </p>
+            )}
             <div className="flex justify-end gap-2">
               <Btn variant="ghost" data-project-customer-preview onClick={() => previewProject(viewingLive.id)}><Printer size={14} /> معاينة وطباعة بيان المشروع</Btn>
               <Btn variant="ghost" data-project-new-invoice onClick={() => {
@@ -1404,8 +1409,8 @@ export function ProjectsPage() {
               }} title="فاتورة بيع كاملة بنافذة الفاتورة المتقدمة — مربوطة بهذا المشروع ومعبأة ببنود جدول الكميات وعميله"><ShoppingCart size={14} /> فاتورة بيع لهذا المشروع</Btn>
             </div>
             <div className="grid grid-cols-4 gap-2 text-center">
-              <div className="rounded-xl bg-emerald-500/10 p-3"><div className="text-[11px] text-slate-500">المستخلصات</div><div className="font-black text-emerald-600">{fmt(profit.extractedMinor)}</div></div>
-              <div className="rounded-xl bg-rose-500/10 p-3"><div className="text-[11px] text-slate-500">التكاليف</div><div className="font-black text-rose-600">{fmt(profit.costsMinor)}</div></div>
+              <div className="rounded-xl bg-emerald-500/10 p-3"><div className="text-[11px] text-slate-500">المستخلصات{profit.additionalSalesCount > 0 ? ' + فواتير إضافية' : ''}</div><div className="font-black text-emerald-600">{fmt(profit.extractedMinor + profit.additionalRevenueMinor)}</div>{profit.additionalSalesCount > 0 && <div className="text-[10px] text-slate-400">مستخلصات {fmt(profit.extractedMinor)} · إضافيات {fmt(profit.additionalRevenueMinor)}</div>}</div>
+              <div className="rounded-xl bg-rose-500/10 p-3"><div className="text-[11px] text-slate-500">التكاليف{profit.additionalSalesCount > 0 ? ' + تكلفة الإضافيات' : ''}</div><div className="font-black text-rose-600">{fmt(profit.costsMinor + profit.additionalCostMinor)}</div>{profit.additionalSalesCount > 0 && <div className="text-[10px] text-slate-400">مشروع {fmt(profit.costsMinor)} · إضافيات {fmt(profit.additionalCostMinor)}</div>}</div>
               <div className="rounded-xl bg-orange-500/10 p-3"><div className="text-[11px] text-slate-500">الربح ({profit.marginPercent}٪)</div><div className={`font-black ${profit.profitMinor >= 0 ? 'text-emerald-600' : 'text-rose-600'}`}>{fmt(profit.profitMinor)}</div></div>
               <div className="rounded-xl bg-amber-500/10 p-3"><div className="text-[11px] text-slate-500">محتجز قائم</div><div className="font-black text-amber-600">{fmt(profit.retentionHeldMinor)}</div></div>
             </div>

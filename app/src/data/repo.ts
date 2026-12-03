@@ -55,6 +55,7 @@ import { buildReceiptVoucherEntry, buildPaymentVoucherEntry, buildTransferEntry,
 import { buildInterBranchTransferLines, INTERBRANCH_PAYABLE, INTERBRANCH_RECEIVABLE } from '../core/branchAccounting.ts'
 import { STANDARD_COA, accountNature, buildReversalLines, assertBalanced, type JournalLine } from '../core/ledger.ts'
 import { FinancialDataReviewError } from '../core/financialDataReview.ts'
+import { projectAdditionalSales, type ProjectAdditionalSales } from '../core/projectAdditionalSales.ts'
 import { assertFinancialEntityProfiles, financialEntityBasis, type FinancialEntityInput, type FinancialEntityProfile } from '../core/financialEntities.ts'
 import { assertJournalIntegrity, normalizeJournalDates } from '../core/ledgerGuard.ts'
 import { SOURCE_REFERENCE_COLLECTIONS } from '../core/sourceTypes.ts'
@@ -3214,6 +3215,12 @@ interface DataState {
   getRemainingRetention: (projectId: number) => number
   /** ربحية مشروع محسوبة من مستخلصاته وتكاليفه */
   getProjectProfit: (projectId: number) => ProjectProfit
+  /**
+   * صافي إيراد/تكلفة الفواتير البيع الإضافية المرتبطة بالمشروع ومرتجعاتها — **من الدفتر** بعد مطابقة كل
+   * مستند بقیده (4101/4102 و5101 بالقرش)؛ يرمي FinancialDataReviewError برسالة محددة عند أول مستند لا يطابق.
+   * البند 2: كانت أي فاتورة إضافية تحجب الربح كلياً.
+   */
+  getProjectAdditionalSales: (projectId: number) => ProjectAdditionalSales
   /** حارس فوترة المشروع (النموذج أ): عقد فعلي/مستخلَص/موثَّق/متاح الآن — لوحة نافذة الفاتورة */
   getProjectBillingGuard: (projectId: number) => ProjectBillingGuard
   /** تفصيل مستندات التكلفة حسب المصدر؛ لا يثبت بمفرده مطابقة صافي 5110 بالدفتر. */
@@ -19841,15 +19848,21 @@ export const useRawDataStore = create<DataState>()(
           saleReturns: state.saleReturns.filter((r) => invoiceIds.has(r.saleId)),
         })
       },
+      getProjectAdditionalSales: (projectId) => {
+        const state = getBranchScopedDataState(get())
+        if (!state.projects.find((p) => p.id === projectId)) throw new Error('المشروع غير موجود')
+        return projectAdditionalSales(projectId, state.sales, state.saleReturns, customerReviewJournal(get()))
+      },
       getProjectProfit: (projectId) => {
         const raw = get(), state = getBranchScopedDataState(raw)
         const project = state.projects.find((p) => p.id === projectId)
         if (!project) throw new Error('المشروع غير موجود')
-        // البطاقة تحسب صافي المستخلصات لا إيراد/تكلفة فواتير البيع الإضافية؛
-        // لا تعرض رقماً ناقصاً كربح المشروع ولا تستنتج من الفاتورة وحدها.
-        if (raw.sales.some(sale => sale.projectId === projectId && sale.projectBilling !== 'documentation')) throw new FinancialDataReviewError('ربح المشروع', 'فواتير المشروع الإضافية وتكاليفها لا تدخل حساب الربحية الحالي؛ يلزم مطابقة قيودها ومرتجعاتها قبل عرض الربح')
+        // البطاقة تحسب صافي المستخلصات **وصافي الفواتير البيع الإضافية ومرتجعاتها من الدفتر** بعد مطابقة كل
+        // مستند بقیده (`projectAdditionalSales`)؛ ما لا يطابق قيده يوقف البطاقة برسالة محددة — لا رقم ناقص.
+        // (البند 2: كانت أي فاتورة إضافية تحجب الربح كلياً مع أن حارس السقف يحسبها ضمن العقد.)
         const projectExtracts = state.projectExtracts.filter(e => e.projectId === projectId)
         const journal = customerReviewJournal(get())
+        const additional = get().getProjectAdditionalSales(projectId)
         for (const extract of projectExtracts) assertProjectExtractOriginalIntegrity(extract, journal)
         assertProjectExtractRefundIntegrity(projectExtracts, journal)
         const { released } = checkedProjectRetention(get(), projectId)
@@ -19875,6 +19888,7 @@ export const useRawDataStore = create<DataState>()(
           state.projectExtracts.filter((e) => e.projectId === projectId).map((e) => ({ grossMinor: netProjectExtractTotals(e).grossMinor, retentionMinor: e.totals.retentionMinor - creditedProjectRetention(e) })),
           costs,
           released,
+          additional,
         )
       },
 
@@ -21310,12 +21324,14 @@ export const useRawDataStore = create<DataState>()(
         const project = state.projects.find((p) => p.id === projectId)
         if (!project) throw new Error('المشروع غير موجود')
         const contractMinor = effectiveContractValue(project.contractValueMinor, state.changeOrders.filter((o) => o.projectId === projectId))
-        // الربحية المتحقَّق منها تشمل صافي إشعارات المستخلص وتوزيعات الرواتب
-        // المثبتة، وتتوقف للمراجعة عند وجود فواتير إضافية غير مشمولة في الربح.
+        // الربحية المتحقَّق منها تشمل صافي إشعارات المستخلص وتوزيعات الرواتب المثبتة
+        // **وصافي الفواتير الإضافية ومرتجعاتها** (من الربح نفسه بعد مطابقتها بالدفتر — لا تُضاف مرة ثانية من
+        // حارس السقف)، وتتوقف للمراجعة عند فاتورة إضافية لا تطابق قيدها.
         const profit = get().getProjectProfit(projectId)
-        const billing = get().getProjectBillingGuard(projectId)
-        const billedMinor = addMinor(profit.extractedMinor, billing.extraInvoicedNetMinor)
-        const costsMinor = profit.costsMinor
+        // حارس أساس فوترة الكميات كان يُفحص ضمن getProjectBillingGuard (الذي لم يعد يُقرأ هنا) — يبقى فحصه.
+        assertQuantityCreditBillingBasis(get(), projectId)
+        const billedMinor = addMinor(profit.extractedMinor, profit.additionalRevenueMinor)
+        const costsMinor = addMinor(profit.costsMinor, profit.additionalCostMinor)
         const explicitBudget = state.projectBudgets.filter((b) => b.projectId === projectId).reduce((s, b) => addMinor(s, b.amountMinor), 0)
         const projBoq = state.boqItems.filter((b) => b.projectId === projectId)
         const estCostBudget = projBoq.reduce((s, b) => addMinor(s, Math.round(b.qty * b.estCostMinor)), 0)

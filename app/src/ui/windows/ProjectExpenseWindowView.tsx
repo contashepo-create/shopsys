@@ -367,8 +367,8 @@ export function ProjectExpenseWindowView() {
       {selectedProject && selectedProjectProfit && (
         <div className="grid grid-cols-2 gap-2 rounded-xl border border-orange-500/25 bg-orange-500/5 p-3 text-center text-[12px] sm:grid-cols-4" data-expense-project-summary>
           <div><span className="block text-[10.5px] text-slate-500">قيمة العقد</span><b>{fmt(selectedProject.contractValueMinor)} {cur.symbol}</b></div>
-          <div><span className="block text-[10.5px] text-slate-500">المستخلصات الصادرة ({completionPct}٪ منجز)</span><b className="text-emerald-600">{fmt(selectedProjectProfit.extractedMinor)} {cur.symbol}</b></div>
-          <div><span className="block text-[10.5px] text-slate-500">التكاليف المسجلة سابقاً</span><b className="text-rose-600">{fmt(selectedProjectProfit.costsMinor)} {cur.symbol}</b></div>
+          <div><span className="block text-[10.5px] text-slate-500">المستخلصات{selectedProjectProfit.additionalSalesCount > 0 ? ' + فواتير إضافية' : ' الصادرة'} ({completionPct}٪ منجز)</span><b className="text-emerald-600">{fmt(selectedProjectProfit.extractedMinor + selectedProjectProfit.additionalRevenueMinor)} {cur.symbol}</b></div>
+          <div><span className="block text-[10.5px] text-slate-500">التكاليف{selectedProjectProfit.additionalSalesCount > 0 ? ' + تكلفة الإضافيات' : ' المسجلة سابقاً'}</span><b className="text-rose-600">{fmt(selectedProjectProfit.costsMinor + selectedProjectProfit.additionalCostMinor)} {cur.symbol}</b></div>
           <div><span className="block text-[10.5px] text-slate-500">ربح المشروع الحالي</span><b className={selectedProjectProfit.profitMinor >= 0 ? 'text-emerald-600' : 'text-rose-600'}>{fmt(selectedProjectProfit.profitMinor)} {cur.symbol}</b></div>
         </div>
       )}

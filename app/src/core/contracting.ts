@@ -290,21 +290,31 @@ export function buildRetentionReleaseEntry(amountMinor: Minor, label: string, tr
 
 export interface ProjectProfit {
   extractedMinor: Minor // إجمالي المستخلصات (قيمة الأعمال)
+  /** صافي إيراد الفواتير البيع الإضافية المرتبطة بالمشروع ومرتجعاتها — من الدفتر بعد مطابقة كل مستند بقيدة */
+  additionalRevenueMinor: Minor
   costsMinor: Minor
+  /** تكلفة الفواتير الإضافية (5101 والمصروفات الداخلية لها) ومرتجعاتها — من الدفتر؛ منفصلة عن تكاليف المشروع */
+  additionalCostMinor: Minor
+  additionalSalesCount: number
+  additionalReturnsCount: number
   costsByKind: Record<CostKind, Minor>
-  profitMinor: Minor
-  marginPercent: number // هامش الربح ٪ من المستخلصات
-  progressPercent: number // نسبة الإنجاز = المستخلصات ÷ قيمة العقد
+  profitMinor: Minor // المستخلصات + إيراد الإضافيات − التكاليف − تكلفة الإضافيات
+  marginPercent: number // هامش الربح ٪ من إجمالي الإيراد (المستخلصات + الإضافيات)
+  progressPercent: number // نسبة الإنجاز = المستخلصات ÷ قيمة العقد (الإضافيات لا تُعدّ إنجاز أعمال)
   retentionHeldMinor: Minor // محتجزات لم يُفرج عنها بعد
 }
+
+/** الفواتير الإضافية المدرَجة في الربح — ناتج `projectAdditionalSales` المطابَق بالدفتر؛ غيابه = لا إضافيات. */
+export interface ProjectProfitAdditional { revenueMinor: Minor; costMinor: Minor; salesCount: number; returnsCount: number }
 
 export function projectProfit(
   project: Pick<Project, 'contractValueMinor'>,
   extracts: readonly { grossMinor: Minor; retentionMinor: Minor }[],
   costs: readonly { kind: CostKind; amountMinor: Minor }[],
   releasedRetentionMinor: Minor,
+  additional?: ProjectProfitAdditional | null,
 ): ProjectProfit {
-  let extracted: number, retained: number, total = 0, profit: number
+  let extracted: number, retained: number, total = 0, profit: number, revenue = 0, additionalCost = 0
   const byKind: Record<CostKind, Minor> = { materials: 0, labor: 0, equipment: 0, subcontract: 0, other: 0 }
   try {
     extracted = extracts.reduce((a, e) => addMinor(a, e.grossMinor), 0)
@@ -314,17 +324,23 @@ export function projectProfit(
       byKind[c.kind] = addMinor(byKind[c.kind], c.amountMinor)
       total = addMinor(total, c.amountMinor)
     }
-    profit = addMinor(extracted, -total)
+    revenue = addMinor(extracted, additional?.revenueMinor ?? 0)
+    additionalCost = additional?.costMinor ?? 0
+    profit = addMinor(addMinor(revenue, -total), -additionalCost)
     addMinor(retained, -releasedRetentionMinor)
   } catch {
     throw new FinancialDataReviewError('تكاليف وربحية المشروع', 'قيمة غير صحيحة أو مجموع خارج النطاق الآمن')
   }
   return {
     extractedMinor: extracted,
+    additionalRevenueMinor: additional?.revenueMinor ?? 0,
     costsMinor: total,
+    additionalCostMinor: additionalCost,
+    additionalSalesCount: additional?.salesCount ?? 0,
+    additionalReturnsCount: additional?.returnsCount ?? 0,
     costsByKind: byKind,
     profitMinor: profit,
-    marginPercent: extracted > 0 ? Math.round((profit / extracted) * 1000) / 10 : 0,
+    marginPercent: revenue > 0 ? Math.round((profit / revenue) * 1000) / 10 : 0,
     progressPercent: project.contractValueMinor > 0 ? Math.min(100, Math.round((extracted / project.contractValueMinor) * 1000) / 10) : 0,
     retentionHeldMinor: Math.max(0, retained - releasedRetentionMinor),
   }
@@ -360,8 +376,9 @@ export function projectReportCard(
   releasedRetentionMinor: Minor,
   orders: readonly ChangeOrder[],
   advances: readonly { amountMinor: Minor; recoveredMinor: Minor }[],
+  additional?: ProjectProfitAdditional | null,
 ): ProjectReportCard {
-  const base = projectProfit(project, extracts, costs, releasedRetentionMinor)
+  const base = projectProfit(project, extracts, costs, releasedRetentionMinor, additional)
   const pending = orders.filter((o) => o.status === 'draft').reduce((a, o) => a + o.amountMinor, 0)
   const received = advances.reduce((a, x) => a + x.amountMinor, 0)
   const recovered = advances.reduce((a, x) => a + x.recoveredMinor, 0)
