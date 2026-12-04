@@ -65,7 +65,7 @@ export const LAYERS = [
     numeral: '⑥',
     title: 'مطابقة التقارير بالدفتر',
     question: 'هل ميزان المراجعة وقائمة الدخل والمركز المالي والإقرار والكشوف تطابق الدفتر بالقرش؟',
-    scripts: ['verify_reports_reconcile.mjs', 'verify_vat_report_eligibility.mjs', 'verify_vat_opening_reconciliation.mjs'],
+    scripts: ['verify_reports_reconcile.mjs', 'verify_vat_report_eligibility.mjs', 'verify_vat_opening_reconciliation.mjs', 'verify_report_period_boundary.mjs'],
     minChecks: 40,
     closes: 'الحساب الصحيح والعرض الخاطئ: تقرير يخالف الدفتر الذي بُني منه',
   },
