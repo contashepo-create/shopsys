@@ -10,7 +10,7 @@ import { useDataStore } from '../../data/repo.ts'
 import { useAppStore } from '../../stores/app.store.ts'
 import { getCountry } from '../../core/countries.ts'
 import { formatMinor, toMinor } from '../../core/money.ts'
-import { assetsReport, assetDisposalPreview, depreciationSchedule, nextDepreciationMonth, ASSET_FUNDING_LABELS, ASSET_DISPOSAL_LABELS, type AssetFunding, type AssetDisposalMode } from '../../core/assets.ts'
+import { assetsReport, assetsLedgerReconciliation, assetDisposalPreview, depreciationSchedule, nextDepreciationMonth, ASSET_FUNDING_LABELS, ASSET_DISPOSAL_LABELS, type AssetFunding, type AssetDisposalMode } from '../../core/assets.ts'
 import { Btn, Field, inputCls, Modal, useToast, EmptyState } from '../components/ui.tsx'
 import { TreasuryPicker } from '../components/TreasuryPicker.tsx'
 import { DocSection, DocOutcome } from '../components/DocSection.tsx'
@@ -28,6 +28,8 @@ export function AssetsPage() {
   const fmt = (m: number) => formatMinor(m, cur, false)
 
   const report = useMemo(() => assetsReport(assets), [assets])
+  /* AUDIT-006 (الجزء الباقي): مطابقة السجل بالدفتر 1201/1202 — الفرق بلا أصل فردي يُعلَّم ولا يُخمَّن */
+  const recon = useMemo(() => assetsLedgerReconciliation(assets, journal), [assets, journal])
   const nowMonth = localIsoTimestamp().slice(0, 7)
   const dueCount = assets.filter(
     (a) => a.monthsDepreciated < a.lifeMonths && nextDepreciationMonth(a.purchaseMonth, a.monthsDepreciated) <= nowMonth,
@@ -181,6 +183,19 @@ export function AssetsPage() {
           <Btn onClick={openNew}><span className="flex items-center gap-1.5"><Plus size={15} /> أصل جديد</span></Btn>
         </div>
       </div>
+
+      {recon.divergent && (
+        <div role="alert" data-testid="assets-ledger-reconciliation" className="anim-up rounded-xl border border-amber-300 bg-amber-50 dark:bg-amber-900/20 dark:border-amber-700 px-4 py-3 text-[11.5px] leading-relaxed text-amber-900 dark:text-amber-100">
+          <b>⚠ مطابقة سجل الأصول بالدفتر (1201/1202):</b>{' '}
+          {recon.unassignedCostMinor !== 0 && (
+            <>رصيد «أصول ومعدات» (1201) في الدفتر <b>{fmt(recon.ledgerCostMinor)}</b> ≠ تكلفة الأصول القائمة المسجّلة <b>{fmt(recon.registeredCostMinor)}</b> — فرق <b>{fmt(recon.unassignedCostMinor)}</b> بلا أصل فردي (رصيد افتتاحي/قيد يدوي): لا يظهر في هذا التقرير ولا يُهلك. </>
+          )}
+          {recon.unassignedAccumulatedMinor !== 0 && (
+            <>رصيد «مجمع الإهلاك» (1202) في الدفتر <b>{fmt(recon.ledgerAccumulatedMinor)}</b> ≠ مجمع إهلاك الأصول القائمة <b>{fmt(recon.registeredAccumulatedMinor)}</b> — فرق <b>{fmt(recon.unassignedAccumulatedMinor)}</b>. </>
+          )}
+          سجّل الأصول فردياً من «أصل جديد» أو عالج الفرق بقيد تسوية؛ لا يُخمَّن ولا يُوزَّع تلقائياً.
+        </div>
+      )}
 
       {assets.length === 0 ? (
         <div className="rounded-2xl bg-white dark:bg-card-dark border border-slate-200 dark:border-slate-800">

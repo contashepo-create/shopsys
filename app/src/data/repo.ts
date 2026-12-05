@@ -51,7 +51,7 @@ import { validatePriceList, validateCategoryRule, resolvePrice, type PriceList, 
 import { validatePromotion, promotionCartLines, promotionActiveOn, lossLeaderApprovedItems, promotionBelowCost, type Promotion, type PromotionInput } from '../core/promotions.ts'
 import { validateProvider, splitCoverage, buildInsuredEntry, buildClaimSettlementEntry, insuredPartialAmounts, type InsuranceProvider, type InsuranceClaim } from '../core/insurance.ts'
 import { variantKey, undistributedQty, hasVariantStock, validateVariantAssignment, planVariantDeduction, validatePurchaseVariantBreakdown, applyPurchaseVariantBreakdown, type VariantStock, type VariantBreakdownLine } from '../core/variants.ts'
-import { buildReceiptVoucherEntry, buildPaymentVoucherEntry, buildTransferEntry, validateManualEntry, type VoucherKind, type TreasuryAccount } from '../core/accounting.ts'
+import { buildReceiptVoucherEntry, buildPaymentVoucherEntry, buildTransferEntry, validateManualEntry, LOCKED_CONTROL_ACCOUNTS, type VoucherKind, type TreasuryAccount } from '../core/accounting.ts'
 import { buildInterBranchTransferLines, INTERBRANCH_PAYABLE, INTERBRANCH_RECEIVABLE } from '../core/branchAccounting.ts'
 import { STANDARD_COA, accountNature, buildReversalLines, assertBalanced, type JournalLine } from '../core/ledger.ts'
 import { FinancialDataReviewError } from '../core/financialDataReview.ts'
@@ -11611,7 +11611,11 @@ export const useRawDataStore = create<DataState>()(
         if (args.kind === 'account') {
           const acc = STANDARD_COA.find((a) => a.code === String(args.refId))
           if (!acc || !acc.isPostable) errors.push('الحساب غير موجود أو غير قابل للترحيل')
+          // AUDIT-006 (الجزء الباقي): حسابات المراقبة المقفلة (AUDIT-011 — دفترها المساعد مستندي بالكامل:
+          // الشيكات/العهد/العمولات/المستحق بين الفروع) تُقبل هنا رصيداً إجمالياً فيختفي من سجلها وتقريرها
+          // وتبقى في الدفتر وحده — نفس مبدأ القيد اليدوي: تُرفض وتُرشد للمستند.
           else if (acc.systemKey && OPENING_COVERED_SYSTEM_KEYS.has(acc.systemKey)) errors.push('هذا الحساب له نوع افتتاحي مخصص (عملاء/موردون/سلف/مخزون/خزائن/رأس المال) — سجّله من تبويبه')
+          else if (LOCKED_CONTROL_ACCOUNTS[String(args.refId)]) errors.push(`«${acc.nameAr}» حساب مراقبة يتغذى من دفتره المساعد — لا رصيد افتتاحي إجمالي عليه: ${LOCKED_CONTROL_ACCOUNTS[String(args.refId)]}؛ سجّل العناصر المنتقلة بمستنداتها`)
         }
         if (errors.length) throw new Error(errors.join(' — '))
 

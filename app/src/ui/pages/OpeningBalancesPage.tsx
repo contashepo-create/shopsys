@@ -16,6 +16,7 @@ import { useAppStore } from '../../stores/app.store.ts'
 import { getCountry } from '../../core/countries.ts'
 import { formatMinor, toMinor } from '../../core/money.ts'
 import { openingKey, summarizeOpeningBalances, OPENING_COVERED_SYSTEM_KEYS, type OpeningKind } from '../../core/openingBalances.ts'
+import { LOCKED_CONTROL_ACCOUNTS } from '../../core/accounting.ts'
 import { STANDARD_COA, accountNature } from '../../core/ledger.ts'
 /** حساب ضريبة القيمة المضافة المستحقة — رصيده الافتتاحي له تلميح خاص (تسوية الحساب في تقرير الضريبة). */
 const VAT_PAYABLE_CODE = '2102'
@@ -75,7 +76,8 @@ export function OpeningBalancesPage() {
     if (tab === 'account') {
       // كل حساب قابل للترحيل بلا نوع افتتاحي مخصص وبلا رأس المال (الطرف المقابل)
       return STANDARD_COA
-        .filter((a) => a.isPostable && !(a.systemKey && OPENING_COVERED_SYSTEM_KEYS.has(a.systemKey)) && a.code !== '3101' && a.code !== '3102')
+        // AUDIT-006: حسابات المراقبة المقفلة (1106/1108/2116/1114/2118) لا تُعرض أصلاً — المستودع يرفض رصيداً إجمالياً عليها
+        .filter((a) => a.isPostable && !(a.systemKey && OPENING_COVERED_SYSTEM_KEYS.has(a.systemKey)) && a.code !== '3101' && a.code !== '3102' && !LOCKED_CONTROL_ACCOUNTS[a.code])
         .map((a) => ({
           refId: a.code as string | number,
           nameAr: `${a.code} — ${a.nameAr}`,
