@@ -15,6 +15,7 @@ import {
   buildProjectExpenseLedger,
   PROJECT_EXPENSE_LEDGER_HEADERS,
   projectExpenseLedgerExportRows,
+  projectCostCreditorLabel,
   type ProjectCostLike,
 } from '../../core/projectExpenseLedger.ts'
 import { sheetsToExcelXml, sheetToCsv, downloadTextFile, exportFileName, type ExportSheet } from '../../core/fullExport.ts'
@@ -37,7 +38,7 @@ export function ProjectExpenseLedgerCard(props: {
   title?: string
 }) {
   const toast = useToast()
-  const { suppliers, treasuries, custodyFiles, boqItems, journal } = useDataStore()
+  const { suppliers, treasuries, custodyFiles, boqItems, journal, purchases, subContracts, subCertificates } = useDataStore()
   const { setup } = useAppStore()
   const cur = getCountry(setup.countryCode ?? 'EG')!.currency
   const fmt = (m: number) => formatMinor(m, cur, false)
@@ -48,7 +49,15 @@ export function ProjectExpenseLedgerCard(props: {
     custodyLabel: (fileId) => { const f = custodyFiles.find((x) => x.id === fileId); return f ? `عهدة ${f.fileNumber}` : 'عهدة موظف' },
     boqLabel: (id) => { const b = boqItems.find((x) => x.id === id); return b ? `${b.code} — ${b.descriptionAr}` : '' },
     journalEntryNumber: (entryId) => journal.find((e) => e.id === entryId)?.entryNumber ?? entryId,
-  }), [props.costs, suppliers, treasuries, custodyFiles, boqItems, journal])
+    // أعمدة الضريبة والسداد من قيد المستند في الدفتر (الطبقة ⑥) — لا من لقطة المستند
+    journalEntry: (entryId) => journal.find((e) => e.id === entryId),
+    payAccounts: treasuries.map((t) => t.code),
+    // الجهة الدائنة للمستندات التي لا تحمل المورد (فاتورة شراء مربوطة/شهادة باطن) — من مصدر القيد
+    creditorLabel: (entryId) => projectCostCreditorLabel(journal.find((e) => e.id === entryId), {
+      purchases, subContracts, subCertificates,
+      supplierName: (id) => (id == null ? '—' : suppliers.find((s) => s.id === id)?.nameAr ?? `#${id}`),
+    }),
+  }), [props.costs, suppliers, treasuries, custodyFiles, boqItems, journal, purchases, subContracts, subCertificates])
 
   const exportSheet = (): ExportSheet => ({
     nameAr: 'مصروفات المشروع التفصيلية',
@@ -113,7 +122,7 @@ export function ProjectExpenseLedgerCard(props: {
           <h3 className="text-[13px] font-black text-slate-700 dark:text-slate-100">{props.title ?? 'كشف المصروفات التفصيلي — سطر لكل بند'}</h3>
           <p className="text-[11px] font-bold text-slate-400">كشف مستندات 5110 فقط؛ لا يتضمن توزيع رواتب 5102 أو مرتجعات الشراء.</p>
           <p className="text-[11px] font-bold text-slate-400">
-            {t.docsCount} مستند · {t.linesCount} بند · الصافي {fmt(t.netMinor)} · الضريبة {fmt(t.vatMinor)} · الإجمالي {fmt(t.grossMinor)} · المدفوع {fmt(t.paidMinor)} · الآجل {fmt(t.dueMinor)}
+            {t.docsCount} مستند · {t.linesCount} بند · الصافي {fmt(t.netMinor)} · الضريبة {fmt(t.vatMinor)} · الإجمالي {fmt(t.grossMinor)} · المدفوع {fmt(t.paidMinor)} · الآجل {fmt(t.dueMinor)}{t.withheldMinor > 0 ? ` · محتجز/مستقطع ${fmt(t.withheldMinor)}` : ''}{t.stockMinor > 0 ? ` · من المخزون ${fmt(t.stockMinor)}` : ''}
           </p>
         </div>
         <div className="flex items-center gap-1.5">
@@ -167,7 +176,7 @@ export function ProjectExpenseLedgerCard(props: {
                   </td>
                   <td className="whitespace-nowrap px-3 py-2 font-black text-slate-800 dark:text-slate-50">{fmt(r.grossMinor)}</td>
                   <td className="whitespace-nowrap px-3 py-2 font-bold text-slate-500">
-                    دُفع {fmt(r.docPaidMinor)}{r.docDueMinor > 0 ? ` · آجل ${fmt(r.docDueMinor)}` : ''}
+                    دُفع {fmt(r.docPaidMinor)}{r.docDueMinor > 0 ? ` · آجل ${fmt(r.docDueMinor)}` : ''}{r.docWithheldMinor > 0 ? ` · محتجز/مستقطع ${fmt(r.docWithheldMinor)}` : ''}{r.docStockMinor > 0 ? ` · من المخزون ${fmt(r.docStockMinor)}` : ''}
                     <span className="block text-[10px] font-bold text-slate-400">{r.paymentSourceLabel}</span>
                   </td>
                 </tr>
@@ -175,7 +184,7 @@ export function ProjectExpenseLedgerCard(props: {
             </tbody>
             <tfoot>
               <tr className="bg-slate-50 text-[12px] font-black text-slate-700 dark:bg-slate-800/60 dark:text-slate-100">
-                <td className="px-3 py-2" colSpan={6}>الإجمالي — {t.docsCount} مستند · {t.linesCount} بند (المدفوع {fmt(t.paidMinor)} · الآجل {fmt(t.dueMinor)})</td>
+                <td className="px-3 py-2" colSpan={6}>الإجمالي — {t.docsCount} مستند · {t.linesCount} بند (المدفوع {fmt(t.paidMinor)} · الآجل {fmt(t.dueMinor)}{t.withheldMinor > 0 ? ` · محتجز/مستقطع ${fmt(t.withheldMinor)}` : ''}{t.stockMinor > 0 ? ` · من المخزون ${fmt(t.stockMinor)}` : ''})</td>
                 <td className="whitespace-nowrap px-3 py-2">{fmt(t.netMinor)}</td>
                 <td className="whitespace-nowrap px-3 py-2">{fmt(t.vatMinor)}</td>
                 <td className="whitespace-nowrap px-3 py-2">{fmt(t.grossMinor)}</td>

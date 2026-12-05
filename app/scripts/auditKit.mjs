@@ -308,8 +308,16 @@ export function checkInvariants(caseOrState, opts = {}) {
   }
   if (typeof state.getSupplierBalance === 'function') {
     const sumSuppliers = (state.suppliers ?? []).reduce((s, v) => s + state.getSupplierBalance(v.id), 0)
+    // مقاولو الباطن **بلا ربط بمورد** (الافتراضي في الواجهة «بلا ربط»): دفترُهم المساعد بطاقة العقد نفسها
+    // (شهادات صافية 2101 دائن − دفعات 2101 مدين) لا كشف مورد — فتُضاف إلى جانب الكشوف، وإلا انكسر ث7
+    // بقدر مستحقاتهم. المربوطون بمورد يدخلون ضمن كشفه (getSupplierStatementRows) فلا يُعدّون هنا.
+    const unlinkedSubcontractors = (state.subContracts ?? [])
+      .filter((sc) => sc.supplierId == null)
+      .reduce((sum, sc) => sum
+        + (state.subCertificates ?? []).filter((cert) => cert.contractId === sc.id).reduce((a, cert) => a + cert.netMinor, 0)
+        - (state.subPayments ?? []).filter((pay) => pay.contractId === sc.id && pay.kind === 'payment').reduce((a, pay) => a + pay.amountMinor, 0), 0)
     const book2101 = -balanceOf(journal, '2101')
-    if (sumSuppliers !== book2101) errors.push(`ث7 الموردون: دفتر 2101 = ${book2101} بينما مجموع كشوف الموردين = ${sumSuppliers}`)
+    if (sumSuppliers + unlinkedSubcontractors !== book2101) errors.push(`ث7 الموردون: دفتر 2101 = ${book2101} بينما مجموع كشوف الموردين ${sumSuppliers} + مقاولو الباطن بلا ربط ${unlinkedSubcontractors}`)
   }
 
   // ——— ث8: النقدية ———

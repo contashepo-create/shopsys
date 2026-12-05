@@ -18,7 +18,7 @@ import { COST_KIND_LABELS, type CostKind, projectReportCard, type ProjectReportC
 import { netProjectExtractTotals } from '../../core/projectExtractRefundIntegrity.ts'
 import { creditedProjectRetention } from '../../core/projectExtractNet.ts'
 import { toCsv } from '../../core/security.ts'
-import { buildProjectExpenseLedger } from '../../core/projectExpenseLedger.ts'
+import { buildProjectExpenseLedger, projectCostCreditorLabel } from '../../core/projectExpenseLedger.ts'
 import { ProjectExpenseLedgerCard } from '../contracting/ProjectExpenseLedgerCard.tsx'
 import { AnalyticalProjectReportView } from '../contracting/AnalyticalProjectReportView.tsx'
 import { projectReportBasis } from '../contracting/projectReportBasis.ts'
@@ -65,7 +65,7 @@ export function ContractingReportsPage() {
 function ReviewedContractingReportsPage() {
   const {
     projects, projectExtracts, projectCosts, retentionReleases, changeOrders, customers, clientAdvances,
-    suppliers, treasuries, custodyFiles, boqItems, journal,
+    suppliers, treasuries, custodyFiles, boqItems, journal, purchases, subContracts, subCertificates,
     getOpenClientInvoices, getProjectCostBreakdown, getProjectPayrollCosts, assertProjectExtractRefunds, assertProjectExtractOriginals, getProjectAdditionalSales,
   } = useDataStore()
   const { setup } = useAppStore()
@@ -162,6 +162,14 @@ function ReviewedContractingReportsPage() {
     custodyLabel: (fileId) => { const f = custodyFiles.find((x) => x.id === fileId); return f ? `عهدة ${f.fileNumber}` : 'عهدة موظف' },
     boqLabel: (id) => { const b = boqItems.find((x) => x.id === id); return b ? `${b.code} — ${b.descriptionAr}` : '' },
     journalEntryNumber: (entryId) => journal.find((e) => e.id === entryId)?.entryNumber ?? entryId,
+    // أعمدة الضريبة والسداد من قيد المستند في الدفتر (الطبقة ⑥) — لا من لقطة المستند
+    journalEntry: (entryId) => journal.find((e) => e.id === entryId),
+    payAccounts: treasuries.map((t) => t.code),
+    // الجهة الدائنة للمستندات التي لا تحمل المورد (فاتورة شراء مربوطة/شهادة باطن) — من مصدر القيد
+    creditorLabel: (entryId) => projectCostCreditorLabel(journal.find((e) => e.id === entryId), {
+      purchases, subContracts, subCertificates,
+      supplierName: (id) => (id == null ? '—' : suppliers.find((x) => x.id === id)?.nameAr ?? `#${id}`),
+    }),
   })
   const selectedOrders = selected ? changeOrders.filter((o) => o.projectId === selected.project.id) : []
   const selectedOpenDocs = selected?.project.clientId != null && customers.some(c => c.id === selected.project.clientId)
@@ -339,7 +347,7 @@ function ReviewedContractingReportsPage() {
             r.date, r.expenseNumber, r.invoiceRef || '—', r.supplierName, r.lineDescription, r.categoryName,
             `${r.qty} × ${fmt(r.unitPriceMinor)}`, fmt(r.netMinor), fmt(r.vatMinor), fmt(r.grossMinor),
           ]),
-          totalRow: ['', '', '', '', `الإجمالي (المدفوع ${fmt(selectedLedger.totals.paidMinor)} · الآجل ${fmt(selectedLedger.totals.dueMinor)})`, '', '', fmt(selectedLedger.totals.netMinor), fmt(selectedLedger.totals.vatMinor), fmt(selectedLedger.totals.grossMinor)],
+          totalRow: ['', '', '', '', `الإجمالي (المدفوع ${fmt(selectedLedger.totals.paidMinor)} · الآجل ${fmt(selectedLedger.totals.dueMinor)}${selectedLedger.totals.withheldMinor > 0 ? ` · محتجز/مستقطع ${fmt(selectedLedger.totals.withheldMinor)}` : ''}${selectedLedger.totals.stockMinor > 0 ? ` · من المخزون ${fmt(selectedLedger.totals.stockMinor)}` : ''})`, '', '', fmt(selectedLedger.totals.netMinor), fmt(selectedLedger.totals.vatMinor), fmt(selectedLedger.totals.grossMinor)],
         }),
       ] : []),
     ].join('')
