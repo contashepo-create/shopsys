@@ -727,6 +727,15 @@ export function GeneralSettingsPage() {
               لكل حساب: رصيده أول السنة (تراكمي من كل ما قبل {reportYear.startDate})، حركة الفترة، ثم الرصيد
               {reportYear.status === 'closed' ? ' الختامي (حتى نهاية السنة)' : ' الحالي'} — موجب = مدين، وبين قوسين = دائن.
             </p>
+            {/* AUDIT-006 متابعة 8: الافتتاحي بتاريخ سريان داخل السنة خارج أداء الفترة (كقائمة الدخل) — يُعرض صراحةً بدل خلطه */}
+            {(yearReport.openingRevenueMinor !== 0 || yearReport.openingExpenseMinor !== 0) && (
+              <p className="text-[11px] text-amber-800 dark:text-amber-200 rounded-xl bg-amber-500/10 border border-amber-500/25 p-2.5" data-fiscal-year-opening-note>
+                من حركة السنة أرصدة افتتاحية بتاريخ سريان داخلها — خارج أداء الفترة (كقائمة الدخل) لكنها داخل الدفتر وفي جدول الحسابات أدناه:
+                إيرادات {fmt(yearReport.openingRevenueMinor)} · مصروفات {fmt(yearReport.openingExpenseMinor)} {cur.symbol}.
+                الملخص أعلاه أداء السنة فقط؛ {reportYear.status === 'closed' ? 'وقيد الإقفال رحّل' : 'وعند الإقفال يُرحَّل'} إلى الأرباح المرحلة {fmt(Math.abs(yearReport.closingTransferMinor))} {cur.symbol} ({yearReport.closingTransferMinor >= 0 ? 'ربح' : 'خسارة'})
+                {' '}= صافي الأداء + صافي الافتتاحي، لأن الإقفال يصفّر كل حسابات الإيراد والمصروف بما فيها الافتتاحية.
+              </p>
+            )}
             {yearReport.rows.length === 0 ? (
               <div className="text-center text-[12px] text-slate-400 py-8">لا حركة على أي حساب في هذه السنة</div>
             ) : (
