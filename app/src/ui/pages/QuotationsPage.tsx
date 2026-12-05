@@ -1,6 +1,6 @@
 import { CustomerQuickPicker } from '../components/CustomerQuickPicker.tsx'
 import { CustomerProfileSummary, DocumentContactSummary } from '../components/CustomerProfileFields.tsx'
-import { currentDocumentContact, documentContactLabel } from '../../core/customerProfile.ts'
+import { documentCustomerLines } from '../../core/customerProfile.ts'
 import { WhatsappIcon } from '../components/WhatsappIcon.tsx'
 import { QuickSelect } from '../components/KeyboardPickers.tsx'
 /**
@@ -20,7 +20,8 @@ import { getCountry } from '../../core/countries.ts'
 import { formatMinor, toMinor } from '../../core/money.ts'
 import { quotationTotals, quotationEstCost, quotationPipeline, QUOTATION_STATUS_LABELS, type Quotation, type QuotationLine } from '../../core/contracting.ts'
 import { Btn, Field, inputCls, Modal, useToast, EmptyState } from '../components/ui.tsx'
-import { Printer, Pencil } from 'lucide-react'
+import { Printer, Pencil, Settings2 } from 'lucide-react'
+import { PrintSettingsPopup } from '../components/PrintSettingsPopup.tsx'
 import { InvoicePOSFrame } from '../components/InvoicePOSFrame.tsx'
 import { gridArrowNavigation } from '../components/gridArrowNavigation.ts'
 import { resolveBusinessTax } from '../../core/taxRegistration.ts'
@@ -67,6 +68,9 @@ export function QuotationsPage() {
   const canConvert = effectiveModules.includes('contracting') && permissions.has('ops.activity.use')
   const toast = useToast()
   const printSwitches = usePrintSwitches()
+  /* إعدادات الطباعة لعروض الأسعار — كالفاتورة تماماً (طلب المالك 2026-12-05): زر ⚙ بجوار الطباعة يفتح
+     الإعدادات السريعة (ورق/لون/تذييل/مفاتيح إظهار/نمط A4)، و«المزيد» ينقل لقسم الطباعة كاملاً؛ القالب يُبدَّل من المعاينة الحية */
+  const [printSettingsOpen, setPrintSettingsOpen] = useState(false)
   const cur = useMemo(
     () => (setup.countryCode && getCountry(setup.countryCode)?.currency) || { code: 'EGP', symbol: 'ج.م', decimals: 2 as const, name: '' },
     [setup.countryCode],
@@ -235,15 +239,22 @@ export function QuotationsPage() {
   }
   /* المعاينة الحية: الموديل يُبنى بإعدادات اللحظة وrebuild يعيد بناءه كاملاً —
        فيتحدث التذييل (ملاحظات + تذييل الإعدادات) وكل حقول الإعدادات فوراً */
+    /* بيانات العميل في المطبوع: اسمه ثم سطور بياناته الممتلئة فقط (جوال/عنوان/رقم ضريبي/سجل/مسؤول التواصل…)
+       من بطاقته ولقطة الربط — بلا نص «عند الربط <تاريخ>» ولا تسمية حقل فارغ؛ ولا صف «طريقة الدفع» لعرض لا يُدفع */
+    const draftCustomer = customers.find((c) => c.id === Number(clientId))
+    const draftContactHistory = editingQuote && (editingQuote.clientId ?? null) === (clientId ? Number(clientId) : null) ? editingQuote.customerContactHistory : undefined
     const buildPrintModel = () => buildSimpleDocModel({
       docTitle: kind === 'tender' ? 'مذكرة تسعير مناقصة' : 'عرض سعر',
       invoiceNumber: editingQuote?.quoteNumber ?? 'مسودة',
       refCode: editingQuote ? 'QT' : 'DRAFT',
       dateIso: editingQuote?.date ?? todayLocalIso(),
-      partyLabel: editingQuote && (editingQuote.clientId ?? null) === (clientId ? Number(clientId) : null)
-        ? `${clientName.trim() || 'عميل غير محدد'} — ${documentContactLabel(currentDocumentContact(editingQuote.customerContactHistory, editingQuote.clientId))}`
-        : `${clientName.trim() || 'عميل غير محدد'} — بيانات التواصل لم تُحفظ بعد`,
-      paymentLabel: `ساري حتى ${validUntil || '—'}`,
+      partyLabel: clientName.trim() || draftCustomer?.nameAr || 'عميل غير محدد',
+      customerLines: documentCustomerLines(draftCustomer, draftContactHistory, draftCustomer?.id ?? null),
+      paymentLabel: '',
+      meta: [
+        { label: 'عنوان الأعمال', value: titleAr.trim() },
+        { label: 'ساري حتى', value: validUntil.trim() || '—' },
+      ],
       rows: parsedLines.map((l) => ({ nameAr: `${l.nameAr} — ${l.descriptionAr}`, qty: l.qty, unitPriceMinor: l.unitPriceMinor, totalMinor: Math.round(l.qty * l.unitPriceMinor) })),
       totalMinor: draftTax.grossMinor,
       /* عرض السعر ليس مستند تحصيل: بلا «مدفوع/متبقي» إطلاقاً (بلاغ المالك) */
@@ -271,13 +282,20 @@ export function QuotationsPage() {
   /** طباعة عرض/مناقصة محفوظة من القائمة — قالب A4 كالفاتورة (بلاغ المالك: «لا يوجد زر طباعة») */
   const quotationModel = (q: Quotation) => {
     const t = quotationTotals(q.lines)
+    const customer = customers.find((c) => c.id === q.clientId)
     return buildSimpleDocModel({
       docTitle: q.kind === 'tender' ? 'مذكرة تسعير مناقصة' : 'عرض سعر',
       invoiceNumber: q.quoteNumber,
       refCode: 'QT',
       dateIso: q.date,
-      partyLabel: `${q.clientName} — ${documentContactLabel(currentDocumentContact(q.customerContactHistory, q.clientId))}`,
-      paymentLabel: `ساري حتى ${q.validUntil || '—'}`,
+      partyLabel: q.clientName,
+      // لقطة الربط للتواصل (القرار الموثّق) + بيانات الهوية الرسمية من البطاقة — الحقول الممتلئة فقط
+      customerLines: documentCustomerLines(customer, q.customerContactHistory, q.clientId),
+      paymentLabel: '',
+      meta: [
+        { label: 'عنوان الأعمال', value: q.titleAr?.trim() ?? '' },
+        { label: 'ساري حتى', value: q.validUntil || '—' },
+      ],
       rows: q.lines.map((l) => ({ nameAr: `${l.nameAr} — ${l.descriptionAr}`, qty: l.qty, unitPriceMinor: l.unitPriceMinor, totalMinor: Math.round(l.qty * l.unitPriceMinor) })),
       totalMinor: t.grossMinor,
       paidMinor: t.grossMinor,
@@ -287,22 +305,25 @@ export function QuotationsPage() {
       tax: { label: 'الضريبة', minor: t.taxMinor, baseMinor: t.netMinor },
     })
   }
-  const openLiveSaved = useLivePrintPreview((id: number) => {
-    const q = useDataStore.getState().quotations.find((row) => row.id === id)
+  const openLiveSaved = useLivePrintPreview((args: { id: number; template: InvoiceTemplate }) => {
+    const q = useDataStore.getState().quotations.find((row) => row.id === args.id)
     if (!q) throw new Error('العرض لم يعد متاحاً في الفرع')
-    return buildModelHtml(quotationModel(q), cur, resolveDocumentPrintSettings(q).receipt, 'a4')
+    return buildModelHtml(quotationModel(q), cur, resolveDocumentPrintSettings(q).receipt, args.template)
   })
-  const previewQuotation = (q: Quotation) => {
-    openLiveSaved(q.id, { wide: true, title: `معاينة ${q.quoteNumber} قبل الطباعة` })
+  /* قالب الطباعة A4 كالفاتورة (قرار البوابة: «الطباعة من القائمة: نموذج A4 كامل») لا الحراري — وكل إعدادات
+     المستند/الفرع (النمط/اللون/اللوجو/المفاتيح/التذييل) تُقرأ لحظة البناء؛ والمعاينة الحية تتيح تبديل القالب (A5/مضغوط/ضريبي) */
+  const quoteTemplate = (): InvoiceTemplate => 'a4'
+  const previewQuotation = (q: Quotation, template: InvoiceTemplate = quoteTemplate()) => {
+    openLiveSaved({ id: q.id, template }, { wide: template !== 'thermal', title: template !== 'thermal' ? `معاينة ${q.quoteNumber} قبل الطباعة` : 'معاينة الإيصال' })
   }
-  const printQuotation = (q: Quotation) => {
+  const printQuotation = (q: Quotation, template: InvoiceTemplate = quoteTemplate()) => {
     const model = quotationModel(q)
     const live = resolveDocumentPrintSettings(q).receipt
     if (!printSwitches.silentPrint) {
-      previewQuotation(q)
+      openLiveSaved({ id: q.id, template }, { wide: template !== 'thermal', title: template !== 'thermal' ? `معاينة ${q.quoteNumber} قبل الطباعة` : 'معاينة الإيصال' })
       return
     }
-    printModelWithTemplate(model, cur, live, 'a4', {
+    printModelWithTemplate(model, cur, live, template, {
       resolveSettings: () => resolveDocumentPrintSettings(q).receipt,
     })
   }
@@ -357,8 +378,9 @@ export function QuotationsPage() {
           onItemSearch={() => document.getElementById('quotation-first-line')?.focus()}
           onSaveDraft={saveDraft}
           onRestoreDraft={() => setDraftsOpen(true)}
-          onPrint={() => printDraft('a4', true)}
-          onExportPdf={() => { toast.show('اختر «حفظ كـ PDF» في وجهة الطباعة 🖨️'); printDraft('a4') }}
+          onOpenPrintSettings={() => setPrintSettingsOpen(true)}
+          onPrint={() => printDraft(quoteTemplate(), true)}
+          onExportPdf={() => { toast.show('اختر «حفظ كـ PDF» في وجهة الطباعة 🖨️'); printDraft(quoteTemplate()) }}
           onWhatsappPdf={() => { if (!parsedLines.length) return toast.show('أضف بنوداً قبل الإرسال', 'error'); const ds = resolveDocumentPrintSettings(currentQuotePrintRecord()); shareDocPdfViaWhatsapp({ model: buildPrintModel(), cur, settings: ds.receipt, docLabel: kind === 'tender' ? 'مذكرة تسعير مناقصة' : 'عرض سعر', docNumber: editingQuote?.quoteNumber ?? 'مسودة', partyPhone: selectedClient?.phone ?? '', countryCode: ds.setup.countryCode, shopName: ds.setup.shopName, toast }) }}
           onPost={save}
           headerFields={
@@ -516,6 +538,7 @@ export function QuotationsPage() {
         {/* §92: مسودات العروض بنفس منظومة الفواتير + لوحة المراجعة قبل الاعتماد */}
         <InvoiceDraftsModal open={draftsOpen} onClose={() => setDraftsOpen(false)} kind="quotation" drafts={advancedInvoiceDrafts} currency={cur} currentDraftId={draftId} onPick={applyDraft} onDelete={deleteAdvancedInvoiceDraft} />
         <PrePostChecks issues={quoteIssues} open={checksOpen} onClose={() => setChecksOpen(false)} />
+        <PrintSettingsPopup open={printSettingsOpen} onClose={() => setPrintSettingsOpen(false)} wide={!printSwitches.cashierPrint} />
       </div>
     )
   }
@@ -525,7 +548,12 @@ export function QuotationsPage() {
     <div className="space-y-4">
       <div className="anim-up flex items-center justify-between flex-wrap gap-2">
         <h1 className="text-xl font-black flex items-center gap-2"><FileText className="w-6 h-6 text-orange-500" /> عروض الأسعار والمناقصات</h1>
-        <Btn onClick={openNew}><Plus size={15} /> عرض / مناقصة</Btn>
+        <div className="flex items-center gap-2">
+          <Btn variant="ghost" onClick={() => setPrintSettingsOpen(true)} data-quotation-print-settings title="إعدادات الطباعة السريعة — ورق/لون/تذييل/مفاتيح إظهار ونمط A4، والمزيد من قسم الطباعة">
+            <Settings2 size={15} /> إعدادات الطباعة
+          </Btn>
+          <Btn onClick={openNew}><Plus size={15} /> عرض / مناقصة</Btn>
+        </div>
       </div>
 
       <div className="flex flex-wrap gap-2" data-quotation-filters>
@@ -663,6 +691,7 @@ export function QuotationsPage() {
           </div>
         )}
       </Modal>
+      <PrintSettingsPopup open={printSettingsOpen} onClose={() => setPrintSettingsOpen(false)} wide={!printSwitches.cashierPrint} />
     </div>
   )
 }

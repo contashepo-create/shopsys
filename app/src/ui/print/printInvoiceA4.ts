@@ -114,14 +114,26 @@ function whoBlock(m: ReceiptModel, s: ReceiptSettings, accent: string, size: num
   return `<div class="who">${logoImg(s, size, radius)}<div>${name}</div></div>`
 }
 
+/** اسم العميل + سطور بياناته التفصيلية الممتلئة فقط (جوال/رقم ضريبي/عنوان…) تحت الاسم — أو الاسم وحده كما كان */
+function customerHtml(m: ReceiptModel): string {
+  return `${esc(m.customerName)}${(m.customerLines ?? []).map((line) => `<div class="cl">${esc(line)}</div>`).join('')}`
+}
+
 function metaRows(m: ReceiptModel, s: ReceiptSettings): string {
   const rows: string[] = [`<tr><td class="k">رقم الفاتورة</td><td class="v">${esc(m.invoiceNumber)}</td></tr>`]
   if (m.refCode) rows.push(`<tr><td class="k">مرجع التتبع</td><td class="v" dir="ltr">${esc(m.refCode)}</td></tr>`)
   if (s.showDate) rows.push(`<tr><td class="k">التاريخ</td><td class="v">${esc(m.dateLabel)}</td></tr>`)
-  if (s.showCustomer) rows.push(`<tr><td class="k">العميل</td><td class="v">${esc(m.customerName)}</td></tr>`)
-  if (s.showPayment) rows.push(`<tr><td class="k">طريقة الدفع</td><td class="v">${esc(m.paymentLabel)}</td></tr>`)
+  if (s.showCustomer) rows.push(`<tr><td class="k">العميل</td><td class="v">${customerHtml(m)}</td></tr>`)
+  // مستند بلا دفع (عرض سعر) يمرر تسمية فارغة فلا يُطبع صف «طريقة الدفع» أصلاً — لا حقل فارغ
+  if (s.showPayment && m.paymentLabel.trim()) rows.push(`<tr><td class="k">طريقة الدفع</td><td class="v">${esc(m.paymentLabel)}</td></tr>`)
+  for (const row of m.meta ?? []) if (row.value.trim()) rows.push(`<tr><td class="k">${esc(row.label)}</td><td class="v">${esc(row.value)}</td></tr>`)
   if (m.operatorName?.trim()) rows.push(`<tr><td class="k">طبع بواسطة</td><td class="v">${esc(m.operatorName)}</td></tr>`)
   return `<table class="meta">${rows.join('')}</table>`
+}
+
+/** بطاقات بيانات المستند الخاصة (عرض السعر: عنوان الأعمال/سريانه) — للأنماط البطاقية التي لا تعرض metaRows */
+function metaCards(m: ReceiptModel, accent: string): string {
+  return (m.meta ?? []).filter((row) => row.value.trim()).map((row) => `<div class="card" style="background:${accent}0a;border:1px solid ${accent}20"><div class="ct" style="color:${accent}">${esc(row.label)}</div><b>${esc(row.value)}</b></div>`).join('')
 }
 
 function itemsTable(m: ReceiptModel, cur: CurrencyConfig, s: ReceiptSettings, opts: { dense?: boolean; classic?: boolean; elegant?: boolean }): string {
@@ -250,7 +262,7 @@ function renderCompact(m: ReceiptModel, cur: CurrencyConfig, s: ReceiptSettings,
         <span>${esc(m.invoiceNumber)}${m.refCode ? ` | <span dir="ltr">${esc(m.refCode)}</span>` : ''}${s.showDate ? ` | ${esc(m.dateLabel)}` : ''}</span>
       </div>
     </div>
-    ${s.showCustomer || s.showPayment || m.operatorName ? `<div class="strip">${s.showCustomer ? `العميل: <b>${esc(m.customerName)}</b>` : ''}${s.showCustomer && s.showPayment ? ' — ' : ''}${s.showPayment ? `الدفع: <b>${esc(m.paymentLabel)}</b>` : ''}${(s.showCustomer || s.showPayment) && m.operatorName ? ' — ' : ''}${m.operatorName ? `طبع بواسطة: <b>${esc(m.operatorName)}</b>` : ''}</div>` : ''}
+    ${s.showCustomer || s.showPayment || m.operatorName || m.meta?.length ? `<div class="strip">${s.showCustomer ? `العميل: <b>${esc(m.customerName)}</b>` : ''}${s.showCustomer && s.showPayment && m.paymentLabel.trim() ? ' — ' : ''}${s.showPayment && m.paymentLabel.trim() ? `الدفع: <b>${esc(m.paymentLabel)}</b>` : ''}${(s.showCustomer || (s.showPayment && m.paymentLabel.trim())) && m.operatorName ? ' — ' : ''}${m.operatorName ? `طبع بواسطة: <b>${esc(m.operatorName)}</b>` : ''}${m.meta?.length ? ` — ${m.meta.filter((r) => r.value.trim()).map((r) => `${esc(r.label)}: <b>${esc(r.value)}</b>`).join(' — ')}` : ''}${m.customerLines?.length ? `<div class="cl">${m.customerLines.map(esc).join(' · ')}</div>` : ''}</div>` : ''}
     ${itemsTable(m, cur, s, { dense: true })}
     <div class="bottom">
       ${wordsBlock(m, cur, s)}
@@ -270,9 +282,10 @@ function renderElegant(m: ReceiptModel, cur: CurrencyConfig, s: ReceiptSettings,
       <div class="pill" style="background:${accent}12;color:${accent}">${esc(m.docTitle ?? 'فاتورة مبيعات')} ${esc(m.invoiceNumber)}${m.refCode ? ` • <span dir="ltr">${esc(m.refCode)}</span>` : ''}${s.showDate ? ` • ${esc(m.dateLabel)}` : ''}</div>
     </div>
     ${s.showCustomer || s.showPayment || m.operatorName ? `<div class="cards">
-      ${s.showCustomer ? `<div class="card" style="background:${accent}0a;border:1px solid ${accent}20"><div class="ct" style="color:${accent}">العميل</div><b>${esc(m.customerName)}</b></div>` : ''}
-      ${s.showPayment ? `<div class="card" style="background:${accent}0a;border:1px solid ${accent}20"><div class="ct" style="color:${accent}">طريقة الدفع</div><b>${esc(m.paymentLabel)}</b></div>` : ''}
+      ${s.showCustomer ? `<div class="card" style="background:${accent}0a;border:1px solid ${accent}20"><div class="ct" style="color:${accent}">العميل</div><b>${customerHtml(m)}</b></div>` : ''}
+      ${s.showPayment && m.paymentLabel.trim() ? `<div class="card" style="background:${accent}0a;border:1px solid ${accent}20"><div class="ct" style="color:${accent}">طريقة الدفع</div><b>${esc(m.paymentLabel)}</b></div>` : ''}
       ${m.operatorName ? `<div class="card" style="background:${accent}0a;border:1px solid ${accent}20"><div class="ct" style="color:${accent}">طبع بواسطة</div><b>${esc(m.operatorName)}</b></div>` : ''}
+      ${metaCards(m, accent)}
     </div>` : ''}
     <div class="tbl-wrap" style="border:1px solid ${accent}26;">${itemsTable(m, cur, s, { elegant: true })}</div>
     <div class="bottom dark" style="background:${accent};">
@@ -297,8 +310,8 @@ function renderRoyal(m: ReceiptModel, cur: CurrencyConfig, s: ReceiptSettings, a
       </div>
     </div>
     ${s.showCustomer || s.showPayment || m.operatorName ? `<div class="cards" style="margin-top:10px">
-      ${s.showCustomer ? `<div class="card" style="background:${accent}0d;border:1px solid ${accent}33"><div class="ct" style="color:${accent}">العميل</div><b>${esc(m.customerName)}</b></div>` : ''}
-      ${s.showPayment ? `<div class="card" style="background:${accent}0d;border:1px solid ${accent}33"><div class="ct" style="color:${accent}">طريقة الدفع</div><b>${esc(m.paymentLabel)}</b></div>` : ''}
+      ${s.showCustomer ? `<div class="card" style="background:${accent}0d;border:1px solid ${accent}33"><div class="ct" style="color:${accent}">العميل</div><b>${customerHtml(m)}</b></div>` : ''}
+      ${s.showPayment && m.paymentLabel.trim() ? `<div class="card" style="background:${accent}0d;border:1px solid ${accent}33"><div class="ct" style="color:${accent}">طريقة الدفع</div><b>${esc(m.paymentLabel)}</b></div>` : ''}
       ${m.operatorName ? `<div class="card" style="background:${accent}0d;border:1px solid ${accent}33"><div class="ct" style="color:${accent}">طبع بواسطة</div><b>${esc(m.operatorName)}</b></div>` : ''}
     </div>` : ''}
     <div class="tbl-wrap" style="border:1.5px solid ${accent}44;border-radius:10px;overflow:hidden;margin-top:10px">${itemsTable(m, cur, s, { elegant: true })}</div>
@@ -421,6 +434,7 @@ export function renderInvoiceA4Html(model: ReceiptModel, cur: CurrencyConfig, se
   .meta { width: 100%; margin-top: 7px; font-size: 11px; border-collapse: collapse; }
   .meta .k { padding: 2px; color: #64748b; text-align: right; }
   .meta .v { padding: 2px; text-align: left; font-weight: 800; }
+  .cl { font-size: 8.5pt; font-weight: 600; color: #475569; line-height: 1.4; margin-top: 1px; }
   .strip { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 7px; padding: 6px 10px; margin-bottom: 8px; font-size: 11px; }
   .cards { display: flex; gap: 12px; margin: 14px 0; }
   .card { flex: 1; border-radius: 14px; padding: 10px 13px; font-size: 12px; }

@@ -60,8 +60,9 @@ export function renderReceiptHtml(model: ReceiptModel, cur: CurrencyConfig, sett
   info.push(kv('رقم الفاتورة', `<b>${esc(model.invoiceNumber)}</b>`))
   if (model.refCode) info.push(kv('مرجع التتبع', `<b dir="ltr">${esc(model.refCode)}</b>`))
   if (settings.showDate) info.push(kv('التاريخ والوقت', esc(model.dateLabel)))
-  if (settings.showCustomer) info.push(kv('العميل', esc(model.customerName)))
-  if (settings.showPayment) info.push(kv('طريقة الدفع', esc(model.paymentLabel)))
+  if (settings.showCustomer) info.push(kv('العميل', `${esc(model.customerName)}${(model.customerLines ?? []).map((line) => `<div class="cl">${esc(line)}</div>`).join('')}`))
+  if (settings.showPayment && model.paymentLabel.trim()) info.push(kv('طريقة الدفع', esc(model.paymentLabel)))
+  for (const row of model.meta ?? []) if (row.value.trim()) info.push(kv(esc(row.label), esc(row.value)))
   // اسم القائم بالطباعة — يظهر ما لم يُطفأ من إعدادات الطباعة (طلب المالك)
   const showOperator = settings.showOperator !== false
   const operatorRow = showOperator && model.operatorName?.trim()
@@ -127,6 +128,7 @@ export function renderReceiptHtml(model: ReceiptModel, cur: CurrencyConfig, sett
   .kv .k { color: #000; white-space: nowrap; }
   .kv .k.op { font-weight: 800; color: #000; }
   .kv .v { text-align: left; font-weight: 800; }
+  .cl { font-size: 9.5px; font-weight: 600; line-height: 1.35; margin-top: 1px; }
   hr { border: none; border-top: 1px dashed #000; margin: 1.5mm 0; }
   table { width: 100%; border-collapse: collapse; font-size: ${fs(wide ? 12 : 11.5)}px; }
   thead td { font-size: ${fs(wide ? 11 : 10.5)}px; font-weight: 900; color: #000; border-bottom: 1.4px solid #000; padding-bottom: 0.7mm; }

@@ -167,7 +167,17 @@ export interface ReceiptModel {
   refCode: string
   dateLabel: string // 2026-09-14 22:10
   customerName: string // «عميل نقدي» أو الاسم
-  paymentLabel: string // كاش / آجل
+  /**
+   * سطور بيانات العميل التفصيلية تحت الاسم (جوال/رقم ضريبي/سجل/عنوان/مسؤول التواصل…) —
+   * الحقول الممتلئة فقط؛ لا تُطبع تسمية حقل فارغ أبداً (طلب المالك لعروض الأسعار).
+   */
+  customerLines?: string[]
+  /**
+   * صفوف بيانات خاصة بالمستند بجانب رقمه وتاريخه (مثلاً «عنوان الأعمال» و«ساري حتى» لعرض السعر) —
+   * المستندات الأخرى لا تمررها فلا يتغير شيء في مطبوعاتها.
+   */
+  meta?: { label: string; value: string }[]
+  paymentLabel: string // كاش / آجل — فارغ = لا صف «طريقة الدفع» (مستند لا يُدفع كعرض السعر)
   rows: ReceiptRow[]
   itemCount: number // عدد الأسطر
   totalQty: number // إجمالي القطع (الوزني يُحسب بقيمته)
@@ -293,6 +303,10 @@ export function buildSimpleDocModel(args: {
   dateIso: string
   partyLabel: string // اسم المورد
   paymentLabel: string
+  /** سطور بيانات الطرف التفصيلية تحت الاسم — الحقول الممتلئة فقط */
+  customerLines?: string[]
+  /** صفوف بيانات خاصة بالمستند بجانب رقمه وتاريخه */
+  meta?: { label: string; value: string }[]
   rows: { nameAr: string; qty: number; unitPriceMinor: Minor; totalMinor: Minor; notes?: string }[]
   totalMinor: Minor
   paidMinor: Minor
@@ -329,6 +343,8 @@ export function buildSimpleDocModel(args: {
     refCode: args.refCode,
     dateLabel: localDateTimeLabel(args.dateIso),
     customerName: args.partyLabel,
+    ...(args.customerLines?.length ? { customerLines: args.customerLines } : {}),
+    ...(args.meta?.length ? { meta: args.meta } : {}),
     paymentLabel: args.paymentLabel,
     rows,
     itemCount: rows.length,
