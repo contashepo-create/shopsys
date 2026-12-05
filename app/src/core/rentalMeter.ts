@@ -311,6 +311,39 @@ export function equipmentComplianceWarnings(
   return out.sort((a, b) => a.daysLeft - b.daysLeft)
 }
 
+/* ─── الذمم المفتوحة على المعدات — من كشف العميل القانوني نفسه ─── */
+
+/**
+ * الذمم المفتوحة لكل معدة = مستندات العميل المفتوحة (كشف الأطراف: `openPartyDocuments`) التي تخصّ المعدة،
+ * بعد المسوَّد منها: عقد الإيجار `rental:` وتجاوز استخدامه `rentalextra:` وفواتيره الدورية `rentinv:`
+ * والمصروف المحمّل على المستأجر `eqcost:`. مصدر واحد يطابق الدفتر 1104 — كانت صفحة تقارير المعدات
+ * تحسبها بصيغة مستقلة تُسقط تجاوز الاستخدام وتطرح المرتجع **النقدي** من الذمة (وهو رُدّ من الخزينة لا
+ * يُطفئ ذمة؛ وعلى الحساب يظهر رصيداً دائناً في الكشف بتوزيعه الخاص)، فأظهرت 292,500 حيث الكشف والدفتر 580,000.
+ */
+export function equipmentOpenReceivables(
+  openDocs: readonly { docKey: string; dueMinor: number; settledMinor: number }[],
+  contracts: readonly { id: number; equipmentId: number | null }[],
+  invoices: readonly { id: number; equipmentId: number | null }[],
+  costs: readonly { id: number; equipmentId: number }[],
+): Map<number, number> {
+  const equipmentOfDoc = new Map<string, number>()
+  for (const c of contracts) {
+    if (c.equipmentId == null) continue
+    equipmentOfDoc.set(`rental:${c.id}`, c.equipmentId)
+    equipmentOfDoc.set(`rentalextra:${c.id}`, c.equipmentId)
+  }
+  for (const inv of invoices) if (inv.equipmentId != null) equipmentOfDoc.set(`rentinv:${inv.id}`, inv.equipmentId)
+  for (const cost of costs) equipmentOfDoc.set(`eqcost:${cost.id}`, cost.equipmentId)
+  const out = new Map<number, number>()
+  for (const doc of openDocs) {
+    const equipmentId = equipmentOfDoc.get(doc.docKey)
+    const open = doc.dueMinor - doc.settledMinor
+    if (equipmentId == null || !Number.isSafeInteger(open) || open <= 0) continue
+    out.set(equipmentId, (out.get(equipmentId) ?? 0) + open)
+  }
+  return out
+}
+
 /* ─── تكاليف تشغيل المعدة وربحيتها (سد فجوة Point of Rental/HCSS) ─── */
 
 export type EquipmentCostKind = 'fuel' | 'maintenance' | 'repair' | 'operator' | 'other'

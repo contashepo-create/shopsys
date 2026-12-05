@@ -95,7 +95,7 @@ import {
 } from '../core/logistics.ts'
 import {
   validateRental, computeRentalTotals, buildRentalOpenEntry, buildRentalCloseEntry,
-  buildReferenceDepositEntry, buildRentalInvoiceEntry, DEFAULT_RENTAL_RESPONSIBILITY,
+  buildReferenceDepositEntry, buildRentalInvoiceEntry, DEFAULT_RENTAL_RESPONSIBILITY, rentalContractRevenueMinor,
   type RentalInput, type RentalPaymentMode, type RentalTotals, type RentalBillingMode,
   type ExpenseBearer, type EquipmentCostLayer, type RentalResponsibilityMatrix, type RentalInvoice,
 } from '../core/rental.ts'
@@ -3080,6 +3080,8 @@ interface DataState {
     indirectCostsMinor: number
     driverCostsMinor: number
     customerBorneCostsMinor: number
+    /** تعويض أضرار مخصوم من التأمين (4104 عام بقيد الإقفال) — إيراد عام لا تشغيلي بقرار موثّق؛ يُعرض مستقلاً ليُطابق إيراد التشغيل + التعويضُ الدفترَ */
+    damageCompensationMinor: number
   }
   /* ─── قطع غيار/مستهلكات معدات مبسَّطة (سد فجوة تقرير النشاط #8 — Future #1) ─── */
   addEquipmentPart: (p: Omit<EquipmentPart, 'id'>) => EquipmentPart
@@ -16979,17 +16981,18 @@ export const useRawDataStore = create<DataState>()(
       getEquipmentProfit: (equipmentId) => {
         const state = getBranchScopedDataState(get())
         if (!state.equipment.some((e) => e.id === equipmentId)) throw new Error('المعدة غير موجودة')
-        let rent = 0, extra = 0, contractHours = 0
+        let rent = 0, extra = 0, contractHours = 0, damageCompensation = 0
         for (const c of state.rentalContracts) {
           if (c.equipmentId !== equipmentId) continue
-          if (c.billingMode === 'reference') {
-            const invRent = state.rentalInvoices
-              .filter((inv) => inv.contractId === c.id)
-              .reduce((sum, inv) => sum + inv.netMinor, 0)
-            rent += invRent - (c.refundedMinor ?? 0)
-          } else {
-            rent += c.totals.rentMinor - (c.refundedMinor ?? 0)
-          }
+          // إيراد العقد الصافي بدالة واحدة تطابق الدفتر (إيجار + تجاوز + خصم تأمين − مرتجع صافي) — كانت البطاقة
+          // تطرح المرتجع شاملاً ضريبته من إيراد صافٍ. خصم التأمين «تعويض أضرار: إيراد عام لا تشغيلي» بقرار موثّق
+          // (بوابة السيناريوهات الخمس) فيُستثنى من إيراد التشغيل ويُعاد صفاً مستقلاً: إيراد التشغيل + التعويض = الدفتر.
+          // البطاقة تجمع التجاوز بعدها، فيُمرَّر هنا الإيجار بلا تجاوز.
+          const invRent = c.billingMode === 'reference'
+            ? state.rentalInvoices.filter((inv) => inv.contractId === c.id).reduce((sum, inv) => sum + inv.netMinor, 0)
+            : 0
+          rent += rentalContractRevenueMinor(c, invRent) - c.extraMinor - (c.deductMinor ?? 0)
+          damageCompensation += c.deductMinor ?? 0
           extra += c.extraMinor
           if (c.rateType === 'hourly' && c.startReading != null && c.endReading != null && c.endReading > c.startReading) {
             contractHours += usageHours(c.startReading, c.endReading)
@@ -17010,6 +17013,7 @@ export const useRawDataStore = create<DataState>()(
           indirectCostsMinor,
           driverCostsMinor,
           customerBorneCostsMinor,
+          damageCompensationMinor: damageCompensation,
         }
       },
       addEquipmentPart: (p) => {

@@ -395,6 +395,24 @@ export function rentalInvoiceDoc(contract: {
 }
 
 /**
+ * الإيراد الصافي للعقد كما يثبته الدفتر — مصدر واحد لكل تقارير التأجير وربحية المعدات:
+ *   (الإيجار المثبت: قيد الفتح، أو فواتير الوضع المرجعي بوصافيها) + التجاوز (قيد تسوية الاستخدام)
+ *   + خصم التأمين (أضرار/غرامة يُعترف بها إيراداً في 4104 بقيد الإقفال)
+ *   − المرتجع **الصافي**: `refundedMinor` شامل حصته الضريبية (`refundedTaxMinor` تُعكس على 2102 وحدها).
+ * كانت المسارات تطرح المرتجع بإجماليه من إيراد صافٍ (تحتقييم بحصة الضريبة)، وربحية المعدة
+ * كانت تُسقط خصم التأمين — فخالف التقرير الدفتر (4104 − 4102) في الحالتين.
+ * سجل مرتجع قديم بلا `refundedTaxMinor` يُطرح بإجماليه كما كان — لا تُخمَّن له حصة ضريبة.
+ */
+export function rentalContractRevenueMinor(
+  contract: { billingMode?: RentalBillingMode; totals: RentalTotals; extraMinor: number; deductMinor?: number; refundedMinor?: number; refundedTaxMinor?: number },
+  invoiceNetMinor: number,
+): Minor {
+  const rent = contract.billingMode === 'reference' ? invoiceNetMinor : contract.totals.rentMinor
+  const refundedNet = Math.max(0, (contract.refundedMinor ?? 0) - (contract.refundedTaxMinor ?? 0))
+  return rent + contract.extraMinor + (contract.deductMinor ?? 0) - refundedNet
+}
+
+/**
  * قيد تحصيل تأمين مسترد فقط عند فتح عقد إيجار مرجعي (بدون إثبات إيراد مسبق — الإيراد يُثبت بالفواتير الدورية).
  * يعيد null إذا كان التأمين صفراً.
  */
