@@ -23,7 +23,7 @@
  * وتُطبع الصورة المرسومة في خانة المستلم إن وُجدت.
  */
 import { useEffect, useMemo, useState } from 'react'
-import { Calculator, ClipboardList, Link2, Pencil, Plus, Printer, Send, Signature, Trash2, Truck, Warehouse as WarehouseIcon, XCircle } from 'lucide-react'
+import { Calculator, ClipboardList, Hash, Link2, Pencil, Plus, Printer, Send, Signature, Trash2, Truck, Warehouse as WarehouseIcon, XCircle } from 'lucide-react'
 import { useNavigate } from 'react-router-dom'
 import { useDataStore } from '../../data/repo.ts'
 import { useAppStore } from '../../stores/app.store.ts'
@@ -95,6 +95,7 @@ export function DeliveryNotesPage() {
   const [warehouseId, setWarehouseId] = useState<number | null>(setup.defaultWarehouseId ?? null)
   const [deliveryAddress, setDeliveryAddress] = useState('')
   const [vehiclePlate, setVehiclePlate] = useState('')
+  const [reference, setReference] = useState('')
   const [driverName, setDriverName] = useState('')
   const [notes, setNotes] = useState('')
   const [showPrices, setShowPrices] = useState(false)
@@ -238,7 +239,7 @@ export function DeliveryNotesPage() {
   const openEdit = (note: DeliveryNote) => {
     reset()
     setEditingId(note.id); setDate(note.date); setCustomerId(note.customerId); setCustomerName(note.customerName)
-    setDeliveryAddress(note.deliveryAddress); setVehiclePlate(note.vehiclePlate); setDriverName(note.driverName)
+    setDeliveryAddress(note.deliveryAddress); setVehiclePlate(note.vehiclePlate); setDriverName(note.driverName); setReference(note.reference ?? '')
     setNotes(note.notes); setSource(note.source ?? null); setShowPrices(note.showPrices); setWarehouseId(note.warehouseId)
     setLines(note.lines.map((line) => ({ ...line, key: crypto.randomUUID(), warehouseId: note.warehouseId })))
     setLastSavedAt(note.updatedAt ?? note.createdAt)
@@ -250,7 +251,7 @@ export function DeliveryNotesPage() {
     upsertAdvancedInvoiceDraft({
       id: draftId, kind: 'delivery_note',
       name: `مسودة سند تسليم — ${selectedCustomer?.nameAr ?? (customerName.trim() || 'مستلم غير محدَّد')}`,
-      payload: JSON.stringify({ customerId, customerName, date, warehouseId, deliveryAddress, vehiclePlate, driverName, notes, showPrices, source, lines }),
+      payload: JSON.stringify({ customerId, customerName, date, warehouseId, deliveryAddress, vehiclePlate, driverName, notes, reference, showPrices, source, lines }),
     })
     unsaved.markClean()
     setLastSavedAt(new Date().toLocaleString('ar-EG'))
@@ -261,7 +262,7 @@ export function DeliveryNotesPage() {
       const data = JSON.parse(draft.payload)
       setCustomerId(data.customerId ?? null); setCustomerName(data.customerName ?? '')
       setDate(data.date ?? todayLocalIso()); setWarehouseId(data.warehouseId ?? null)
-      setDeliveryAddress(data.deliveryAddress ?? ''); setVehiclePlate(data.vehiclePlate ?? ''); setDriverName(data.driverName ?? '')
+      setDeliveryAddress(data.deliveryAddress ?? ''); setVehiclePlate(data.vehiclePlate ?? ''); setDriverName(data.driverName ?? ''); setReference(typeof data.reference === 'string' ? data.reference : '')
       setNotes(data.notes ?? ''); setShowPrices(Boolean(data.showPrices)); setSource(data.source ?? null)
       setLines(Array.isArray(data.lines) ? data.lines : [])
       toast.show(`استُعيدت «${draft.name}» ✓`)
@@ -284,6 +285,7 @@ export function DeliveryNotesPage() {
       partyLabel: selectedCustomer?.nameAr ?? (customerName.trim() || 'مستلم غير محدَّد'),
       customerLines: documentCustomerLines(selectedCustomer, editingNote?.customerContactHistory, customerId, settings.customerFieldVisibility),
       meta: [
+        ...(reference.trim() ? [{ label: 'المرجع', value: reference.trim() }] : []),
         ...(source ? [{ label: 'المصدر', value: sourceLabel(source) }] : []),
         ...(deliveryAddress.trim() ? [{ label: 'عنوان التسليم', value: deliveryAddress.trim() }] : []),
         ...(vehiclePlate.trim() ? [{ label: 'اللوحة', value: vehiclePlate.trim() }] : []),
@@ -322,6 +324,7 @@ export function DeliveryNotesPage() {
       partyLabel: note.customerName || customer?.nameAr || 'مستلم غير محدَّد',
       customerLines: documentCustomerLines(customer, note.customerContactHistory, note.customerId, settings.customerFieldVisibility),
       meta: [
+        ...(note.reference ? [{ label: 'المرجع', value: note.reference }] : []),
         ...(note.source ? [{ label: 'المصدر', value: sourceLabel(note.source) }] : []),
         ...(note.deliveryAddress ? [{ label: 'عنوان التسليم', value: note.deliveryAddress }] : []),
         ...(note.vehiclePlate ? [{ label: 'اللوحة', value: note.vehiclePlate }] : []),
@@ -388,7 +391,7 @@ export function DeliveryNotesPage() {
         date, customerId, customerName: selectedCustomer?.nameAr ?? (customerName.trim() || 'مستلم غير محدَّد'),
         warehouseId, lines: clean, source,
         deliveryAddress: deliveryAddress.trim() || deliveryAddressFromCustomer(selectedCustomer),
-        vehiclePlate: vehiclePlate.trim(), driverName: driverName.trim(), notes: notes.trim(), showPrices,
+        vehiclePlate: vehiclePlate.trim(), driverName: driverName.trim(), notes: notes.trim(), reference: reference.trim(), showPrices,
         receiverName: editingNote?.receiverName ?? '', receiverIdType: editingNote?.receiverIdType ?? '', receiverIdNumber: editingNote?.receiverIdNumber ?? '',
       }
       const errors = validateDeliveryNote({ customerName: payload.customerName, date, lines: clean })
@@ -420,7 +423,7 @@ export function DeliveryNotesPage() {
     } catch (e) { toast.show((e as Error).message, 'error') }
   }
   /* ════ حارس التغييرات غير المحفوظة — نفس نمط أمر الشراء ════ */
-  const signature = JSON.stringify({ customerId, customerName, date, warehouseId, deliveryAddress, vehiclePlate, driverName, notes, showPrices, source, lines, editingId })
+  const signature = JSON.stringify({ customerId, customerName, date, warehouseId, deliveryAddress, vehiclePlate, driverName, notes, reference, showPrices, source, lines, editingId })
   const unsaved = useUnsavedChangesGuard(signature)
   const closeEditor = () => setOpen(false)
   useEffect(() => {
@@ -493,6 +496,9 @@ export function DeliveryNotesPage() {
                   <option value="">كل المخازن — اختيار لكل سطر</option>
                   {warehouses.map((w) => <option key={w.id} value={w.id}>{w.nameAr}</option>)}
                 </QuickSelect>
+              </Field>
+              <Field label="المرجع" icon={<Hash size={11} />} hint="مرجع داخلي أو رقم أمر شراء / طلبية العميل — اختياري، يُطبع في بيانات السند">
+                <input className={inputCls} value={reference} maxLength={80} onChange={(e) => setReference(e.target.value)} placeholder="مثال: LPO-4417 أو رقم عرض الأسعار" aria-label="المرجع" data-dn-reference />
               </Field>
               <Field label="عنوان التسليم" icon={<Link2 size={11} />} hint="يُستمد من بطاقة العميل عند الحفظ إن تُرك فارغاً">
                 <input className={inputCls} value={deliveryAddress} onChange={(e) => setDeliveryAddress(e.target.value)} placeholder="عنوان التسليم — اختياري" aria-label="عنوان التسليم" />
@@ -714,6 +720,7 @@ export function DeliveryNotesPage() {
                       <div>{note.customerName}</div>
                       {note.deliveryAddress && <div className="text-[10.5px] text-slate-400">{note.deliveryAddress}</div>}
                       {note.vehiclePlate && <div className="text-[10.5px] text-slate-400">🚚 {note.vehiclePlate}{note.driverName ? ` · ${note.driverName}` : ''}</div>}
+                      {note.reference && <div className="text-[10.5px] text-slate-400 font-mono" dir="ltr">#{note.reference}</div>}
                     </td>
                     <td className="px-4 py-2.5 text-[12px] text-slate-400 font-mono">{note.date}</td>
                     <td className="px-4 py-2.5 text-slate-500">{note.lines.length} <span className="text-[10.5px] text-slate-400">· كمية {noteTotals.qty}</span></td>

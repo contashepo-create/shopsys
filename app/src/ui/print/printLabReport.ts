@@ -4,7 +4,8 @@
  * + جدول النتائج مع النطاق المرجعي وأعلام ▲ مرتفع / ▼ منخفض
  * يعاد استخدام printHtml من مطبعة الإيصالات.
  */
-import type { ReceiptSettings } from '../../core/receipt.ts'
+import { resolvePrintBackground, type ReceiptSettings } from '../../core/receipt.ts'
+import { printBackgroundFragments } from '../../core/printBackgroundHtml.ts'
 import type { LabOrder, LabPatient } from '../../data/repo.ts'
 import { escAttr, safeHexColor, safeLogoUrl } from '../../core/reportPrint.ts'
 
@@ -24,6 +25,8 @@ export function renderLabReportHtml(
   referrerName: string | null,
   settings: ReceiptSettings,
 ): string {
+  /* خلفية الطباعة (المستندات): طبقة الإعدادات نفسها التي تمرّ بها قوالب A4 */
+  const pb = printBackgroundFragments(resolvePrintBackground(settings))
   /* اللون والشعار قد يُستعادان من نسخة احتياطية معدّلة — يُطبَّعان قبل
      دخولهما CSS/سمة src. كانا يُحقنان خاماً داخل قالب التقرير. */
   const accent = safeHexColor(settings.accentColor, '#7c3aed')
@@ -77,13 +80,14 @@ export function renderLabReportHtml(
   .meta { display:grid; grid-template-columns:repeat(3,1fr); gap:6px 18px; background:#f8fafc; border:1px solid #e2e8f0; border-radius:10px; padding:10px 14px; margin-top:10px; }
   .meta b { color:${accent}; }
 </style></head><body>
-${watermark}
+${pb.pageBackground}${watermark}
 <div style="position:relative;z-index:1">
+${pb.headerImage}
   <div class="head">
     <div>
-      ${settings.showLogo && logoSrc ? `<img src="${escAttr(logoSrc)}" style="height:52px;margin-bottom:4px" />` : ''}
-      ${settings.showCompanyName === false ? '' : `<div style="font-size:20px;font-weight:900;color:${accent}">${esc(settings.shopName || 'المعمل')}</div>`}
-      ${settings.showHeaderLines ? settings.headerLines.filter(Boolean).map((l) => `<div style="color:#475569;font-size:11px">${esc(l)}</div>`).join('') : ''}
+      ${settings.showLogo && logoSrc && !pb.identityHidden ? `<img src="${escAttr(logoSrc)}" style="height:52px;margin-bottom:4px" />` : ''}
+      ${settings.showCompanyName === false || pb.identityHidden ? '' : `<div style="font-size:20px;font-weight:900;color:${accent}">${esc(settings.shopName || 'المعمل')}</div>`}
+      ${settings.showHeaderLines && !pb.identityHidden ? settings.headerLines.filter(Boolean).map((l) => `<div style="color:#475569;font-size:11px">${esc(l)}</div>`).join('') : ''}
     </div>
     <div style="text-align:left">
       <div style="font-size:16px;font-weight:900">تقرير نتائج التحاليل</div>
@@ -115,7 +119,8 @@ ${watermark}
     <div style="text-align:center"><div style="border-top:2px dotted #94a3b8;width:160px;padding-top:6px;font-weight:700">اعتماد الطبيب</div></div>
   </div>` : ''}
 
-  ${settings.showFooter && settings.footerText ? `<div style="text-align:center;margin-top:24px;color:#64748b;border-top:1px solid #e2e8f0;padding-top:8px">${esc(settings.footerText)}</div>` : ''}
+  ${settings.showFooter && settings.footerText && !pb.footerTextHidden ? `<div style="text-align:center;margin-top:24px;color:#64748b;border-top:1px solid #e2e8f0;padding-top:8px">${esc(settings.footerText)}</div>` : ''}
 </div>
+${pb.footerImage}
 </body></html>`
 }

@@ -4,6 +4,7 @@
  * وتوقيعان — كما تُسلِّم شركات تأجير المعدات ورقة عقد مع كل خروج معدة.
  */
 import { RENTAL_RESPONSIBILITY_LABELS, EXPENSE_BEARER_LABELS, type RentalResponsibilityMatrix } from '../../core/rental.ts'
+import { currentPrintBackground, printBackgroundFragments, type PrintBackgroundArg } from '../../core/printBackgroundHtml.ts'
 
 const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
 
@@ -32,7 +33,9 @@ export function renderRentalContractHtml(args: {
   billingMode?: 'reference' | 'upfront'
   driverName?: string
   responsibility?: RentalResponsibilityMatrix
-}): string {
+} & PrintBackgroundArg): string {
+  const pb = printBackgroundFragments(args.print ?? currentPrintBackground())
+
   const isRef = args.billingMode === 'reference'
   const respHtml = args.responsibility
     ? `<table>
@@ -59,8 +62,9 @@ export function renderRentalContractHtml(args: {
     .sig { text-align: center; font-weight: 700; }
     .sig .line { border-top: 1.5px solid #334155; padding-top: 5px; min-width: 170px; }
   </style></head><body>
+    ${pb.pageBackground}${pb.headerImage}
     <div class="head">
-      <h1>${esc(args.shopName)}</h1>
+      ${pb.identityHidden ? '' : `<h1>${esc(args.shopName)}</h1>`}
       <div class="sub">${isRef ? 'عقد إيجار معدة مرجعي (الفوترة دورية)' : 'عقد إيجار معدة'} ${args.shopPhone ? '— ' + esc(args.shopPhone) : ''}</div>
     </div>
     <div class="num"><span>عقد رقم: ${esc(args.contractNumber)}</span><span>التاريخ: ${esc(args.dateIso.slice(0, 10))}</span></div>
@@ -90,6 +94,7 @@ export function renderRentalContractHtml(args: {
       <div class="sig"><div class="line">الطرف الأول (المؤجّر)</div></div>
       <div class="sig"><div class="line">الطرف الثاني (المستأجر)</div></div>
     </div>
+    ${pb.footerImage}
     <script>window.onload = () => { window.print() }</script>
   </body></html>`
 }

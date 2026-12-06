@@ -7,7 +7,13 @@
  * ومن «الإعدادات ← إعدادات الطباعة».
  *
  * وحدة حسابية صرفة: لا DOM ولا React — تُنتج HTML نصياً ليطبعه `printHtml`.
+ *
+ * «خلفية الطباعة في كل قسم» (طلب المالك 2026-12-06): الإذن يطبّق طبقة صور المستندات
+ * (خلفية الصفحة · ترويسة مصوَّرة تُخفي ترويسة الفرع افتراضياً · تذييل مصوَّر يُخفي الملاحظة)
+ * عبر `print?: PrintBackgroundLayer` — بلا صور لا يتغير الخرج بحرف.
  */
+import type { PrintBackgroundLayer } from './receipt.ts'
+import { printBackgroundFragments } from './printBackgroundHtml.ts'
 
 export interface WarehouseReceiptSettings {
   /** ترويسة الفرع (الاسم والعنوان) أعلى الإذن */
@@ -91,6 +97,8 @@ export interface WarehouseReceiptDoc {
   footNote?: string
   lines: WarehouseReceiptLine[]
   settings: WarehouseReceiptSettings
+  /** طبقة صور الطباعة (المستندات) — اختيارية؛ غائبة أو بلا صور ⇒ بلا طبقة */
+  print?: PrintBackgroundLayer
 }
 
 const escapeHtml = (value: string): string =>
@@ -151,6 +159,7 @@ export function buildWarehouseReceiptHtml(doc: WarehouseReceiptDoc): string {
   const lines = sortWarehouseReceiptLines(doc.lines, settings)
   const columns = warehouseReceiptColumns(settings)
   const totals = warehouseReceiptTotals(lines)
+  const pb = printBackgroundFragments(doc.print ?? undefined)
   const head = columns.map((column) => `<th>${escapeHtml(column)}</th>`).join('')
   const body = lines.map((line, index) => {
     const cells = [String(index + 1)]
@@ -171,22 +180,24 @@ export function buildWarehouseReceiptHtml(doc: WarehouseReceiptDoc): string {
   const meta: string[] = [`رقم المستند: <b>${escapeHtml(doc.docNumber)}</b>`, `التاريخ: <b>${escapeHtml(doc.dateLabel)}</b>`]
   if (settings.showParty) meta.push(`الجهة: <b>${escapeHtml(doc.partyLabel)}</b>`)
   if (settings.showUser) meta.push(`المُصدِر: <b>${escapeHtml(doc.userLabel)}</b>`)
-  const header = settings.showBranchHeader
+  /* الترويسة المصوَّرة تحمل بيانات المنشأة فتُخفى ترويسة الفرع (الاسم/الفرع) ما لم يعكس المالك الإخفاء */
+  const header = settings.showBranchHeader && !pb.identityHidden
     ? `<div class="wr-head"><div class="wr-co">${escapeHtml(doc.companyName)}</div><div class="wr-br">${escapeHtml(doc.branchLabel)}</div></div>`
     : ''
   const signatures = settings.showSignatures
     ? '<div class="wr-sign"><div>أمين المخزن: ....................................<br/><small>التوقيع والتاريخ</small></div><div>المستلم: ....................................<br/><small>التوقيع والتاريخ</small></div></div>'
     : ''
-  const footNote = settings.showFootNote
+  const footNote = settings.showFootNote && !pb.footerTextHidden
     ? `<p class="wr-note">${escapeHtml(doc.footNote || 'هذا الإذن للتسليم والاستلام المخزني فقط ولا يحمل أي قيم مالية.')}</p>`
     : ''
   const page = (copyIndex: number) => `<section class="wr-page">
-    ${header}
+    ${pb.headerImage}${header}
     <h1>${escapeHtml(doc.title)}</h1>
     <div class="wr-meta">${meta.map((item) => `<span>${item}</span>`).join('')}</div>
     <table><thead><tr>${head}</tr></thead><tbody>${body || `<tr><td class="mid" colspan="${columns.length}">لا توجد بنود</td></tr>`}</tbody>${totalsRow}</table>
     ${signatures}
     ${footNote}
+    ${pb.footerImage}
     <div class="wr-copy">نسخة ${copyIndex + 1} من ${settings.copies}</div>
   </section>`
   const pages = Array.from({ length: Math.min(3, Math.max(1, settings.copies)) }, (_, index) => page(index)).join('')
@@ -209,5 +220,5 @@ export function buildWarehouseReceiptHtml(doc: WarehouseReceiptDoc): string {
     .wr-sign { display: flex; justify-content: space-between; gap: 16px; margin-top: 26px; font-size: 11px; }
     .wr-note { margin-top: 14px; font-size: 10px; color: #64748b; text-align: center; }
     .wr-copy { margin-top: 6px; font-size: 9px; color: #94a3b8; text-align: center; }
-  </style></head><body>${pages}</body></html>`
+  </style></head><body>${pb.pageBackground}${pages}</body></html>`
 }

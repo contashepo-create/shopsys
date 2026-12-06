@@ -68,11 +68,11 @@ export function QuickPrintSettings({ wide = false }: { wide?: boolean }) {
           </label>
         ))}
       </div>
-      {wide && (
-        <div className="thermal-preview-quick-style thermal-preview-quick-bg" data-quick-printbg title="صور الطباعة (خلفية/ترويسة/تذييل) تُرفع من «المزيد من إعدادات الطباعة ← خلفية الطباعة» — ومن هنا تُزال فوراً لتجربة الطباعة بلا صورة">
-          <span>صور الطباعة</span>
+      {/* «صور الطباعة»: على الرول الحراري لا خلفية صفحة (تأكل الورق) فتُعرض الترويسة/التذييل فقط */}
+      <div className="thermal-preview-quick-style thermal-preview-quick-bg" data-quick-printbg title="صور الطباعة (خلفية/ترويسة/تذييل) تُرفع من «المزيد من إعدادات الطباعة ← خلفية الطباعة» — ومن هنا تُزال فوراً لتجربة الطباعة بلا صورة">
+          <span>صور الطباعة{wide ? '' : ' — الرول: ترويسة/تذييل فقط، بلا خلفية صفحة'}</span>
           <div className="flex flex-wrap items-center gap-1.5 mt-1">
-            {bgSlots.map((slot) => (
+            {bgSlots.filter((slot) => wide || slot.key !== 'background').map((slot) => (
               <span key={slot.key} className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-bold ${slot.set ? 'bg-brand-500/10 text-brand-700 dark:text-brand-300' : 'bg-slate-100 text-slate-400 dark:bg-slate-800'}`} data-quick-printbg-slot={slot.key} data-quick-printbg-set={slot.set ? '1' : '0'}>
                 {slot.label}: {slot.set ? 'مصوَّرة' : '—'}
                 {slot.set && (
@@ -82,7 +82,6 @@ export function QuickPrintSettings({ wide = false }: { wide?: boolean }) {
             ))}
           </div>
         </div>
-      )}
       {wide && (
         <label className="thermal-preview-quick-style">
           نمط الفاتورة الكبيرة

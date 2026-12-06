@@ -9,7 +9,7 @@ import { persist } from 'zustand/middleware'
 import type { Country } from '../core/countries.ts'
 import { toggleModuleList, effectiveModules, clampModulesToLicense, withDependencies, ACTIVITY_TEMPLATES, type ActivityTemplate, type ItemFeature, type BusinessModule } from '../core/activities.ts'
 import { bindLegacyFiscalYearsToMain as bindFiscalYearsToMain, validateFiscalYear, type FiscalYear } from '../core/fiscal.ts'
-import { DEFAULT_RECEIPT_SETTINGS, headerLineItemsOf, identityHeaderVisible, validPrintAssetDataUrl, PRINT_ASSET_KINDS, type IdentityHeaderKey, type PrintAsset, type PrintAssetKind, type ReceiptSettings, visibleHeaderLines } from '../core/receipt.ts'
+import { DEFAULT_RECEIPT_SETTINGS, headerLineItemsOf, identityHeaderVisible, validPrintAssetDataUrl, PRINT_ASSET_KINDS, fitPrintAssetLibrary, type IdentityHeaderKey, type PrintAsset, type PrintAssetKind, type ReceiptSettings, visibleHeaderLines } from '../core/receipt.ts'
 import type { QuotationTermsTemplate } from '../core/contracting.ts'
 import { createJSONStorage } from 'zustand/middleware'
 import { settingsAppStorage, registerExternalSnapshotApplier } from '../data/persistentStorage.ts'
@@ -27,6 +27,8 @@ import { branchOfRecord, resolveBranchActivityId, resolveBranchModules, type Bra
 import { resolveBusinessTax, type BusinessTaxStatus } from '../core/taxRegistration.ts'
 import { DEFAULT_SCHEDULE_SETTINGS, type ScheduleSettings } from '../core/schedule.ts'
 import { DEFAULT_REPORT_PRINT, registerReportPrintSettingsProvider, type ReportPrintSettings } from '../core/reportPrint.ts'
+import { registerPrintBackgroundProvider } from '../core/printBackgroundHtml.ts'
+import { resolvePrintBackground } from '../core/receipt.ts'
 import { DEFAULT_LABEL_SETTINGS, type LabelSettings } from '../core/labels.ts'
 import { DEFAULT_FX_RATES_SETTINGS, normalizeFxRatesSettings, type FxRatesMap, type FxRatesSettings, type FxRateRecord } from '../core/fxRates.ts'
 import { DEFAULT_SCALE_RULES, validateScaleRule, type ScaleRule } from '../core/barcode.ts'
@@ -1028,7 +1030,7 @@ export const useAppStore = create<AppState>()(
         if (!name) throw new Error('اسم العنصر مطلوب')
         if (!validPrintAssetDataUrl(input.dataUrl)) throw new Error('صورة العنصر غير صالحة أو كبيرة جداً')
         const asset: PrintAsset = { id: crypto.randomUUID(), kind: input.kind, name, dataUrl: input.dataUrl, createdAt: new Date().toISOString() }
-        set((s) => ({ printAssets: [...s.printAssets, asset].slice(-60) }))
+        set((s) => ({ printAssets: fitPrintAssetLibrary([...s.printAssets, asset]) }))
         return asset
       },
       deletePrintAsset: (id) => set((s) => ({ printAssets: s.printAssets.filter((asset) => asset.id !== id) })),
@@ -1563,7 +1565,7 @@ export const useAppStore = create<AppState>()(
           state.baseReportPrint = { ...DEFAULT_REPORT_PRINT, ...(state.baseReportPrint ?? state.reportPrint ?? {}) }
           // مكتبة عناصر الطباعة (2026-12-06): نسخة احتياطية قديمة بلا المكتبة ⇒ فارغة؛ وعناصر صورها تالفة تُسقط
           state.printAssets = Array.isArray(state.printAssets)
-            ? state.printAssets.filter((asset) => asset && typeof asset.id === 'string' && PRINT_ASSET_KINDS.includes(asset.kind) && validPrintAssetDataUrl(asset.dataUrl))
+            ? fitPrintAssetLibrary(state.printAssets.filter((asset) => asset && typeof asset.id === 'string' && PRINT_ASSET_KINDS.includes(asset.kind) && validPrintAssetDataUrl(asset.dataUrl)))
             : []
           const savedBranchProfiles = state.branchBusinessProfiles ?? {}
           state.branchBusinessProfiles = Object.fromEntries(Object.entries(savedBranchProfiles).map(([branchId, saved]) => {
@@ -1783,3 +1785,5 @@ registerExternalSnapshotApplier((storeName) => {
    كانت نافذة المعاينة تُبنى بإعدادات لحظة الفتح ولا تتغير عند تعديل اللون/
    حجم الخط/التوقيعات/العلامة المائية من لوحة الإعدادات السريعة. */
 registerReportPrintSettingsProvider(() => useAppStore.getState().reportPrint ?? DEFAULT_REPORT_PRINT)
+/* طبقة صور الطباعة (المستندات) للطابعات المستقلة — تُقرأ لحظة إعادة البناء كإعدادات التقارير */
+registerPrintBackgroundProvider(() => resolvePrintBackground(useAppStore.getState().receipt))

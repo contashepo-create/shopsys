@@ -18,6 +18,7 @@ const { useAppStore } = await import('../src/stores/app.store.ts')
 const {
   validateDeliveryNote, deliveryNoteTotals, deliveryNoteLinesFromSale, deliveryNoteLinesFromQuotation,
   deliveryNoteLinesFromBoq, deliveryAddressFromCustomer, assertDeliveryNoteTransition, DELIVERY_NOTE_TRANSITIONS,
+  normalizeDeliveryNoteReference, DELIVERY_NOTE_REFERENCE_MAX,
 } = await import('../src/core/deliveryNotes.ts')
 const { buildSimpleDocModel, DEFAULT_RECEIPT_SETTINGS } = await import('../src/core/receipt.ts')
 const { buildModelHtml } = await import('../src/ui/print/printDoc.ts')
@@ -135,6 +136,24 @@ describe('«تعبئة من» — نسخ أسماء وكميات فقط', () => 
   it('من جدول كميات مشروع: كود البند ووصفه ووحدته', () => {
     const lines = deliveryNoteLinesFromBoq([{ code: '1-2', descriptionAr: 'خرسانة مسلحة', unit: 'م3', qty: 20, unitPriceMinor: 45000 }])
     expect(lines).toEqual([{ itemId: null, code: '1-2', nameAr: 'خرسانة مسلحة', qty: 20, unitAr: 'م3', unitPriceMinor: 45000, notes: '' }])
+  })
+})
+
+describe('المرجع — نفس «المرجع» في أمر الشراء (مرجع داخلي أو رقم أمر شراء العميل)', () => {
+  it('يُهذَّب ويُقصّ عند الحد، والتحقق يرفض الأطول، والمخزن يحفظه ويعدّله حتى بعد التسليم (ليس من الحقول المجمَّدة)', () => {
+    expect(normalizeDeliveryNoteReference('  LPO-4417 ')).toBe('LPO-4417')
+    expect(normalizeDeliveryNoteReference(undefined)).toBe('')
+    expect(normalizeDeliveryNoteReference(42)).toBe('')
+    expect(normalizeDeliveryNoteReference('x'.repeat(100))).toHaveLength(DELIVERY_NOTE_REFERENCE_MAX)
+    expect(validateDeliveryNote({ customerName: 'عميل', date: '2026-12-06', lines: baseInput().lines, reference: 'x'.repeat(81) }), 'مرجع أطول من الحد مرفوض').toContain(`المرجع طويل جداً (${DELIVERY_NOTE_REFERENCE_MAX} حرفاً كحد أقصى)`)
+    expect(validateDeliveryNote({ customerName: 'عميل', date: '2026-12-06', lines: baseInput().lines, reference: 'LPO-1' })).toEqual([])
+    const note = S().addDeliveryNote({ ...baseInput(), reference: '  LPO-4417  ' })
+    expect(note.reference, 'يُحفظ مهذَّباً').toBe('LPO-4417')
+    expect(S().addDeliveryNote(baseInput()).reference, 'سند بلا مرجع ⇒ فارغ').toBe('')
+    S().signDeliveryNote(note.id, { receiverName: 'سالم', dataUrl: PNG })
+    expect(S().updateDeliveryNote(note.id, { reference: 'LPO-9000' }).reference, 'المرجع يُعدَّل بعد التسليم').toBe('LPO-9000')
+    expect(() => S().updateDeliveryNote(note.id, { reference: 'x'.repeat(95) })).not.toThrow('المخزن يقصّ المرجع عند الحد بدل الرفض')
+    expect(S().deliveryNotes.find((row) => row.id === note.id)!.reference).toHaveLength(DELIVERY_NOTE_REFERENCE_MAX)
   })
 })
 

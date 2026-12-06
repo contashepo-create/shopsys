@@ -14,10 +14,12 @@ import assert from 'node:assert/strict'
 import { existsSync, readFileSync } from 'node:fs'
 import { reporter } from './auditKit.mjs'
 import {
-  DEFAULT_RECEIPT_SETTINGS, PRINT_ASSET_KINDS, PRINT_ASSET_LIMITS, PRINT_ASSET_MAX_BYTES,
+  DEFAULT_RECEIPT_SETTINGS, PRINT_ASSET_KINDS, PRINT_ASSET_LIMITS, PRINT_ASSET_MAX_BYTES, PRINT_ASSET_LIBRARY_MAX_BYTES, PRINT_ASSET_LIBRARY_MAX_COUNT, fitPrintAssetLibrary,
   buildSimpleDocModel, clampPrintAssetNumber, resolvePrintBackground, validPrintAssetDataUrl,
 } from '../src/core/receipt.ts'
 import { DEFAULT_REPORT_PRINT, renderReportShell } from '../src/core/reportPrint.ts'
+import { DEFAULT_WAREHOUSE_RECEIPT, buildWarehouseReceiptHtml } from '../src/core/warehouseReceipt.ts'
+import { currentPrintBackground, printBackgroundFragments, registerPrintBackgroundProvider } from '../src/core/printBackgroundHtml.ts'
 import { buildModelHtml } from '../src/ui/print/printDoc.ts'
 
 const R = reporter('خلفية الطباعة — ثلاث خانات مستقلة ومكتبة وخلفيات جاهزة للتقارير')
@@ -29,6 +31,10 @@ const lettersSrc = read('core/letterBackgrounds.ts')
 const store = read('stores/app.store.ts')
 const a4Print = read('ui/print/printInvoiceA4.ts')
 const rollPrint = read('ui/print/printReceipt.ts')
+const bgHtml = read('core/printBackgroundHtml.ts')
+const warehouse = read('core/warehouseReceipt.ts')
+const STANDALONE = ['printStatement', 'printItemLedger', 'printWaybill', 'printWarranty', 'printCarSale', 'printRentalContract', 'printProject', 'printSurvey', 'printCloseout', 'printPrescription', 'printPatientRecord', 'printExtract', 'printLabReport', 'printMaintenanceTicket']
+const standalone = Object.fromEntries(STANDALONE.map((name) => [name, read(`ui/print/${name}.ts`)]))
 const assetFile = read('ui/print/printAssetFile.ts')
 const editor = read('ui/components/PrintBackgroundEditor.tsx')
 const hook = read('ui/hooks/usePrintBackgroundLayer.ts')
@@ -130,10 +136,55 @@ const model = (settings) => buildSimpleDocModel({
   R.ok(`خلفيات جاهزة في النظام للتقارير: ${ids.length} خلفيات (ملفاتها موجودة، من خلفيات الخطابات نفسها) — صف بنقرة في محرر التقارير فقط`)
 }
 
+/* ─── «في كل قسم»: الطابعات المستقلة تتبنّى الطبقة نفسها ─── */
+{
+  const empty = printBackgroundFragments(undefined)
+  assert.deepEqual(empty, { pageBackground: '', headerImage: '', footerImage: '', identityHidden: false, footerTextHidden: false, any: false }, 'بلا صور ⇒ مقاطع فارغة (لا يتغير خرج أي طابعة)')
+  const layer = { backgroundDataUrl: PNG, backgroundOpacity: 40, headerImageDataUrl: JPEG, headerImageHeightMm: 45, headerImageHidesIdentity: true, footerImageDataUrl: WEBP, footerImageHeightMm: 20, footerImageHidesFooterText: true }
+  const full = printBackgroundFragments(layer)
+  assert.ok(/data-print-background style="position:fixed;inset:0;z-index:-1;pointer-events:none;opacity:0\.4"/.test(full.pageBackground) && full.pageBackground.includes(PNG))
+  assert.ok(/data-print-header-image[^>]*><img[^>]*max-height:45mm/.test(full.headerImage) && full.headerImage.includes(JPEG))
+  assert.ok(/data-print-footer-image[^>]*><img[^>]*max-height:20mm/.test(full.footerImage) && full.footerImage.includes(WEBP))
+  assert.equal(full.identityHidden, true); assert.equal(full.footerTextHidden, true)
+  assert.equal(printBackgroundFragments({ ...layer, backgroundDataUrl: 'https://evil.example/x.png' }).pageBackground, '', 'المساعد يُطبَّع بنفسه')
+  registerPrintBackgroundProvider(() => layer); assert.equal(currentPrintBackground().backgroundDataUrl, PNG, 'المزوّد يُقرأ لحظة القراءة')
+  registerPrintBackgroundProvider(() => empty)
+  /* إذن استلام المستودع — مصرَّح به في الطلب — فعلياً */
+  const doc = (print) => ({ title: 'إذن استلام مستودع', docNumber: 'S-0001', dateLabel: '2026-12-06', partyLabel: 'شركة الأمل', branchLabel: 'الفرع الرئيسي', companyName: 'مؤسسة تحكم', userLabel: 'أحمد', lines: [{ nameAr: 'شاي', qty: 3, unit: 'علبة' }], settings: DEFAULT_WAREHOUSE_RECEIPT, ...(print ? { print } : {}) })
+  const plainWr = buildWarehouseReceiptHtml(doc())
+  assert.ok(!plainWr.includes('data-print-') && plainWr.includes('مؤسسة تحكم') && plainWr.includes('لا يحمل أي قيم مالية'), 'الإذن بلا طبقة كما كان')
+  const layeredWr = buildWarehouseReceiptHtml(doc({ backgroundDataUrl: PNG, backgroundOpacity: 100, headerImageDataUrl: JPEG, headerImageHeightMm: 45, headerImageHidesIdentity: true, footerImageDataUrl: WEBP, footerImageHeightMm: 20, footerImageHidesFooterText: true }))
+  assert.ok(layeredWr.includes('data-print-background') && layeredWr.includes(PNG) && layeredWr.includes('data-print-header-image') && layeredWr.includes('data-print-footer-image'), 'الإذن بالطبقة الثلاثة')
+  assert.ok(!layeredWr.includes('مؤسسة تحكم') && !layeredWr.includes('الفرع الرئيسي'), 'الترويسة المصوَّرة تخفي ترويسة الفرع')
+  assert.ok(!layeredWr.includes('لا يحمل أي قيم مالية'), 'التذييل المصوَّر يخفي الملاحظة')
+  assert.ok(/print\?: PrintBackgroundLayer/.test(warehouse) && /printBackgroundFragments\(doc\.print \?\? undefined\)/.test(warehouse))
+  assert.ok(/print: currentPrintBackground\(\)/.test(read('ui/print/previewWarehouseReceipt.ts')), 'قمع المعاينة يمرّر طبقة المستندات الحية')
+  /* بقية الطابعات المستقلة: نصياً — كل واحدة تتبنّى المقاطع الثلاثة وبوابتي الإخفاء */
+  for (const [name, src] of Object.entries(standalone)) {
+    assert.ok(src.includes('printBackgroundFragments('), `${name}: يتبنّى المُساعِد`)
+    assert.ok(src.includes('${pb.pageBackground}') && src.includes('${pb.headerImage}') && src.includes('${pb.footerImage}'), `${name}: المقاطع الثلاثة في الصفحة`)
+    assert.ok(src.includes('pb.identityHidden'), `${name}: الترويسة المصوَّرة تخفي بيانات المنشأة`)
+    assert.ok(/PrintBackgroundArg|print\?: PrintBackgroundLayer|resolvePrintBackground\(settings\)/.test(src), `${name}: الوسيط اختياري`)
+  }
+  assert.ok(/export function registerPrintBackgroundProvider/.test(bgHtml) && /registerPrintBackgroundProvider\(\(\) => resolvePrintBackground\(useAppStore\.getState\(\)\.receipt\)\)/.test(store), 'المخزن يسجّل مزوّد طبقة المستندات')
+  /* الحراري والملصقات لا تتبنّى خلفية صفحة (تصميم): الرول له طبقته الخاصة بلا خلفية، والملصقات/المطبخ بلا طبقة */
+  for (const name of ['printProLabels', 'printKitchen']) assert.ok(!read(`ui/print/${name}.ts`).includes('printBackgroundFragments('), `${name}: بلا طبقة`)
+  assert.ok(!standalone.printMaintenanceTicket.split('export function renderTicketInvoiceHtml')[0].includes('pb.'), 'إيصال أمر الصيانة الحراري بلا طبقة')
+  R.ok(`«في كل قسم»: إذن استلام المستودع فعلياً + ${STANDALONE.length} طابعة مستقلة (كشف حساب/صنف · بوليصة · ضمان · عقود · مشروع · حصر · إقفال · طبي · مستخلص · مختبر · صيانة) تتبنّى الطبقة نفسها عبر مُساعِد واحد ومزوّد المخزن؛ والملصقات والمطبخ والرول بلا خلفية صفحة`)
+}
+
 /* ─── المخزن ─── */
 {
   assert.ok(/printAssets: PrintAsset\[\]/.test(store) && /addPrintAsset:/.test(store) && /deletePrintAsset:/.test(store) && /renamePrintAsset:/.test(store))
-  assert.ok(/printAssets: \[\.\.\.s\.printAssets, asset\]\.slice\(-60\)/.test(store), 'حد المكتبة 60 عنصراً — الأقدم يسقط')
+  assert.ok(/printAssets: fitPrintAssetLibrary\(\[\.\.\.s\.printAssets, asset\]\)/.test(store), 'المكتبة تُقيَّد عند الإضافة (عدد + ميزانية بايتات)')
+  assert.ok(/fitPrintAssetLibrary\(state\.printAssets\.filter/.test(store), 'المكتبة تُقيَّد عند الاستعادة أيضاً')
+  /* فعلياً: 61 عنصراً ⇒ 60 (الأقدم يسقط)؛ وميزانية البايتات تُسقط الأقدم حتى يبقى الأحدث وحده ثم يقبل */
+  const many = Array.from({ length: 61 }, (_, i) => ({ dataUrl: 'data:image/png;base64,' + 'A'.repeat(50), id: String(i) }))
+  const fitted = fitPrintAssetLibrary(many)
+  assert.equal(fitted.length, PRINT_ASSET_LIBRARY_MAX_COUNT); assert.equal(fitted[fitted.length - 1].id, '60'); assert.equal(fitted[0].id, '1')
+  const big = Array.from({ length: 6 }, (_, i) => ({ dataUrl: 'data:image/png;base64,' + 'A'.repeat(1_000_000), id: String(i) }))
+  const fittedBig = fitPrintAssetLibrary(big)
+  assert.ok(fittedBig.reduce((sum, a) => sum + a.dataUrl.length, 0) <= PRINT_ASSET_LIBRARY_MAX_BYTES && fittedBig[fittedBig.length - 1].id === '5' && fittedBig.length === 3, 'ميزانية البايتات تُسقط الأقدم وتبقي الأحدث')
   assert.ok(/state\.printAssets = Array\.isArray\(state\.printAssets\)[\s\S]{0,200}validPrintAssetDataUrl/.test(store), 'المكتبة تُصفّى عند الاستعادة (صور صالحة فقط)')
   const fnReceipt = store.match(/function sanitizedBranchReceipt\([\s\S]*?\n\}\n/)?.[0] ?? ''
   const fnReport = store.match(/function sanitizedBranchReportPrint\([\s\S]*?\n\}\n/)?.[0] ?? ''
@@ -147,7 +198,7 @@ const model = (settings) => buildSimpleDocModel({
   assert.ok(partialize.includes('...rest'), 'partialize تحفظ بقية الحالة')
   const excluded = partialize.match(/const \{([^}]+)\} = state/)?.[1] ?? ''
   assert.ok(excluded && !excluded.includes('printAssets'), 'المكتبة (printAssets) ليست من الحقول المستثناة من الحفظ ⇒ محفوظة')
-  R.ok('المخزن: مكتبة عناصر الطباعة (حد 60، تصفية عند الاستعادة، محفوظة) — والفرع الجديد لا يرث ترويسة/تذييل الرئيسي ويرث الخلفية')
+  R.ok('المخزن: مكتبة عناصر الطباعة (حد 60 + ميزانية 4MB — الأقدم يسقط، تصفية عند الاستعادة، محفوظة) — والفرع الجديد لا يرث ترويسة/تذييل الرئيسي ويرث الخلفية')
 }
 
 /* ─── الطابعات ─── */
@@ -183,7 +234,7 @@ const model = (settings) => buildSimpleDocModel({
   }
   assert.ok(/useAppStore/.test(hook) && /const layer: PrintBackgroundLayerValue = target === 'receipt'/.test(hook) && /if \(target === 'receipt'\) updateReceipt\(patch\)\s*else updateReportPrint\(patch\)/.test(hook), 'hook الطبقة يقرأ/يكتب القسمين بالخريطة نفسها')
   assert.ok(/usePrintBackgroundLayer\('receipt'\)/.test(quick), 'الإعدادات السريعة تقرأ طبقة المستندات')
-  assert.ok(/\{wide && \(\s*<div[^>]*data-quick-printbg/.test(quick), 'شريط «صور الطباعة» في الوضع العريض فقط (الرول بلا خلفية)')
+  assert.ok(/data-quick-printbg/.test(quick) && /bgSlots\.filter\(\(slot\) => wide \|\| slot\.key !== 'background'\)\.map/.test(quick), 'شريط «صور الطباعة» في الوضعين — وعلى الرول الترويسة/التذييل فقط (بلا خلفية صفحة)')
   for (const slot of ['background', 'header', 'footer']) assert.ok(quick.includes(`data-quick-printbg-slot=${slot}`) || quick.includes('data-quick-printbg-slot={slot.key}'), `QuickPrintSettings: خانة ${slot}`)
   assert.ok(/خلفية الطباعة/.test(popup), 'نافذة إعدادات الطباعة تذكر «خلفية الطباعة»')
   assert.ok(/accept="image\/png,image\/jpeg,image\/webp"/.test(editor), 'رفع PNG/JPEG/WebP فقط')

@@ -112,6 +112,17 @@ export interface PrintAsset {
 }
 /** حد حجم صور العناصر (بايت) — يكفي ترويسة A4 بجودة طباعة دون تضخيم التخزين */
 export const PRINT_ASSET_MAX_BYTES = 1_500_000
+/** ميزانية المكتبة كلها (محارف data URL ≈ بايت) — نسخة الويب تحفظ في localStorage بسقف ~5MB فلا يُترك الحفظ يفشل بصمت */
+export const PRINT_ASSET_LIBRARY_MAX_BYTES = 4_000_000
+export const PRINT_ASSET_LIBRARY_MAX_COUNT = 60
+/** يُبقي أحدث العناصر ضمن الميزانية والعدد — الأقدم يسقط (الدفع يُحفظ أولاً بالترتيب) */
+export function fitPrintAssetLibrary<T extends { dataUrl: string }>(assets: readonly T[]): T[] {
+  const kept = assets.slice(-PRINT_ASSET_LIBRARY_MAX_COUNT)
+  let total = kept.reduce((sum, asset) => sum + asset.dataUrl.length, 0)
+  const result = [...kept]
+  while (result.length > 1 && total > PRINT_ASSET_LIBRARY_MAX_BYTES) total -= (result.shift() as T).dataUrl.length
+  return result
+}
 /** صورة عنصر طباعة صالحة: PNG/JPEG/WebP بصيغة data فقط — لا svg ولا روابط */
 export function validPrintAssetDataUrl(value: unknown): value is string {
   return typeof value === 'string' && value.length <= PRINT_ASSET_MAX_BYTES

@@ -12,7 +12,7 @@ import { reporter } from './auditKit.mjs'
 import {
   validateDeliveryNote, deliveryNoteTotals, deliveryNoteLinesFromSale, deliveryNoteLinesFromQuotation,
   deliveryNoteLinesFromBoq, deliveryAddressFromCustomer, assertDeliveryNoteTransition, DELIVERY_NOTE_TRANSITIONS,
-  DELIVERY_NOTE_STATUS_AR,
+  DELIVERY_NOTE_STATUS_AR, normalizeDeliveryNoteReference,
 } from '../src/core/deliveryNotes.ts'
 import { buildSimpleDocModel, DEFAULT_RECEIPT_SETTINGS } from '../src/core/receipt.ts'
 import { buildModelHtml } from '../src/ui/print/printDoc.ts'
@@ -50,6 +50,9 @@ const line = (over = {}) => ({ itemId: 7, code: 'TEA-1', nameAr: 'شاي معت�
   assert.ok(validateDeliveryNote({ customerName: 'عميل', date: '2026-12-06', lines: [line({ qty: -2 })] }).length > 0)
   assert.ok(validateDeliveryNote({ customerName: 'عميل', date: '2026-12-06', lines: [line({ unitPriceMinor: -1 })] }).length > 0)
   assert.deepEqual(validateDeliveryNote({ customerName: 'عميل', date: '2026-12-06', lines: [line()] }), [])
+  /* «المرجع» — خانة أمر الشراء نفسها (رقم أمر شراء العميل/LPO): تهذيب وحد أقصى */
+  assert.equal(normalizeDeliveryNoteReference('  LPO-4417 '), 'LPO-4417'); assert.equal(normalizeDeliveryNoteReference(undefined), '')
+  assert.ok(validateDeliveryNote({ customerName: 'عميل', date: '2026-12-06', lines: [line()], reference: 'x'.repeat(81) }).length === 1)
   assert.deepEqual(validateDeliveryNote({ customerName: 'عميل', date: '2026-12-06', lines: [{ itemId: null, code: '', nameAr: 'نقل', qty: 1, unitAr: 'مقطوعية', unitPriceMinor: 0, notes: '' }] }), [])
   R.ok('التحقق: المستلم والتاريخ وبند بكمية موجبة — والبند الحرّ صالح باسمه')
 }
@@ -110,10 +113,11 @@ const line = (over = {}) => ({ itemId: 7, code: 'TEA-1', nameAr: 'شاي معت�
 
 /* ─── الصفحة: نفس هيئة أمر الشراء وأدواته ─── */
 {
-  for (const marker of ['data-dn-list', 'data-dn-row', 'data-dn-doc-editor', 'data-dn-lines', 'data-dn-totals', 'data-dn-notes', 'data-dn-signature', 'data-dn-sign=', 'data-dn-free-line'])
+  for (const marker of ['data-dn-list', 'data-dn-row', 'data-dn-doc-editor', 'data-dn-lines', 'data-dn-totals', 'data-dn-notes', 'data-dn-signature', 'data-dn-sign=', 'data-dn-free-line', 'data-dn-reference'])
     assert.ok(page.includes(marker), `الصفحة بلا معرّف فحص: ${marker}`)
   assert.ok(/<InvoicePOSFrame[\s\S]{0,400}docKind="delivery_note"/.test(page), 'المحرر لا يستعمل إطار الفاتورة بهوية سند التسليم')
   assert.ok(/ledgerLabel="سجل سندات التسليم"/.test(page), 'شريط الحالة لا يسمّي سجل السندات')
+  assert.ok(/label: 'المرجع', value: note\.reference/.test(page) && /reference: normalizeDeliveryNoteReference\(input\.reference\)/.test(repo), 'المرجع لا يُحفظ ولا يُطبع في بيانات السند')
   assert.ok(/<SignaturePad/.test(page), 'لوحة توقيع المستلم غائبة')
   assert.ok(/<FillFromPicker sources=\{fillSources\}/.test(page), 'زر «تعبئة من» غائب')
   assert.ok(/group: 'فواتير البيع'/.test(page) && /group: 'عروض الأسعار'/.test(page) && /group: 'المشاريع'/.test(page), 'مصادر التعبئة ناقصة')

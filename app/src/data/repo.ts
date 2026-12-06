@@ -187,7 +187,7 @@ import {
   validatePurchaseOrder, derivePurchaseOrderStatus,
 } from '../core/purchaseOrders.ts'
 import {
-  assertDeliveryNoteTransition, validateDeliveryNote,
+  assertDeliveryNoteTransition, normalizeDeliveryNoteReference, validateDeliveryNote,
   type DeliveryNote, type DeliveryNoteChanges, type DeliveryNoteInput, type DeliveryNoteSignature, type DeliveryNoteStatus,
 } from '../core/deliveryNotes.ts'
 import type { PendingPartOrder, PendingPartOrderStatus } from '../core/partOrders.ts'
@@ -8502,6 +8502,7 @@ export const useRawDataStore = create<DataState>()(
           vehiclePlate: String(input.vehiclePlate ?? '').trim(),
           driverName: String(input.driverName ?? '').trim(),
           notes: String(input.notes ?? ''),
+          reference: normalizeDeliveryNoteReference(input.reference),
           showPrices: input.showPrices === true,
           createdBy: state.appUsers.find((user) => user.id === state.currentUserId)?.nameAr
             ?? useAppStore.getState().companySetup?.ownerName ?? useAppStore.getState().setup.ownerName ?? 'المالك',
@@ -8538,6 +8539,7 @@ export const useRawDataStore = create<DataState>()(
           lines,
           date: editable.date ?? current.date,
           source: editable.source !== undefined ? editable.source : current.source,
+          reference: editable.reference !== undefined ? normalizeDeliveryNoteReference(editable.reference) : current.reference ?? '',
           ...(customer && (customerChanged || !current.customerContactHistory?.length)
             ? { customerContactHistory: appendCustomerContact(customerChanged ? undefined : current.customerContactHistory, customer, state) }
             : customer ? {} : { customerContactHistory: undefined }),

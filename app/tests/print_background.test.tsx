@@ -11,17 +11,23 @@
  *  • الواجهة: بطاقة «خلفية الطباعة» في إعدادات الطباعة (مستندات + تقارير)، الإدراج من
  *    المكتبة والإزالة، وحالة الصور في الإعدادات السريعة داخل أي مستند.
  *  • التقارير: «خلفية جاهزة مسبقاً في النظام» — صف خلفيات جاهزة بنقرة تُطبع خلف كل تقرير.
+ *  • الطابعات المستقلة (إذن استلام المستودع · كشف حساب · كشف صنف · بوليصة · عقود · طبي…)
+ *    تتبنّى الطبقة نفسها عبر `printBackgroundFragments` — بلا صور لا يتغير خرجها بحرف.
  */
 import { afterEach, describe, expect, it } from 'vitest'
 import { act, cleanup, fireEvent, render } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import {
-  DEFAULT_RECEIPT_SETTINGS, PRINT_ASSET_KINDS, PRINT_ASSET_LIMITS, PRINT_ASSET_MAX_BYTES,
+  DEFAULT_RECEIPT_SETTINGS, PRINT_ASSET_KINDS, PRINT_ASSET_LIMITS, PRINT_ASSET_MAX_BYTES, PRINT_ASSET_LIBRARY_MAX_BYTES, fitPrintAssetLibrary,
   buildSimpleDocModel, clampPrintAssetNumber, resolvePrintBackground, validPrintAssetDataUrl, type ReceiptSettings,
 } from '../src/core/receipt.ts'
 import { printAssetNameFromFile } from '../src/ui/print/printAssetFile.ts'
 import { PRINT_BACKGROUND_PRESETS, printBackgroundPresetId } from '../src/core/printBackgroundPresets.ts'
 import { renderReportShell } from '../src/core/reportPrint.ts'
+import { currentPrintBackground, printBackgroundFragments, registerPrintBackgroundProvider } from '../src/core/printBackgroundHtml.ts'
+import { DEFAULT_WAREHOUSE_RECEIPT, buildWarehouseReceiptHtml } from '../src/core/warehouseReceipt.ts'
+import { renderStatementHtml } from '../src/ui/print/printStatement.ts'
+import { renderItemLedgerHtml } from '../src/ui/print/printItemLedger.ts'
 import { buildModelHtml } from '../src/ui/print/printDoc.ts'
 import { useAppStore } from '../src/stores/app.store.ts'
 import { PrintSettingsPage } from '../src/ui/pages/PrintSettingsPage.tsx'
@@ -65,6 +71,20 @@ describe('النواة — صلاحية الصور والحدود والتطبي
     expect(clampPrintAssetNumber(500, footerImageHeightMm)).toBe(60)
     expect(clampPrintAssetNumber(undefined, footerImageHeightMm)).toBe(25)
     expect(PRINT_ASSET_KINDS).toEqual(['background', 'header', 'footer'])
+  })
+
+  it('fitPrintAssetLibrary: 61 ⇒ 60 (الأقدم يسقط)، وميزانية البايتات تُسقط الأقدم وتبقي الأحدث — فلا يفشل حفظ نسخة الويب بسقف localStorage', () => {
+    const many = Array.from({ length: 61 }, (_, i) => ({ id: String(i), dataUrl: 'data:image/png;base64,' + 'A'.repeat(50) }))
+    const fitted = fitPrintAssetLibrary(many)
+    expect(fitted).toHaveLength(60); expect(fitted[0].id).toBe('1'); expect(fitted[59].id).toBe('60')
+    const big = Array.from({ length: 6 }, (_, i) => ({ id: String(i), dataUrl: 'data:image/png;base64,' + 'A'.repeat(1_000_000) }))
+    const fittedBig = fitPrintAssetLibrary(big)
+    expect(fittedBig.reduce((sum, asset) => sum + asset.dataUrl.length, 0)).toBeLessThanOrEqual(PRINT_ASSET_LIBRARY_MAX_BYTES)
+    /* 4 × 1,000,022 محرفاً > 4,000,000 ⇒ ثلاثة فقط (الأقدم يسقط) */
+    expect(fittedBig.map((asset) => asset.id)).toEqual(['3', '4', '5'])
+    /* عبر المخزن: 61 إضافة ⇒ 60 */
+    for (let i = 0; i < 61; i++) useAppStore.getState().addPrintAsset({ kind: 'background', name: `خ${i}`, dataUrl: 'data:image/png;base64,' + 'B'.repeat(40) })
+    expect(useAppStore.getState().printAssets).toHaveLength(60)
   })
 
   it('resolvePrintBackground: الصور غير الصالحة تُسقط، والقيم تُطبَّع، والإخفاء يتبع وجود الصورة', () => {
@@ -327,6 +347,74 @@ describe('الواجهة — بطاقة «خلفية الطباعة» والمك
     expect(useAppStore.getState().receipt.footerImageDataUrl, 'إزالة الترويسة تمسّ التذييل').toBe(WEBP)
     view2.unmount()
     render(<QuickPrintSettings />)
-    expect(document.querySelector('[data-quick-printbg]'), 'شريط الصور يظهر في وضع الرول').toBeNull()
+    /* الرول الحراري: الشريط يعرض الترويسة/التذييل فقط (تُطبع فعلاً) — ولا خانة خلفية صفحة */
+    const rollBar = document.querySelector('[data-quick-printbg]')!
+    expect(rollBar, 'شريط الصور في وضع الرول').toBeTruthy()
+    expect(rollBar.querySelector('[data-quick-printbg-slot="background"]'), 'الرول بلا خلفية صفحة').toBeNull()
+    expect(rollBar.querySelector('[data-quick-printbg-slot="header"]'), 'حالة الترويسة في الرول').toBeTruthy()
+    expect(rollBar.querySelector('[data-quick-printbg-slot="footer"]'), 'حالة التذييل في الرول').toBeTruthy()
+    expect(rollBar.textContent).toContain('بلا خلفية صفحة')
+  })
+})
+
+describe('الطابعات المستقلة — «خلفية الطباعة في كل قسم»: إذن استلام المستودع وكشف الحساب وكشف الصنف', () => {
+  const layer = { backgroundDataUrl: PNG, backgroundOpacity: 40, headerImageDataUrl: JPEG, headerImageHeightMm: 45, headerImageHidesIdentity: true, footerImageDataUrl: WEBP, footerImageHeightMm: 20, footerImageHidesFooterText: true }
+  const wrDoc = (print?: typeof layer) => ({
+    title: 'إذن استلام مستودع', docNumber: 'S-0001', dateLabel: '2026-12-06', partyLabel: 'شركة الأمل', branchLabel: 'الفرع الرئيسي', companyName: 'مؤسسة تحكم', userLabel: 'أحمد',
+    lines: [{ nameAr: 'شاي', qty: 3, unit: 'علبة', code: 'TEA-1' }], settings: DEFAULT_WAREHOUSE_RECEIPT, ...(print ? { print } : {}),
+  })
+  const statement = (print?: typeof layer) => ({
+    shopName: 'مؤسسة تحكم', headerLines: ['العنوان: الرياض'], title: 'كشف حساب عميل', partyName: 'شركة الأمل', partyDetails: ['جوال: 0500000000'],
+    rows: [{ date: '2026-12-01', docLabel: 'فاتورة S-0001', debitMinor: 12000, creditMinor: 0, balanceMinor: 12000 }],
+    debitLabel: 'مدين', creditLabel: 'دائن', balanceMeaning: ['مطلوب منه', 'رصيد له'] as [string, string], cur, ...(print ? { print } : {}),
+  })
+
+  it('printBackgroundFragments: بلا صور ⇒ مقاطع فارغة ولا إخفاء؛ وبها ⇒ الخلفية ثابتة خلف المحتوى والترويسة/التذييل بارتفاعيهما والإخفاء الافتراضي', () => {
+    const empty = printBackgroundFragments(undefined)
+    expect(empty).toEqual({ pageBackground: '', headerImage: '', footerImage: '', identityHidden: false, footerTextHidden: false, any: false })
+    expect(printBackgroundFragments({ ...layer, backgroundDataUrl: 'https://evil.example/x.png' }).pageBackground).toBe('')
+    const full = printBackgroundFragments(layer)
+    expect(full.any).toBe(true)
+    expect(full.pageBackground).toMatch(/data-print-background style="position:fixed;inset:0;z-index:-1;pointer-events:none;opacity:0\.4"/)
+    expect(full.headerImage).toMatch(/data-print-header-image[^>]*><img[^>]*max-height:45mm/)
+    expect(full.footerImage).toMatch(/data-print-footer-image[^>]*><img[^>]*max-height:20mm/)
+    expect(full.identityHidden).toBe(true); expect(full.footerTextHidden).toBe(true)
+    expect(printBackgroundFragments({ ...layer, headerImageHidesIdentity: false, footerImageHidesFooterText: false })).toMatchObject({ identityHidden: false, footerTextHidden: false })
+    /* المزوّد: يسجّله المخزن (يقرأ receipt لحظة القراءة)؛ ويمكن تجاوزه مؤقتاً — ثم يُعاد تسجيل مزوّد المخزن نفسه */
+    registerPrintBackgroundProvider(() => layer)
+    expect(currentPrintBackground().backgroundDataUrl).toBe(PNG)
+    registerPrintBackgroundProvider(() => resolvePrintBackground(useAppStore.getState().receipt))
+    expect(currentPrintBackground().backgroundDataUrl).toBe('')
+  })
+
+  it('إذن استلام المستودع («إذن استلام» في قلب الطلب): بلا طبقة الخرج كما كان؛ وبها الخلفية والترويسة/التذييل وتُخفى ترويسة الفرع والملاحظة — وعكس المفتاح يُبقيها', () => {
+    const plain = buildWarehouseReceiptHtml(wrDoc())
+    expect(plain).not.toContain('data-print-background'); expect(plain).not.toContain('data-print-header-image'); expect(plain).not.toContain('data-print-footer-image')
+    expect(plain).toContain('مؤسسة تحكم'); expect(plain).toContain('الفرع الرئيسي'); expect(plain).toContain('لا يحمل أي قيم مالية')
+    const layered = buildWarehouseReceiptHtml(wrDoc(layer))
+    expect(layered).toContain(PNG); expect(layered).toMatch(/position:fixed;inset:0;z-index:-1/)
+    expect((layered.match(/data-print-header-image/g) ?? []).length, 'الترويسة في كل نسخة/صفحة').toBeGreaterThanOrEqual(1)
+    expect(layered).toContain(JPEG); expect(layered).toContain('max-height:45mm')
+    expect(layered).toContain(WEBP); expect(layered).toContain('max-height:20mm')
+    expect(layered, 'الترويسة المصوَّرة تخفي ترويسة الفرع').not.toContain('مؤسسة تحكم')
+    expect(layered, 'التذييل المصوَّر يخفي الملاحظة').not.toContain('لا يحمل أي قيم مالية')
+    const kept = buildWarehouseReceiptHtml(wrDoc({ ...layer, headerImageHidesIdentity: false, footerImageHidesFooterText: false }))
+    expect(kept).toContain('مؤسسة تحكم'); expect(kept).toContain('الفرع الرئيسي'); expect(kept).toContain('لا يحمل أي قيم مالية')
+  })
+
+  it('كشف الحساب وكشف الصنف (طابعات مستقلة): الطبقة تُطبَّق من وسيط صريح أو من مزوّد المخزن، وتخفي الاسم/السطور مع الترويسة المصوَّرة', () => {
+    const plain = renderStatementHtml(statement())
+    expect(plain).not.toContain('data-print-'); expect(plain).toContain('مؤسسة تحكم'); expect(plain).toContain('العنوان: الرياض')
+    const layered = renderStatementHtml(statement(layer))
+    expect(layered).toContain('data-print-background'); expect(layered).toContain(PNG)
+    expect(layered).toContain('data-print-header-image'); expect(layered).toContain('data-print-footer-image')
+    expect(layered, 'الاسم والسطور يختفيان مع الترويسة المصوَّرة').not.toContain('مؤسسة تحكم'); expect(layered).not.toContain('العنوان: الرياض')
+    expect(layered).toContain('شركة الأمل'); expect(layered).toContain('المحاسب')
+    /* من المزوّد (مسار الصفحات): useAppStore يسجّل مزوّداً يقرأ receipt */
+    act(() => { useAppStore.setState({ receipt: { ...useAppStore.getState().receipt, backgroundDataUrl: PNG, headerImageDataUrl: JPEG } }) })
+    expect(renderStatementHtml(statement())).toContain(PNG)
+    expect(renderStatementHtml(statement())).not.toContain('مؤسسة تحكم')
+    expect(renderItemLedgerHtml({ shopName: 'مؤسسة تحكم', headerLines: ['العنوان: الرياض'], itemName: 'شاي', itemDetails: ['SKU: TEA-1'], ledger: { openingQty: 0, rows: [], totalIn: 3, totalOut: 0, closingQty: 3 }, cur })).toContain('data-print-background')
+    act(() => { useAppStore.setState({ receipt: { ...useAppStore.getState().receipt, backgroundDataUrl: '', headerImageDataUrl: '' } }) })
   })
 })

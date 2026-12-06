@@ -9,6 +9,8 @@
  *   + صندوق التراكمي ونسبة الإنجاز + توقيعات ثلاثية متوازنة.
  * كل حقل بصف مستقل محاذى — لا تداخل خطوط ولا أعمدة عائمة.
  */
+import { currentPrintBackground, printBackgroundFragments, type PrintBackgroundArg } from '../../core/printBackgroundHtml.ts'
+
 const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
 
 interface QuantityPrintLine {
@@ -65,7 +67,9 @@ export function renderExtractHtml(args: {
   currencySymbol?: string
   isFinal?: boolean
   projectHasRefunds?: boolean
-}): string {
+} & PrintBackgroundArg): string {
+  const pb = printBackgroundFragments(args.print ?? currentPrintBackground())
+
   const sym = args.currencySymbol ?? ''
   const lines = args.lines ?? []
   return `<!doctype html><html dir="rtl" lang="ar"><head><meta charset="utf-8"><title>مستخلص ${esc(args.extractNumber)}</title><style>
@@ -135,10 +139,11 @@ export function renderExtractHtml(args: {
     .foot { margin-top: 16px; text-align: center; font-size: 10px; color: #94a3b8; border-top: 1px solid #e2e8f0; padding-top: 6px; }
     @media print { .noprint { display: none; } }
   </style></head><body>
+    ${pb.pageBackground}${pb.headerImage}
     ${args.projectHasRefunds ? '<div role="status" style="border:1px solid #b45309;background:#fffbeb;color:#78350f;padding:9px;margin:0 0 10px;font-weight:bold">تنبيه: توجد إشعارات دائن على مستخلصات المشروع. الأرقام في هذا المستند أصلية عند الإصدار ولا تمثل الرصيد الحالي؛ راجع الإشعارات وكشف حساب العميل قبل الاعتماد.</div>' : ''}
     <div class="doc-head">
       <div class="brand">
-        <div class="shop">${esc(args.shopName)}</div>
+        ${pb.identityHidden ? '' : `<div class="shop">${esc(args.shopName)}</div>`}
         <div class="kind">مستخلص أعمال مقدم للجهة المالكة — نشاط المقاولات</div>
       </div>
       <div class="docid">
@@ -211,6 +216,7 @@ export function renderExtractHtml(args: {
     </div>
 
     <div class="foot">المبالغ عند الإصدار ولا تعكس التحصيلات أو الإشعارات اللاحقة. مستند مُصدر آلياً من منظومة المحاسبة — مستخلص ${esc(args.extractNumber)} · ${esc(args.dateIso.slice(0, 10))}${lines.length > 0 ? ' · بندي من جدول الكميات' : ' · مبلغ إجمالي'}</div>
+    ${pb.footerImage}
   </body></html>`
 }
 
@@ -260,7 +266,9 @@ export function renderExtractClientInvoiceHtml(args: {
   isFinal?: boolean
   projectHasRefunds?: boolean
   lines?: ExtractClientInvoicePrintLine[]
-}): string {
+} & PrintBackgroundArg): string {
+  const pb = printBackgroundFragments(args.print ?? currentPrintBackground())
+
   const sym = args.currencySymbol ?? ''
   const lines = args.lines ?? []
   return `<!doctype html><html dir="rtl" lang="ar"><head><meta charset="utf-8"><title>فاتورة مستخلص ${esc(args.extractNumber)}</title><style>
@@ -311,10 +319,11 @@ export function renderExtractClientInvoiceHtml(args: {
     .sig .line { border-top: 1.5px solid #334155; padding-top: 4px; font-size: 10.5px; color: #64748b; }
     .foot { margin-top: 18px; text-align: center; font-size: 10.5px; color: #64748b; border-top: 1px solid #e2e8f0; padding-top: 6px; }
   </style></head><body>
+    ${pb.pageBackground}${pb.headerImage}
     ${args.projectHasRefunds ? '<div role="status" style="border:1px solid #b45309;background:#fffbeb;color:#78350f;padding:9px;margin:0 0 10px;font-weight:bold">تنبيه: توجد إشعارات دائن على مستخلصات المشروع. الأرقام في هذا المستند أصلية عند الإصدار ولا تمثل الرصيد الحالي؛ راجع الإشعارات وكشف حساب العميل قبل الاعتماد.</div>' : ''}
     <div class="inv-banner">
       <div class="company">
-        <div class="name">${esc(args.shopName)}</div>
+        ${pb.identityHidden ? '' : `<div class="name">${esc(args.shopName)}</div>`}
         <div class="sub">فاتورة مطالبة مالية عن أعمال مقاولات منفذة (مستخلص أعمال للعميل)</div>
         ${args.shopTaxId ? `<div class="sub">الرقم الضريبي: <b>${esc(args.shopTaxId)}</b></div>` : ''}
         ${args.shopPhone || args.shopAddress ? `<div class="sub">${esc([args.shopPhone, args.shopAddress].filter(Boolean).join(' · '))}</div>` : ''}
@@ -411,6 +420,7 @@ export function renderExtractClientInvoiceHtml(args: {
     </div>
 
     <div class="foot">المبالغ عند الإصدار ولا تعكس التحصيلات أو الإشعارات اللاحقة. فاتورة مستخلص أعمال للعميل رقم ${esc(args.extractNumber)} · مشروع ${esc(args.projectCode)} (${esc(args.projectName)}) · تاريخ ${esc(args.dateIso.slice(0, 10))}</div>
+    ${pb.footerImage}
   </body></html>`
 }
 

@@ -78,6 +78,8 @@ export interface DeliveryNote {
   vehiclePlate: string
   driverName: string
   notes: string
+  /** مرجع داخلي أو رقم أمر شراء/طلبية العميل (LPO) — اختياري للتوافق مع السندات المحفوظة قبله؛ يُطبع في بيانات السند (نفس «المرجع» في أمر الشراء) */
+  reference?: string
   /** هل تُطبع الأسعار والإجماليات؟ إذن التسليم الافتراضي كميات فقط */
   showPrices: boolean
   createdBy: string
@@ -90,7 +92,7 @@ export type DeliveryNoteInput = Omit<DeliveryNote, 'id' | 'noteNumber' | 'create
 
 /** ما يجوز تعديله بعد الحفظ — الحالة والتوقيع والفرع لا يُعدَّلون من هنا بل بإجراءاتهم الخاصة */
 export type DeliveryNoteChanges = Partial<
-  Pick<DeliveryNote, 'date' | 'customerId' | 'customerName' | 'customerContactHistory' | 'warehouseId' | 'lines' | 'source' | 'deliveryAddress' | 'vehiclePlate' | 'driverName' | 'notes' | 'showPrices'>
+  Pick<DeliveryNote, 'date' | 'customerId' | 'customerName' | 'customerContactHistory' | 'warehouseId' | 'lines' | 'source' | 'deliveryAddress' | 'vehiclePlate' | 'driverName' | 'notes' | 'reference' | 'showPrices'>
 >
 
 /** ما يُحفظ عند توقيع المستلم — اسمه وهويته وتوقيعه المرسوم */
@@ -107,8 +109,16 @@ const text = (value: unknown): string => (typeof value === 'string' ? value.trim
  * تحقق مستند توثيقي: اسم المستلم وتاريخ وبند واحد بكمية موجبة على الأقل —
  * والسعر إن وُجد قرش صحيح غير سالب. لا فحص مخزون ولا رصيد: السند لا يقيّد شيئاً.
  */
-export function validateDeliveryNote(input: { customerName: string; date: string; lines: readonly DeliveryNoteLine[] }): string[] {
+export const DELIVERY_NOTE_REFERENCE_MAX = 80
+
+/** المرجع كما يُحفظ: مهذَّباً وبحد أقصى — السندات القديمة بلا مرجع ⇒ '' */
+export function normalizeDeliveryNoteReference(value: unknown): string {
+  return typeof value === 'string' ? value.trim().slice(0, DELIVERY_NOTE_REFERENCE_MAX) : ''
+}
+
+export function validateDeliveryNote(input: { customerName: string; date: string; lines: readonly DeliveryNoteLine[]; reference?: unknown }): string[] {
   const errors: string[] = []
+  if (typeof input.reference === 'string' && input.reference.trim().length > DELIVERY_NOTE_REFERENCE_MAX) errors.push(`المرجع طويل جداً (${DELIVERY_NOTE_REFERENCE_MAX} حرفاً كحد أقصى)`)
   if (!text(input.customerName)) errors.push('اسم العميل (المستلم) مطلوب')
   if (!/^\d{4}-\d{2}-\d{2}$/.test(text(input.date))) errors.push('تاريخ السند مطلوب')
   if (!input.lines.length) errors.push('أضف بنداً واحداً على الأقل قبل التسجيل')
