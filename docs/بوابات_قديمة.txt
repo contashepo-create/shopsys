@@ -241,6 +241,7 @@ verify_pin_approval_roles.mjs
 verify_pos.mjs
 verify_price_lists.mjs
 verify_print_escaping.mjs
+verify_print_background.mjs
 verify_print_window_payroll_ui.mjs
 verify_project_billing_documentation.mjs
 verify_project_billing_guard.mjs

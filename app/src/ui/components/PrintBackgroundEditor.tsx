@@ -10,11 +10,12 @@
  * مستقل له محرره الخاص في كل قسم (نص/ميل/حجم/شفافية/لون) وبقيت كما هي.
  */
 import { useRef, useState, type ReactNode } from 'react'
-import { ImagePlus, Layers, Trash2, Library } from 'lucide-react'
+import { ImagePlus, Layers, Trash2, Library, Sparkles } from 'lucide-react'
 import { useAppStore } from '../../stores/app.store.ts'
 import { PRINT_ASSET_KIND_AR, PRINT_ASSET_KINDS, PRINT_ASSET_LIMITS, type PrintAsset, type PrintAssetKind } from '../../core/receipt.ts'
 import { printAssetNameFromFile, readPrintAssetFile } from '../print/printAssetFile.ts'
 import { usePrintBackgroundLayer, type PrintBackgroundLayerValue, type PrintBackgroundTarget } from '../hooks/usePrintBackgroundLayer.ts'
+import { PRINT_BACKGROUND_PRESETS, printBackgroundPresetId } from '../../core/printBackgroundPresets.ts'
 import { Btn, inputCls, useToast } from './ui.tsx'
 import { QuickSelect } from './KeyboardPickers.tsx'
 
@@ -133,6 +134,9 @@ export function PrintBackgroundEditor({ target, showLibrary = true }: { target: 
   const assets = useAppStore((s) => s.printAssets)
   const toast = useToast()
   const toggleCls = 'flex items-center justify-between px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 cursor-pointer hover:border-brand-400/50 transition-colors'
+  /* خلفيات جاهزة في النظام — للتقارير (طلب المالك): تُوضع في خانة الخلفية نفسها، فصورة مرفوعة تحلّها */
+  const activePreset = printBackgroundPresetId(layer.backgroundDataUrl)
+  const presetBtn = (active: boolean) => `flex flex-col items-center gap-1 rounded-lg border px-1.5 py-1.5 cursor-pointer transition-colors ${active ? 'border-sky-500 bg-sky-50 dark:bg-sky-900/30 ring-1 ring-sky-400' : 'border-slate-200 dark:border-slate-700 hover:border-sky-300'}`
   /** يضبط الخانة ويحفظ نسخة في المكتبة إن لم تكن الصورة نفسها محفوظة (تُضاف مرة وتُعاد) */
   const apply = (slot: Slot) => (dataUrl: string, name: string) => {
     const key = slot === 'background' ? 'backgroundDataUrl' : slot === 'header' ? 'headerImageDataUrl' : 'footerImageDataUrl'
@@ -147,6 +151,27 @@ export function PrintBackgroundEditor({ target, showLibrary = true }: { target: 
   return (
     <div className="space-y-3" data-print-background-editor={target}>
       {showLibrary && <PrintAssetLibrary onPick={(asset) => apply(asset.kind)(asset.dataUrl, asset.name)} />}
+      {target === 'report' && (
+        <div className="rounded-xl border border-sky-200 dark:border-sky-800 bg-sky-50/40 dark:bg-sky-900/10 p-3 space-y-2" data-print-presets>
+          <div className="flex items-center justify-between gap-2">
+            <div className="text-[12.5px] font-extrabold text-slate-700 dark:text-slate-200 flex items-center gap-1.5"><Sparkles size={13} /> خلفيات جاهزة في النظام — نقرة واحدة خلف كل التقارير</div>
+            <span className="text-[11px] text-slate-400">{activePreset ? PRINT_BACKGROUND_PRESETS.find((preset) => preset.id === activePreset)?.name : layer.backgroundDataUrl ? 'صورة من الجهاز' : 'بلا خلفية'}</span>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <button type="button" className={`${presetBtn(!layer.backgroundDataUrl)} w-14 text-[11px] font-bold text-slate-600 dark:text-slate-300`} data-print-preset="" aria-pressed={!layer.backgroundDataUrl} title="بلا خلفية" onClick={() => set({ backgroundDataUrl: '' })}>
+              <span className="h-12 w-9 rounded border-2 border-dashed border-slate-300 dark:border-slate-600 flex items-center justify-center text-slate-400"><Layers size={14} /></span>
+              بلا
+            </button>
+            {PRINT_BACKGROUND_PRESETS.map((preset) => (
+              <button type="button" key={preset.id} className={`${presetBtn(activePreset === preset.id)} w-14 text-[10.5px] font-bold text-slate-600 dark:text-slate-300`} data-print-preset={preset.id} aria-pressed={activePreset === preset.id} title={preset.name} onClick={() => set({ backgroundDataUrl: preset.url })}>
+                <img src={preset.url} alt={preset.name} className="h-12 w-9 rounded object-cover border border-slate-200 dark:border-slate-700" />
+                {preset.name}
+              </button>
+            ))}
+          </div>
+          <div className="text-[11px] text-slate-400 leading-snug">الخلفية الجاهزة تُطبع خلف محتوى التقرير بظهور الخلفية أدناه؛ ورفع صورة من الجهاز في خانة «خلفية الصفحة» يستبدلها.</div>
+        </div>
+      )}
       {PRINT_ASSET_KINDS.map((slot) => (
         <PrintImageSlot key={slot} slot={slot} value={slot === 'background' ? layer.backgroundDataUrl : slot === 'header' ? layer.headerImageDataUrl : layer.footerImageDataUrl} onSet={apply(slot)}>
           {slot === 'background' && (

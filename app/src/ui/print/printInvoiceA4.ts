@@ -275,7 +275,7 @@ function renderCompact(m: ReceiptModel, cur: CurrencyConfig, s: ReceiptSettings,
     <div class="head slim">
       <div class="who">${logoImg(s, 40, 7)}<div>
         ${companyHidden(s) ? '' : `<span class="shop sm" style="color:${accent}">${esc(m.shopName)}</span>`}
-        ${s.showHeaderLines && m.headerLines.length ? `<span class="hl inline">${m.headerLines.map(esc).join(' — ')}</span>` : ''}
+        ${s.showHeaderLines && !identityHidden(s) && m.headerLines.length ? `<span class="hl inline">${m.headerLines.map(esc).join(' — ')}</span>` : ''}
       </div></div>
       <div class="mini"><b style="color:${accent}">${esc(m.docTitle ?? 'فاتورة مبيعات')}</b>
         <span>${esc(m.invoiceNumber)}${m.refCode ? ` | <span dir="ltr">${esc(m.refCode)}</span>` : ''}${s.showDate ? ` | ${esc(m.dateLabel)}` : ''}</span>

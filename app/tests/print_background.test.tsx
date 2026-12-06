@@ -10,6 +10,7 @@
  *    وبترويسة/تذييل مصغَّرين؛ وإخفاء الهوية/نص التذييل كما ضُبط.
  *  • الواجهة: بطاقة «خلفية الطباعة» في إعدادات الطباعة (مستندات + تقارير)، الإدراج من
  *    المكتبة والإزالة، وحالة الصور في الإعدادات السريعة داخل أي مستند.
+ *  • التقارير: «خلفية جاهزة مسبقاً في النظام» — صف خلفيات جاهزة بنقرة تُطبع خلف كل تقرير.
  */
 import { afterEach, describe, expect, it } from 'vitest'
 import { act, cleanup, fireEvent, render } from '@testing-library/react'
@@ -19,6 +20,8 @@ import {
   buildSimpleDocModel, clampPrintAssetNumber, resolvePrintBackground, validPrintAssetDataUrl, type ReceiptSettings,
 } from '../src/core/receipt.ts'
 import { printAssetNameFromFile } from '../src/ui/print/printAssetFile.ts'
+import { PRINT_BACKGROUND_PRESETS, printBackgroundPresetId } from '../src/core/printBackgroundPresets.ts'
+import { renderReportShell } from '../src/core/reportPrint.ts'
 import { buildModelHtml } from '../src/ui/print/printDoc.ts'
 import { useAppStore } from '../src/stores/app.store.ts'
 import { PrintSettingsPage } from '../src/ui/pages/PrintSettingsPage.tsx'
@@ -155,6 +158,24 @@ describe('الطابعات — الخلفية خلف المحتوى، والتر
     expect(html3).toContain('مؤسسة تحكم')
   })
 
+  it('«أضيف ترويسة وفي المقابل أخفي بيانات شركتي»: في كل قالب (thermal/a4/a5/tax/compact/delivery) وكل نمط تختفي الأسماء والسطور والشعار مع الترويسة المصوَّرة، وعكس المفتاح يُبقيها', () => {
+    const count = (html: string, needle: string) => html.split(needle).length - 1
+    const logo = 'data:image/png;base64,' + 'DDDD'.repeat(30)
+    for (const template of ['thermal', 'a4', 'a5', 'tax', 'compact', 'delivery'] as const) for (const style of ['modern', 'classic', 'elegant', 'royal'] as const) {
+      const withLogo: ReceiptSettings = { ...base(), a4Style: style, showLogo: true, logoDataUrl: logo }
+      const hidden: ReceiptSettings = { ...withLogo, headerImageDataUrl: JPEG }
+      const kept: ReceiptSettings = { ...withLogo, headerImageDataUrl: JPEG, headerImageHidesIdentity: false }
+      const h1 = buildModelHtml(model(hidden), cur, hidden, template)
+      const h2 = buildModelHtml(model(kept), cur, kept, template)
+      expect(count(h1, 'مؤسسة تحكم'), `${template}/${style}: الاسم مخفي`).toBe(0)
+      expect(count(h1, 'العنوان: الرياض'), `${template}/${style}: السطور مخفية`).toBe(0)
+      expect(count(h1, logo), `${template}/${style}: الشعار مخفي`).toBe(0)
+      expect(count(h2, 'مؤسسة تحكم'), `${template}/${style}: الاسم ظاهر`).toBe(1)
+      expect(count(h2, 'العنوان: الرياض'), `${template}/${style}: السطور ظاهرة`).toBe(1)
+      expect(count(h2, logo), `${template}/${style}: الشعار ظاهر`).toBe(1)
+    }
+  })
+
   it('A5 والقوالب الأخرى والرول الحراري: الرول بلا خلفية صفحة وبترويسة/تذييل 0.7×', () => {
     const s: ReceiptSettings = { ...base(), backgroundDataUrl: PNG, headerImageDataUrl: JPEG, headerImageHeightMm: 50, footerImageDataUrl: WEBP, footerImageHeightMm: 30 }
     for (const template of ['a5', 'tax', 'compact', 'elegant'] as const) {
@@ -198,6 +219,38 @@ describe('الواجهة — بطاقة «خلفية الطباعة» والمك
     for (const slot of PRINT_ASSET_KINDS) {
       expect(section!.querySelector(`[data-print-slot="${slot}"] [data-print-slot-upload="${slot}"]`), `زر رفع ${slot}`).toBeTruthy()
     }
+  })
+
+  it('التقارير: خلفيات جاهزة في النظام — نقرة تضعها في إعدادات التقارير وتُطبع خلف التقرير، و«بلا» تزيلها؛ ولا تُعرض للمستندات', () => {
+    expect(PRINT_BACKGROUND_PRESETS.length).toBeGreaterThanOrEqual(6)
+    for (const preset of PRINT_BACKGROUND_PRESETS) {
+      expect(validPrintAssetDataUrl(preset.url), preset.id).toBe(true)
+      expect(preset.url.startsWith('data:image/png;base64,'), preset.id).toBe(true)
+      expect(printBackgroundPresetId(preset.url)).toBe(preset.id)
+    }
+    expect(printBackgroundPresetId('')).toBe('')
+    expect(printBackgroundPresetId(PNG), 'صورة مرفوعة ليست خلفية جاهزة').toBe('')
+    render(<MemoryRouter><PrintSettingsPage /></MemoryRouter>)
+    const receipt = document.querySelector('[data-print-background-editor="receipt"]')!
+    const report = document.querySelector('[data-print-background-editor="report"]')!
+    expect(receipt.querySelector('[data-print-presets]'), 'المستندات: صورة من الجهاز فقط — لا صف خلفيات جاهزة').toBeNull()
+    const presets = report.querySelector('[data-print-presets]')!
+    expect(presets.querySelectorAll('button[data-print-preset]')).toHaveLength(PRINT_BACKGROUND_PRESETS.length + 1)
+    expect(presets.querySelector('[data-print-preset=""]')!.getAttribute('aria-pressed')).toBe('true')
+    const formal = PRINT_BACKGROUND_PRESETS.find((preset) => preset.id === 'formal')!
+    fireEvent.click(presets.querySelector('[data-print-preset="formal"]')!)
+    expect(useAppStore.getState().reportPrint.backgroundDataUrl).toBe(formal.url)
+    expect(presets.querySelector('[data-print-preset="formal"]')!.getAttribute('aria-pressed')).toBe('true')
+    expect(presets.querySelector('[data-print-preset=""]')!.getAttribute('aria-pressed')).toBe('false')
+    expect(report.querySelector('[data-print-slot="background"] [data-print-slot-preview="background"]'), 'معاينة خانة الخلفية تحمل الخلفية الجاهزة').toBeTruthy()
+    /* الطباعة: الخلفية الجاهزة خلف محتوى التقرير (ثابتة، خلف كل شيء، بظهور الخلفية) */
+    const shell = { title: 'ميزان المراجعة', subtitle: 'ديسمبر 2026', companyName: 'مؤسسة تحكم', bodyHtml: '<p>الرصيد</p>' }
+    const html = renderReportShell({ ...shell, settings: useAppStore.getState().reportPrint })
+    expect(html).toContain(formal.url)
+    expect(html).toMatch(/position:fixed;inset:0;z-index:-1;pointer-events:none;opacity:1"/)
+    fireEvent.click(presets.querySelector('[data-print-preset=""]')!)
+    expect(useAppStore.getState().reportPrint.backgroundDataUrl ?? '').toBe('')
+    expect(renderReportShell({ ...shell, settings: useAppStore.getState().reportPrint })).not.toContain('position:fixed;inset:0')
   })
 
   it('الإدراج من المكتبة يضع الصورة في خانة القسم، والإزالة تفرغ الخانة وتبقي العنصر المحفوظ', () => {
