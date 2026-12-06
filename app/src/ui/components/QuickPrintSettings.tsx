@@ -9,7 +9,7 @@
  */
 import { useAppStore } from '../../stores/app.store.ts'
 import { A4_STYLES, type PaperWidth } from '../../core/receipt.ts'
-import { usePrintBackgroundLayer } from './PrintBackgroundEditor.tsx'
+import { usePrintBackgroundLayer } from '../hooks/usePrintBackgroundLayer.ts'
 
 export function QuickPrintSettings({ wide = false }: { wide?: boolean }) {
   const receipt = useAppStore((s) => s.receipt)

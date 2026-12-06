@@ -12,27 +12,11 @@
 import { useRef, useState, type ReactNode } from 'react'
 import { ImagePlus, Layers, Trash2, Library } from 'lucide-react'
 import { useAppStore } from '../../stores/app.store.ts'
-import {
-  PRINT_ASSET_KIND_AR, PRINT_ASSET_KINDS, PRINT_ASSET_LIMITS, clampPrintAssetNumber,
-  type PrintAsset, type PrintAssetKind,
-} from '../../core/receipt.ts'
+import { PRINT_ASSET_KIND_AR, PRINT_ASSET_KINDS, PRINT_ASSET_LIMITS, type PrintAsset, type PrintAssetKind } from '../../core/receipt.ts'
 import { printAssetNameFromFile, readPrintAssetFile } from '../print/printAssetFile.ts'
+import { usePrintBackgroundLayer, type PrintBackgroundLayerValue, type PrintBackgroundTarget } from '../hooks/usePrintBackgroundLayer.ts'
 import { Btn, inputCls, useToast } from './ui.tsx'
 import { QuickSelect } from './KeyboardPickers.tsx'
-
-export type PrintBackgroundTarget = 'receipt' | 'report'
-
-/** الطبقات الثلاث كما تُقرأ من أي قسم — أسماء الحقول واحدة في receipt وreportPrint */
-export interface PrintBackgroundLayerValue {
-  backgroundDataUrl: string
-  backgroundOpacity: number
-  headerImageDataUrl: string
-  headerImageHeightMm: number
-  headerImageHidesIdentity: boolean
-  footerImageDataUrl: string
-  footerImageHeightMm: number
-  footerImageHidesFooterText: boolean
-}
 
 type Slot = PrintAssetKind
 
@@ -41,39 +25,6 @@ const SLOT_HINT: Record<Slot, string> = {
   background: 'صورة تملأ الورقة خلف المحتوى (A4/A5 والتقارير والخطابات) بشفافية تضبطها — على الرول الحراري لا خلفية.',
   header: 'صورة أعلى الصفحة تحلّ اسم المنشأة وسطوره وشعاره — فعّل الإخفاء إن كانت بيانات شركتك داخل الصورة.',
   footer: 'صورة أسفل الصفحة (عنوان/هواتف/شعار) — فعّل الإخفاء ليحلّ محل نص التذييل.',
-}
-
-export function usePrintBackgroundLayer(target: PrintBackgroundTarget): { layer: PrintBackgroundLayerValue; set: (patch: Partial<PrintBackgroundLayerValue>) => void } {
-  const receipt = useAppStore((s) => s.receipt)
-  const reportPrint = useAppStore((s) => s.reportPrint)
-  const updateReceipt = useAppStore((s) => s.updateReceipt)
-  const updateReportPrint = useAppStore((s) => s.updateReportPrint)
-  const layer: PrintBackgroundLayerValue = target === 'receipt'
-    ? {
-        backgroundDataUrl: receipt.backgroundDataUrl ?? '',
-        backgroundOpacity: clampPrintAssetNumber(receipt.backgroundOpacity, PRINT_ASSET_LIMITS.backgroundOpacity),
-        headerImageDataUrl: receipt.headerImageDataUrl ?? '',
-        headerImageHeightMm: clampPrintAssetNumber(receipt.headerImageHeightMm, PRINT_ASSET_LIMITS.headerImageHeightMm),
-        headerImageHidesIdentity: receipt.headerImageHidesIdentity !== false,
-        footerImageDataUrl: receipt.footerImageDataUrl ?? '',
-        footerImageHeightMm: clampPrintAssetNumber(receipt.footerImageHeightMm, PRINT_ASSET_LIMITS.footerImageHeightMm),
-        footerImageHidesFooterText: receipt.footerImageHidesFooterText !== false,
-      }
-    : {
-        backgroundDataUrl: reportPrint.backgroundDataUrl ?? '',
-        backgroundOpacity: clampPrintAssetNumber(reportPrint.backgroundOpacity, PRINT_ASSET_LIMITS.backgroundOpacity),
-        headerImageDataUrl: reportPrint.headerImageDataUrl ?? '',
-        headerImageHeightMm: clampPrintAssetNumber(reportPrint.headerImageHeightMm, PRINT_ASSET_LIMITS.headerImageHeightMm),
-        headerImageHidesIdentity: reportPrint.headerImageHidesIdentity !== false,
-        footerImageDataUrl: reportPrint.footerImageDataUrl ?? '',
-        footerImageHeightMm: clampPrintAssetNumber(reportPrint.footerImageHeightMm, PRINT_ASSET_LIMITS.footerImageHeightMm),
-        footerImageHidesFooterText: reportPrint.footerImageHidesFooterText !== false,
-      }
-  const set = (patch: Partial<PrintBackgroundLayerValue>) => {
-    if (target === 'receipt') updateReceipt(patch)
-    else updateReportPrint(patch)
-  }
-  return { layer, set }
 }
 
 /**
