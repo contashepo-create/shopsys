@@ -220,13 +220,20 @@ describe('سلامة محرر ومسودات عروض الأسعار', () => {
 
 describe('حراسة حقول هوية العرض عند التعديل', () => {
   it.each([
-    { status: 'won' }, { projectId: 77 }, { branchId: 44 }, { id: 88 }, { quoteNumber: 'QT-FAKE' }, { date: '2099-01-01' }, { deletedAt: '2026-01-01' },
+    { status: 'won' }, { projectId: 77 }, { branchId: 44 }, { id: 88 }, { quoteNumber: 'QT-FAKE' }, { deletedAt: '2026-01-01' },
+    /* تاريخ العرض صار محتوىً يُعدَّل (طلب المالك 2026-12-06) لكن ليس في المستقبل — فحص مستقل أدناه */
+    { date: '2099-01-01' }, { date: '2026-13-01' }, { date: 'ليس تاريخاً' },
   ])('يرفض تحديث حقل الهوية أو الربط أو الحالة خارج مساره %o', patch => {
     const before = useRawDataStore.getState()
-    expect(() => before.updateQuotation(7, patch as never)).toThrow(/حقل|تعديل/)
+    expect(() => before.updateQuotation(7, patch as never)).toThrow(/حقل|تعديل|تاريخ العرض/)
     expect(useRawDataStore.getState().quotations).toBe(before.quotations)
     expect(useRawDataStore.getState().projects).toBe(before.projects)
     expect(useRawDataStore.getState().journal).toBe(before.journal)
+  })
+  it('تاريخ العرض قابل للإدخال (ماضٍ أو اليوم) ويُحفظ كما أُدخل', () => {
+    const result = useRawDataStore.getState().updateQuotation(7, { date: '2026-01-15' })
+    expect(result.date).toBe('2026-01-15')
+    expect(result.quoteNumber).toBe('QT-0007')
   })
   it('يسمح بتعديل محتوى العرض المصرح به ويحافظ على هويته وحالته', () => {
     const result = useRawDataStore.getState().updateQuotation(7, { titleAr: 'عرض مصحح', notes: 'ملاحظة' })

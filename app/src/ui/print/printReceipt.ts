@@ -153,7 +153,7 @@ ${large ? `
 ` : ''}
 </style></head><body>
   ${logo}
-  <div class="center shop">${esc(model.shopName)}</div>
+  ${settings.showCompanyName === false ? '' : `<div class="center shop">${esc(model.shopName)}</div>`}
   ${invoiceHeaderLines(model, settings).map((l) => `<div class="center hdr">${esc(l)}</div>`).join('')}
   <div class="title">${esc(model.docTitle ?? 'فاتورة مبيعات')}</div>
   ${info.join('')}

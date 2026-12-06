@@ -40,6 +40,55 @@ export const A4_STYLES: { id: A4Style; nameAr: string; desc: string; accent: str
   { id: 'project', nameAr: 'الأعمال والمشاريع', desc: 'عنوان أعمال بارز وشروط وتوقيعات واضحة', accent: '#24575a' },
 ]
 
+/* ═════════════ إظهار/إخفاء كل بند من بنود الترويسة (طلب المالك 2026-12-06) ═════════════
+   الترويسة المطبوعة تتكوّن من ثلاث مجموعات، لكلٍّ منها مفتاح مستقل لكل بند:
+   1) اسم المنشأة والشعار — showCompanyName / showLogo
+   2) بيانات المنشأة — سطور الهوية المولّدة من الإعدادات (identityLineVisibility)
+      + السطور الحرة التي يدخلها المالك في «سطور الترويسة» (headerLineItems)
+   3) بيانات العميل — اسم العميل (showCustomer) وبنوده التفصيلية
+      (customerFieldVisibility: جوال/عنوان/رقم ضريبي…) */
+/** سطر ترويسة حرّ مع مفتاح إظهاره */
+export interface HeaderLineItem {
+  text: string
+  visible: boolean
+}
+/** بنود هوية المنشأة المولّدة من الإعدادات العامة (تظهر قبل السطور الحرة) */
+export const IDENTITY_HEADER_KEYS = ['address', 'phone', 'electronic', 'taxNumber', 'commercialRegister'] as const
+export type IdentityHeaderKey = (typeof IDENTITY_HEADER_KEYS)[number]
+export type IdentityHeaderVisibility = Record<IdentityHeaderKey, boolean>
+export const IDENTITY_HEADER_LABELS: Record<IdentityHeaderKey, string> = {
+  address: 'العنوان', phone: 'الهاتف', electronic: 'البريد والموقع', taxNumber: 'الرقم الضريبي', commercialRegister: 'السجل التجاري',
+}
+export const DEFAULT_IDENTITY_HEADER_VISIBILITY: IdentityHeaderVisibility = { address: true, phone: true, electronic: true, taxNumber: true, commercialRegister: true }
+/** بنود بيانات العميل التفصيلية القابلة للإظهار/الإخفاء في المطبوع */
+export const CUSTOMER_FIELD_KEYS = ['customerType', 'phone', 'address', 'taxNumber', 'commercialReg', 'nationalId', 'email', 'contactPerson', 'contactPhone', 'contactEmail'] as const
+export type CustomerFieldKey = (typeof CUSTOMER_FIELD_KEYS)[number]
+export type CustomerFieldVisibility = Record<CustomerFieldKey, boolean>
+export const CUSTOMER_FIELD_LABELS: Record<CustomerFieldKey, string> = {
+  customerType: 'نوع العميل', phone: 'الجوال', address: 'العنوان', taxNumber: 'الرقم الضريبي', commercialReg: 'السجل التجاري',
+  nationalId: 'الهوية/الإقامة', email: 'البريد', contactPerson: 'مسؤول التواصل', contactPhone: 'هاتف التواصل', contactEmail: 'بريد التواصل',
+}
+export const DEFAULT_CUSTOMER_FIELD_VISIBILITY: CustomerFieldVisibility = {
+  customerType: true, phone: true, address: true, taxNumber: true, commercialReg: true, nationalId: true, email: true, contactPerson: true, contactPhone: true, contactEmail: true,
+}
+/** القائمة الكاملة للسطور الحرة مع حالة كل سطر — من headerLineItems أو مشتقة من headerLines (كلها ظاهرة: إعدادات قديمة) */
+export function headerLineItemsOf(settings: Pick<ReceiptSettings, 'headerLines' | 'headerLineItems'>): HeaderLineItem[] {
+  if (settings.headerLineItems && settings.headerLineItems.length) return settings.headerLineItems
+  return (settings.headerLines ?? []).map((text) => ({ text, visible: true }))
+}
+/** الأسطر الحرة الظاهرة فقط — تُكتب في headerLines لتقرأها كل العارضات كما كانت */
+export function visibleHeaderLines(items: readonly HeaderLineItem[]): string[] {
+  return items.filter((item) => item.visible).map((item) => item.text)
+}
+/** مفتاح إظهار بند هوية منشأة — undefined/القديم = ظاهر */
+export function identityHeaderVisible(settings: { identityLineVisibility?: Partial<IdentityHeaderVisibility> | null } | null | undefined, key: IdentityHeaderKey): boolean {
+  return settings?.identityLineVisibility?.[key] !== false
+}
+/** مفتاح إظهار بند بيانات عميل — undefined/القديم = ظاهر */
+export function customerFieldVisible(settings: { customerFieldVisibility?: Partial<CustomerFieldVisibility> | null } | null | undefined, key: CustomerFieldKey): boolean {
+  return settings?.customerFieldVisibility?.[key] !== false
+}
+
 export interface ReceiptSettings {
   paperWidth: PaperWidth
   defaultTemplate: InvoiceTemplate
@@ -75,6 +124,24 @@ export interface ReceiptSettings {
   showShopPhone: boolean
   /** قيمة هوية الفرع الفعلية؛ تُحقن عند حل إعدادات الطباعة ولا يحررها مفتاح الإظهار. */
   identityPhone?: string
+  /** اسم المنشأة في الترويسة — undefined/true = ظاهر (طلب المالك 2026-12-06: حرية إظهار/إخفاء كل بند). */
+  showCompanyName?: boolean
+  /**
+   * السطور الحرة **كلها** مع حالة كل سطر (بيانات المنشأة: عنوان/هاتف/رقم ضريبي/سجل/بريد…).
+   * `headerLines` يبقى قائمة **الأسطر الظاهرة فقط** — المصدر الوحيد لكل العارضات — ويُحدَّث معه
+   * في كل كتابة؛ عند غيب headerLineItems (إعدادات قديمة) تُشتق القائمة من headerLines كلها ظاهرة.
+   */
+  headerLineItems?: HeaderLineItem[]
+  /** إظهار/إخفاء كل بند من بنود هوية المنشأة المولّدة (العنوان/الهاتف/البريد/الرقم الضريبي/السجل) — undefined = الكل ظاهر */
+  identityLineVisibility?: IdentityHeaderVisibility
+  /** إظهار/إخفاء كل بند من بنود بيانات العميل في المطبوع — undefined = الكل ظاهر */
+  customerFieldVisibility?: CustomerFieldVisibility
+  /**
+   * بيانات العميل التفصيلية (جوال/عنوان/رقم ضريبي…) تحت اسمه في فاتورة البيع والمرتجع —
+   * افتراضياً لا تُطبع (كما كانت) حتى يفعّلها المالك؛ عرض السعر/المستندات الرسمية تطبعها دائماً
+   * ويتحكم فيها customerFieldVisibility وحده.
+   */
+  showCustomerDetails?: boolean
   showDate: boolean
   showCustomer: boolean
   showPayment: boolean
@@ -224,6 +291,8 @@ export function buildReceiptModel(args: {
   /** اسم القائم بالطباعة؛ عند غيابه يستخدم اسم المالك الافتراضي */
   operatorName?: string
   customerName: string | null
+  /** بنود بيانات العميل التفصيلية تحت اسمه — تُبنى بـinvoiceCustomerLines حسب إعدادات الإظهار */
+  customerLines?: string[]
   taxPercent: number
   taxInclusive: boolean
   /** النسخة المثبتة على فاتورة البيع؛ عدم وجودها يبقي مظهر القديم كما كان. */
@@ -274,6 +343,7 @@ export function buildReceiptModel(args: {
     refCode: args.refCode ?? '',
     dateLabel: localDateTimeLabel(args.dateIso),
     customerName: args.customerName ?? 'عميل نقدي',
+    ...(args.customerLines?.length ? { customerLines: args.customerLines } : {}),
     paymentLabel: remaining <= 0 ? 'نقدي' : paid > 0 ? 'مجزأ — جزء محصل والباقي آجل' : 'آجل',
     rows,
     itemCount: lines.length,

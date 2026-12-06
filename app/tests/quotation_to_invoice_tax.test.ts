@@ -43,5 +43,6 @@ it('يوثق اختلاف إعادة احتساب عرض شامل قديم لم 
   const oldNet = Math.round(input.qty * input.unitPriceMinor * 100 / 115)
   const oldTax = Math.round(oldNet * 15 / 100)
   expect({ net: oldNet, tax: oldTax, gross: oldNet + oldTax }).toEqual({ net: 3, tax: 0, gross: 3 })
-  expect(quotationTotals([input])).toEqual({ netMinor: 3, taxMinor: 1, grossMinor: 4 })
+  // الإجماليات صارت تُرجع أيضاً القائمة والخصم (خصوم البنود/المستند 2026-12-06) — الصافي والضريبة والإجمالي كما كانت
+  expect(quotationTotals([input])).toMatchObject({ netMinor: 3, taxMinor: 1, grossMinor: 4, listMinor: 4, discountMinor: 0 })
 })

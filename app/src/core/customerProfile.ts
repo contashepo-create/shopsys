@@ -1,3 +1,4 @@
+import { customerFieldVisible, type CustomerFieldKey, type ReceiptSettings } from './receipt.ts'
 /** تصنيف وصفي للعميل، لا يحدد أهليته النظامية أو معالجته الضريبية. */
 export const CUSTOMER_TYPES = [
   { value: 'individual', label: 'فرد' },
@@ -79,27 +80,47 @@ export interface CustomerCardLike {
  *    المستند يطبع ما التُقط وقت ربط العميل لا تعديل البطاقة اللاحق؛ وبلا لقطة (مسودة/سجل قديم) من البطاقة.
  *  • كل سطر «تسمية: قيمة» ولا يُدرج إلا ما امتلأ — بلا نص «عند الربط <تاريخ>» ولا «غير محدد».
  */
-export function documentCustomerLines(card: CustomerCardLike | null | undefined, history: readonly CustomerContactEvent[] | undefined, customerId: number | null): string[] {
+export function documentCustomerLines(
+  card: CustomerCardLike | null | undefined,
+  history: readonly CustomerContactEvent[] | undefined,
+  customerId: number | null,
+  /** إظهار/إخفاء كل بند (طلب المالك 2026-12-06) — undefined/القديم = الكل ظاهر */
+  visible?: Partial<Record<CustomerFieldKey, boolean>> | null,
+): string[] {
   if (!card) return []
   const lines: string[] = []
-  const push = (label: string, value: unknown) => {
+  const shown = (key: CustomerFieldKey) => customerFieldVisible({ customerFieldVisibility: visible ?? undefined }, key)
+  const push = (key: CustomerFieldKey, label: string, value: unknown) => {
     const v = typeof value === 'string' ? value.trim() : ''
-    if (v) lines.push(`${label}: ${v}`)
+    if (v && shown(key)) lines.push(`${label}: ${v}`)
   }
   const contactEvent = currentDocumentContact(history, customerId)
   const contact: Partial<CustomerProfile> = contactEvent ? contactEvent.profile : { customerType: card.customerType, contactPerson: card.contactPerson, contactRole: card.contactRole, contactPhone: card.contactPhone, contactEmail: card.contactEmail }
-  push('نوع العميل', CUSTOMER_TYPES.find((option) => option.value === contact.customerType)?.label)
-  push('الجوال', card.phone)
+  push('customerType', 'نوع العميل', CUSTOMER_TYPES.find((option) => option.value === contact.customerType)?.label)
+  push('phone', 'الجوال', card.phone)
   const address = [card.buildingNo?.trim(), card.address?.trim(), card.city?.trim()].filter(Boolean).join('، ') + (card.postalCode?.trim() ? ` ${card.postalCode.trim()}` : '')
-  push('العنوان', address)
-  push('الرقم الضريبي', card.taxNumber)
-  push('السجل التجاري', card.commercialReg)
-  push('الهوية/الإقامة', card.nationalId)
-  push('البريد', card.email)
-  push('مسؤول التواصل', contact.contactPerson ? `${contact.contactPerson}${contact.contactRole ? ` (${contact.contactRole})` : ''}` : undefined)
-  push('هاتف التواصل', contact.contactPhone)
-  push('بريد التواصل', contact.contactEmail)
+  push('address', 'العنوان', address)
+  push('taxNumber', 'الرقم الضريبي', card.taxNumber)
+  push('commercialReg', 'السجل التجاري', card.commercialReg)
+  push('nationalId', 'الهوية/الإقامة', card.nationalId)
+  push('email', 'البريد', card.email)
+  push('contactPerson', 'مسؤول التواصل', contact.contactPerson ? `${contact.contactPerson}${contact.contactRole ? ` (${contact.contactRole})` : ''}` : undefined)
+  push('contactPhone', 'هاتف التواصل', contact.contactPhone)
+  push('contactEmail', 'بريد التواصل', contact.contactEmail)
   return lines
+}
+
+/**
+ * بنود بيانات العميل لفاتورة البيع/المرتجع (طلب المالك 2026-12-06): لا تُطبع إلا إذا فعّل
+ * المالك «بيانات العميل التفصيلية» (showCustomerDetails)؛ وحينها يتحكم في كل بند عبر
+ * customerFieldVisibility. بطاقة بلا بيانات أو عميل نقدي = لا سطور.
+ */
+export function invoiceCustomerLines(
+  card: CustomerCardLike | null | undefined,
+  settings: Pick<ReceiptSettings, 'showCustomerDetails' | 'customerFieldVisibility'> | null | undefined,
+): string[] {
+  if (settings?.showCustomerDetails !== true || !card) return []
+  return documentCustomerLines(card, undefined, null, settings.customerFieldVisibility)
 }
 
 /** فحص إدخال هذه البيانات عند الكتابة دون تخمين نوع السجلات القديمة. */

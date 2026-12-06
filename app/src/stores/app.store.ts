@@ -9,7 +9,8 @@ import { persist } from 'zustand/middleware'
 import type { Country } from '../core/countries.ts'
 import { toggleModuleList, effectiveModules, clampModulesToLicense, withDependencies, ACTIVITY_TEMPLATES, type ActivityTemplate, type ItemFeature, type BusinessModule } from '../core/activities.ts'
 import { bindLegacyFiscalYearsToMain as bindFiscalYearsToMain, validateFiscalYear, type FiscalYear } from '../core/fiscal.ts'
-import { DEFAULT_RECEIPT_SETTINGS, type ReceiptSettings } from '../core/receipt.ts'
+import { DEFAULT_RECEIPT_SETTINGS, headerLineItemsOf, identityHeaderVisible, type IdentityHeaderKey, type ReceiptSettings, visibleHeaderLines } from '../core/receipt.ts'
+import type { QuotationTermsTemplate } from '../core/contracting.ts'
 import { createJSONStorage } from 'zustand/middleware'
 import { settingsAppStorage, registerExternalSnapshotApplier } from '../data/persistentStorage.ts'
 import { desktopBridge } from '../data/desktopBridge.ts'
@@ -317,6 +318,10 @@ interface AppState {
   // ─── الإرسال المجدول عبر التليجرام (القرار 32) ───
   schedule: ScheduleSettings
   updateSchedule: (patch: Partial<ScheduleSettings>) => void
+  /** قوالب شروط عروض الأسعار (طلب المالك 2026-12-06) — نصوص جاهزة تُدرج بضغطة في المحرر */
+  quotationTerms: QuotationTermsTemplate[]
+  saveQuotationTermsTemplate: (template: QuotationTermsTemplate) => void
+  deleteQuotationTermsTemplate: (id: string) => void
   /** §102 مضيف شبكة المحل — هذا الجهاز يخدم قاعدة واحدة لأجهزة المحل */
   lanHost: LanHostSettings
   updateLanHost: (patch: Partial<LanHostSettings>) => void
@@ -562,8 +567,9 @@ export function branchIdentityMissingFields(
   return missing
 }
 
-function branchIdentityHeaderLines(identity: SetupState, einvoice: EinvoiceSettings): string[] {
-  const lines: string[] = []
+/** بنود هوية المنشأة مع مفتاح كلٍّ منها — الإظهار/الإخفاء لكل بند (طلب المالك 2026-12-06) */
+function branchIdentityHeaderEntries(identity: SetupState, einvoice: EinvoiceSettings): [IdentityHeaderKey, string][] {
+  const entries: [IdentityHeaderKey, string][] = []
   const address = [
     cleanIdentityValue(identity.city),
     cleanIdentityValue(identity.street),
@@ -571,13 +577,20 @@ function branchIdentityHeaderLines(identity: SetupState, einvoice: EinvoiceSetti
     cleanIdentityValue(identity.postalCode) ? `الرمز البريدي ${cleanIdentityValue(identity.postalCode)}` : '',
     cleanIdentityValue(identity.poBox) ? `صندوق بريد ${cleanIdentityValue(identity.poBox)}` : '',
   ].filter(Boolean).join('، ')
-  if (address) lines.push(`العنوان: ${address}`)
-  if (cleanIdentityValue(identity.phone)) lines.push(`الهاتف: ${cleanIdentityValue(identity.phone)}`)
+  if (address) entries.push(['address', `العنوان: ${address}`])
+  if (cleanIdentityValue(identity.phone)) entries.push(['phone', `الهاتف: ${cleanIdentityValue(identity.phone)}`])
   const electronicContact = [cleanIdentityValue(identity.email), cleanIdentityValue(identity.website)].filter(Boolean).join(' · ')
-  if (electronicContact) lines.push(electronicContact)
-  if (cleanIdentityValue(einvoice.taxNumber)) lines.push(`الرقم الضريبي: ${cleanIdentityValue(einvoice.taxNumber)}`)
-  if (cleanIdentityValue(identity.commercialRegister)) lines.push(`السجل التجاري: ${cleanIdentityValue(identity.commercialRegister)}`)
-  return lines
+  if (electronicContact) entries.push(['electronic', electronicContact])
+  if (cleanIdentityValue(einvoice.taxNumber)) entries.push(['taxNumber', `الرقم الضريبي: ${cleanIdentityValue(einvoice.taxNumber)}`])
+  if (cleanIdentityValue(identity.commercialRegister)) entries.push(['commercialRegister', `السجل التجاري: ${cleanIdentityValue(identity.commercialRegister)}`])
+  return entries
+}
+
+/** سطور الهوية الظاهرة فقط حسب identityLineVisibility (undefined/القديم = الكل ظاهر) */
+function visibleIdentityHeaderLines(identity: SetupState, einvoice: EinvoiceSettings, visibility: ReceiptSettings['identityLineVisibility']): string[] {
+  return branchIdentityHeaderEntries(identity, einvoice)
+    .filter(([key]) => identityHeaderVisible({ identityLineVisibility: visibility }, key))
+    .map(([, line]) => line)
 }
 
 function withBranchIdentityHeaderLines(
@@ -590,14 +603,18 @@ function withBranchIdentityHeaderLines(
   // يتسرب رقم أو عنوان قديم من بيانات رئيسية منسوخة إلى مستند الفرع.
   if (nameOnlyWhenIncomplete && branchIdentityMissingFields(identitySetup, einvoice).length > 0) {
     // الفرع غير المكتمل يطبع اسمه وحده: لا ترويسة تعريفية ولا شعار ناقص.
-    return { ...receipt, identityPhone: cleanIdentityValue(identitySetup.phone), headerLines: [], logoDataUrl: '' }
+    return { ...receipt, identityPhone: cleanIdentityValue(identitySetup.phone), headerLines: [], headerLineItems: headerLineItemsOf(receipt), logoDataUrl: '' }
   }
-  const identityLines = branchIdentityHeaderLines(identitySetup, einvoice)
-  const headerLines = [...new Set([
-    ...identityLines,
-    ...receipt.headerLines.filter((line) => line.trim()),
-  ])]
-  return { ...receipt, identityPhone: cleanIdentityValue(identitySetup.phone), headerLines }
+  // سطور الهوية المولّدة تُحجب بنداً بنداً (identityLineVisibility)، والسطور الحرة
+  // تُقرأ من القائمة الكاملة headerLineItems مع حالة كل سطر — فيُحترم الإخفاء
+  // أينما كُتبت الإعدادات (قديمة أو جديدة) وتبقى headerLines الظاهرة فقط.
+  const identityLines = visibleIdentityHeaderLines(identitySetup, einvoice, receipt.identityLineVisibility)
+  const customItems = headerLineItemsOf(receipt)
+  const customLines = visibleHeaderLines(customItems).filter((line) => line.trim())
+  const headerLines = [...new Set([...identityLines, ...customLines])]
+  // headerLineItems في الإعدادات الفعلية = السطور الحرة وحدها (بلا سطور الهوية) كي يحرّرها
+  // محرر الطباعة دون أن يعيد حفظ سطر مولّد كسطر حرّ.
+  return { ...receipt, identityPhone: cleanIdentityValue(identitySetup.phone), headerLines, headerLineItems: customItems }
 }
 
 function sanitizedBranchReceipt(baseReceipt: ReceiptSettings, shopName: string): ReceiptSettings {
@@ -606,6 +623,7 @@ function sanitizedBranchReceipt(baseReceipt: ReceiptSettings, shopName: string):
     shopName,
     // عناصر التصميم تُنسخ كنقطة بداية، أما أي نص/شعار قد يحمل هوية الرئيسي فلا ينتقل.
     headerLines: [],
+    headerLineItems: [],
     footerText: DEFAULT_RECEIPT_SETTINGS.footerText,
     logoDataUrl: '',
     watermarkEnabled: false,
@@ -639,11 +657,13 @@ function withBranchReportIdentity(
   identitySetup: SetupState,
   einvoice: EinvoiceSettings,
   nameOnlyWhenIncomplete: boolean,
+  identityVisibility?: ReceiptSettings['identityLineVisibility'],
 ): ReportPrintSettings {
   if (nameOnlyWhenIncomplete && branchIdentityMissingFields(identitySetup, einvoice).length > 0) {
     return { ...settings, headerLine: '' }
   }
-  const identityLine = branchIdentityHeaderLines(identitySetup, einvoice).join(' · ')
+  // بند الهوية المخفي من ترويسة الفاتورة يُخفى من ترويسة التقارير أيضاً (طلب المالك 2026-12-06)
+  const identityLine = visibleIdentityHeaderLines(identitySetup, einvoice, identityVisibility).join(' · ')
   const headerLine = [...new Set([identityLine, cleanIdentityValue(settings.headerLine)].filter(Boolean))].join(' · ')
   return headerLine ? { ...settings, headerLine } : settings
 }
@@ -700,7 +720,7 @@ function effectiveBranchAppSettings(
       receipt: withBranchIdentityHeaderLines(baseReceipt, companySetup, baseEinvoice, false),
       einvoice: baseEinvoice,
       approvals: baseApprovals,
-      reportPrint: withBranchReportIdentity(baseReportPrint, companySetup, baseEinvoice, false),
+      reportPrint: withBranchReportIdentity(baseReportPrint, companySetup, baseEinvoice, false, baseReceipt.identityLineVisibility),
     }
   }
   const profile = profiles[branch.id]
@@ -739,7 +759,7 @@ function effectiveBranchAppSettings(
     receipt: withBranchIdentityHeaderLines(rawReceipt, setup, profile.einvoice, true),
     einvoice: profile.einvoice,
     approvals: profile.approvals,
-    reportPrint: withBranchReportIdentity(branchReportPrintFromProfile(profile, baseReportPrint), setup, profile.einvoice, true),
+    reportPrint: withBranchReportIdentity(branchReportPrintFromProfile(profile, baseReportPrint), setup, profile.einvoice, true, rawReceipt.identityLineVisibility),
   }
 }
 
@@ -1080,7 +1100,12 @@ export const useAppStore = create<AppState>()(
       warehouseReceipt: DEFAULT_WAREHOUSE_RECEIPT,
       updateWarehouseReceipt: (patch) => set((s) => ({ warehouseReceipt: { ...s.warehouseReceipt, ...patch } })),
       resetWarehouseReceipt: () => set({ warehouseReceipt: DEFAULT_WAREHOUSE_RECEIPT }),
-      updateReceipt: (patch) => set((s) => {
+      updateReceipt: (rawPatch) => set((s) => {
+        /* headerLines (الظاهرة فقط) وheaderLineItems (الكاملة مع حالة كل سطر) تُكتبان معاً
+           أياً كان مصدر التعديل — محرر السطور الجديد أو أي كاتب قديم لـheaderLines وحده. */
+        const patch: Partial<ReceiptSettings> = { ...rawPatch }
+        if (patch.headerLineItems) patch.headerLines = visibleHeaderLines(patch.headerLineItems)
+        else if (patch.headerLines) patch.headerLineItems = patch.headerLines.map((text) => ({ text, visible: true }))
         const branch = s.activeBranchContext
         const baseReportPrint = s.baseReportPrint ?? s.reportPrint
         if (branch && !branch.isMain) {
@@ -1119,6 +1144,14 @@ export const useAppStore = create<AppState>()(
       }),
       schedule: DEFAULT_SCHEDULE_SETTINGS,
       updateSchedule: (patch) => set((s) => ({ schedule: { ...s.schedule, ...patch } })),
+      quotationTerms: [],
+      saveQuotationTermsTemplate: (template) => set((s) => {
+        const nameAr = template.nameAr.trim(), text = template.text.trim()
+        if (!nameAr || !text) return s
+        const exists = s.quotationTerms.some((t) => t.id === template.id)
+        return { quotationTerms: exists ? s.quotationTerms.map((t) => (t.id === template.id ? { ...template, nameAr, text } : t)) : [...s.quotationTerms, { ...template, nameAr, text }] }
+      }),
+      deleteQuotationTermsTemplate: (id) => set((s) => ({ quotationTerms: s.quotationTerms.filter((t) => t.id !== id) })),
       lanHost: DEFAULT_LAN_HOST_SETTINGS,
       updateLanHost: (patch) => set((s) => ({ lanHost: { ...s.lanHost, ...patch } })),
       lanClient: DEFAULT_LAN_CLIENT_SETTINGS,

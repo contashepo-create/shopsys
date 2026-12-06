@@ -11,9 +11,9 @@
  * - تكلفة: 5110 ← 1101 (نقدي) | 2101 (آجل على مورد/مقاول باطن)
  * - إفراج محتجز: 1101 ← 1105
  */
-import { addCalendarMonths } from './time.ts'
+import { addCalendarMonths, calendarDateIso } from './time.ts'
 import { isValidExpiryDate } from './batches.ts'
-import { addMinor, type Minor } from './money.ts'
+import { addMinor, exactNonNegativePercent, roundNonNegativeRatio, splitExactInclusiveTax, type Minor } from './money.ts'
 import { assertBalanced, type JournalLine } from './ledger.ts'
 import { creditedProjectRetention } from './projectExtractNet.ts'
 import { FinancialDataReviewError } from './financialDataReview.ts'
@@ -403,22 +403,114 @@ export function projectReportCard(
 /**
  * عرض السعر/المناقصة: مستند غير محاسبي (لا قيد) يسبق العقد —
  * draft → submitted → won | lost، والفائز يتحول لمشروع بضغطة واحدة.
+ * إعادة الفتح (طلب المالك 2026-12-06 — سد فجوة «نهائية won/lost»): won → submitted
+ * بشرط ألا يكون تحوّل لمشروع، وlost → submitted بسبب إلزامي؛ أما lost → won مباشرة
+ * فتبقى مرفوضة (قرار البوابة الموثّق): يُعاد الفتح ثم يُعلن الفوز بخطوتين.
  */
 export type QuotationStatus = 'draft' | 'submitted' | 'won' | 'lost'
 
 export const QUOTATION_STATUS_LABELS: Record<QuotationStatus, { nameAr: string; icon: string }> = {
   draft: { nameAr: 'مسودة', icon: '📝' },
-  submitted: { nameAr: 'مقدَّم', icon: '📤' },
+  submitted: { nameAr: 'مُقدَّم', icon: '📤' },
   won: { nameAr: 'فائز ✓', icon: '🏆' },
   lost: { nameAr: 'خاسر', icon: '❌' },
 }
 
+/** أسباب خسارة العرض (نمط pro-acc lost_reason) — إلزامي عند التسجيل كخاسر أو إعادة فتح خاسر */
+export const QUOTATION_LOST_REASONS = ['price', 'competitor', 'cancelled', 'no_response', 'scope', 'qualified_out', 'other'] as const
+export type QuotationLostReason = (typeof QUOTATION_LOST_REASONS)[number]
+export const QUOTATION_LOST_REASON_LABELS: Record<QuotationLostReason, string> = {
+  price: 'السعر أعلى من المنافسين',
+  competitor: 'فاز منافس آخر',
+  cancelled: 'أُلغي المشروع / طلب العميل',
+  no_response: 'لا استجابة من العميل',
+  scope: 'تغيّر نطاق الأعمال وأُعيد التسعير',
+  qualified_out: 'استُبعد تأهيلياً',
+  other: 'سبب آخر',
+}
+export function isQuotationLostReason(value: unknown): value is QuotationLostReason {
+  return typeof value === 'string' && (QUOTATION_LOST_REASONS as readonly string[]).includes(value)
+}
+
+/** قنوات قبول العميل للعرض */
+export const QUOTATION_ACCEPTANCE_CHANNELS = ['signature', 'email', 'whatsapp', 'phone', 'portal'] as const
+export type QuotationAcceptanceChannel = (typeof QUOTATION_ACCEPTANCE_CHANNELS)[number]
+export const QUOTATION_ACCEPTANCE_CHANNEL_LABELS: Record<QuotationAcceptanceChannel, string> = {
+  signature: 'توقيع على نسخة العرض', email: 'بريد إلكتروني', whatsapp: 'واتساب', phone: 'تأكيد هاتفي', portal: 'بوابة العميل',
+}
+
+/** قناة إرسال/إخراج نسخة العرض */
+export const QUOTATION_SEND_CHANNELS = ['whatsapp', 'pdf', 'print'] as const
+export type QuotationSendChannel = (typeof QUOTATION_SEND_CHANNELS)[number]
+export const QUOTATION_SEND_CHANNEL_LABELS: Record<QuotationSendChannel, string> = { whatsapp: 'واتساب (PDF)', pdf: 'PDF', print: 'طباعة' }
+
+/** لقطة محتوى العرض لحظة حدث — مرجع «ما أُرسل للعميل» و«ما عُدّل» */
+export interface QuotationSnapshot {
+  titleAr: string
+  validUntil: string
+  notes: string
+  discountPercent: number
+  lines: QuotationLine[]
+}
+/** حدث في سجل العرض: تعديل محتوى · تغيير حالة · إرسال نسخة · قبول العميل */
+export interface QuotationEvent {
+  at: string
+  by: string
+  kind: 'edit' | 'status' | 'send' | 'acceptance'
+  from?: QuotationStatus
+  to?: QuotationStatus
+  /** سبب التعديل/الخسارة/إعادة الفتح — إلزامي بعد التقديم */
+  reason?: string
+  note?: string
+  channel?: QuotationSendChannel | QuotationAcceptanceChannel
+  /** الإجمالي شامل الضريبة قبل الحدث وبعده */
+  beforeMinor?: number
+  afterMinor?: number
+  /** لقطة المحتوى **قبل** التعديل أو **عند** الإرسال */
+  snapshot?: QuotationSnapshot
+}
+/** عملات العروض الأجنبية القابلة للاختيار (العملة الأساسية للمنشأة تُستبعد في الواجهة) — رمز ورمز عملة وخانات عشرية */
+export const QUOTATION_CURRENCIES: { code: string; symbol: string; decimals: number; nameAr: string }[] = [
+  { code: 'USD', symbol: '$', decimals: 2, nameAr: 'دولار أمريكي' },
+  { code: 'EUR', symbol: '€', decimals: 2, nameAr: 'يورو' },
+  { code: 'GBP', symbol: '£', decimals: 2, nameAr: 'جنيه إسترليني' },
+  { code: 'SAR', symbol: 'ر.س', decimals: 2, nameAr: 'ريال سعودي' },
+  { code: 'AED', symbol: 'د.إ', decimals: 2, nameAr: 'درهم إماراتي' },
+  { code: 'QAR', symbol: 'ر.ق', decimals: 2, nameAr: 'ريال قطري' },
+  { code: 'KWD', symbol: 'د.ك', decimals: 3, nameAr: 'دينار كويتي' },
+  { code: 'BHD', symbol: 'د.ب', decimals: 3, nameAr: 'دينار بحريني' },
+  { code: 'OMR', symbol: 'ر.ع', decimals: 3, nameAr: 'ريال عماني' },
+  { code: 'EGP', symbol: 'ج.م', decimals: 2, nameAr: 'جنيه مصري' },
+]
+/** إعدادات عملة العرض بالكود — undefined للعملة الأساسية/كود مجهول */
+export function quotationCurrency(code: string | null | undefined): { code: string; symbol: string; decimals: number; nameAr: string } | undefined {
+  const normalized = code?.trim().toUpperCase()
+  return normalized ? QUOTATION_CURRENCIES.find((c) => c.code === normalized) : undefined
+}
+
+/** قالب شروط جاهز يُدرج في عرض السعر بضغطة (طلب المالك 2026-12-06 — قوالب شروط متعددة) */
+export interface QuotationTermsTemplate {
+  id: string
+  nameAr: string
+  text: string
+}
+
+/** نسبة خصم مقيدة 0–100 (قيمة غير عددية = 0) */
+export function normalizeDiscountPercent(value: unknown): number {
+  const n = typeof value === 'number' ? value : Number(value)
+  return Number.isFinite(n) ? Math.min(100, Math.max(0, n)) : 0
+}
+
 export interface QuotationLine {
+  /** صنف الكتالوج الذي أُدرج منه البند (سد فجوة «بنود حرّة بلا كتالوج» 2026-12-06) — اختياري: البند النصي الحر يبقى جائزاً */
+  itemId?: number
   nameAr: string // اسم البند المختصر
   descriptionAr: string // وصف تفصيلي للأعمال
   qty: number
   unitAr: string // م2، م.ط، مقطوعية…
   unitPriceMinor: Minor
+  /** خصم البند ٪ (طلب المالك 2026-12-06) — يُخصم من كمية × سعر الوحدة قبل الضريبة */
+  discountPercent?: number
   /** نسبة ضريبة البند (طلب المالك: العرض كالفاتورة) — 0 = بلا ضريبة */
   vatPercent?: number
   /** السعر شامل الضريبة؟ true = مستخرجة من السعر، false/غياب = مضافة عليه */
@@ -427,9 +519,21 @@ export interface QuotationLine {
   estCostMinor: Minor
 }
 
-/** صافي البند قبل الضريبة (يستخرجها إن كان السعر شاملاً) */
+/** إجمالي البند قبل أي خصم = كمية × سعر وحدة (مقرَّب) */
+export function quotationLineListMinor(line: QuotationLine): Minor {
+  return Math.round(line.qty * line.unitPriceMinor)
+}
+/** خصم البند بالقرش — 0 بلا نسبة أو لقيمة غير عددية (الأقدم لا يرمي) */
+export function quotationLineDiscountMinor(line: QuotationLine): Minor {
+  const percent = normalizeDiscountPercent(line.discountPercent)
+  if (!percent) return 0
+  const gross = quotationLineListMinor(line)
+  if (!Number.isSafeInteger(gross) || gross < 0) return 0
+  return exactNonNegativePercent(gross, percent)
+}
+/** صافي البند بعد خصم البند وقبل خصم المستند والضريبة (يستخرج الضريبة إن كان السعر شاملاً) */
 export function quotationLineNetMinor(line: QuotationLine): Minor {
-  const gross = Math.round(line.qty * line.unitPriceMinor)
+  const gross = quotationLineListMinor(line) - quotationLineDiscountMinor(line)
   const percent = line.vatPercent ?? 0
   if (!percent) return gross
   return line.taxIncluded ? Math.round(gross * 100 / (100 + percent)) : gross
@@ -440,25 +544,86 @@ export function quotationLineTaxMinor(line: QuotationLine): Minor {
   if (!percent) return 0
   const net = quotationLineNetMinor(line)
   // السعر الشامل ثابت؛ التقريب يُطبَّق مرة واحدة على الصافي والضريبة هي الباقي.
-  return line.taxIncluded ? Math.round(line.qty * line.unitPriceMinor) - net : Math.round(net * percent / 100)
+  return line.taxIncluded ? quotationLineListMinor(line) - quotationLineDiscountMinor(line) - net : Math.round(net * percent / 100)
 }
-/** إجمالي البند شاملاً الضريبة */
+/** إجمالي البند (بعد خصمه) شاملاً الضريبة */
 export function quotationLineGrossMinor(line: QuotationLine): Minor {
   return quotationLineNetMinor(line) + quotationLineTaxMinor(line)
 }
-/** إجماليات العرض: صافٍ · ضريبة · شامل (طلب المالك: كالفاتورة) */
-export function quotationTotals(lines: QuotationLine[]): { netMinor: Minor; taxMinor: Minor; grossMinor: Minor } {
-  return lines.reduce((sum, line) => ({
-    netMinor: sum.netMinor + quotationLineNetMinor(line),
-    taxMinor: sum.taxMinor + quotationLineTaxMinor(line),
-    grossMinor: sum.grossMinor + quotationLineGrossMinor(line),
-  }), { netMinor: 0, taxMinor: 0, grossMinor: 0 })
+
+/** نصيب كل بند من الإجماليات بعد خصم البند وخصم المستند — نفس تقريب محرك الفاتورة (computeTotals v2) */
+export interface QuotationLineAllocation {
+  /** كمية × سعر الوحدة قبل الخصم */
+  listMinor: Minor
+  /** خصم البند + نصيبه من خصم المستند */
+  discountMinor: Minor
+  netMinor: Minor
+  taxMinor: Minor
+  totalMinor: Minor
+}
+/**
+ * توزيع خصم المستند على البنود نسبياً بصافي كل بند بعد خصمه، بتقريب تراكمي (المجموع مضمون)،
+ * ثم ضريبة كل بند بنسبته — تطابقاً حرفياً لمحرك الفاتورة حتى يُنقل العرض لفاتورة بالقرش.
+ */
+export function quotationLineAllocations(lines: readonly QuotationLine[], discountPercent = 0): QuotationLineAllocation[] {
+  const docDiscount = normalizeDiscountPercent(discountPercent)
+  const bases = lines.map((line) => quotationLineListMinor(line) - quotationLineDiscountMinor(line))
+  const baseTotal = bases.reduce((a, b) => a + b, 0)
+  const docDiscountMinor = baseTotal > 0 && docDiscount > 0 ? exactNonNegativePercent(baseTotal, docDiscount) : 0
+  let processed = 0
+  return lines.map((line, index) => {
+    const list = quotationLineListMinor(line)
+    const base = bases[index] ?? 0
+    const previous = processed
+    processed += base
+    const share = docDiscountMinor > 0 && baseTotal > 0
+      ? roundNonNegativeRatio(docDiscountMinor, processed, baseTotal) - roundNonNegativeRatio(docDiscountMinor, previous, baseTotal)
+      : 0
+    const afterDocument = base - share
+    const percent = line.vatPercent ?? 0
+    if (!percent || afterDocument <= 0) return { listMinor: list, discountMinor: list - afterDocument, netMinor: afterDocument, taxMinor: 0, totalMinor: afterDocument }
+    if (line.taxIncluded) {
+      const [net, tax] = splitExactInclusiveTax(afterDocument, percent)
+      return { listMinor: list, discountMinor: list - afterDocument, netMinor: net, taxMinor: tax, totalMinor: afterDocument }
+    }
+    const tax = exactNonNegativePercent(afterDocument, percent)
+    return { listMinor: list, discountMinor: list - afterDocument, netMinor: afterDocument, taxMinor: tax, totalMinor: afterDocument + tax }
+  })
 }
 
-/** إجمالي بند = كمية × سعر وحدة (مقرَّب) */
+/** إجماليات العرض: صافٍ · ضريبة · شامل (طلب المالك: كالفاتورة) — بعد خصوم البنود وخصم المستند */
+export function quotationTotals(lines: readonly QuotationLine[], discountPercent = 0): { listMinor: Minor; discountMinor: Minor; netMinor: Minor; taxMinor: Minor; grossMinor: Minor } {
+  const hasDiscounts = normalizeDiscountPercent(discountPercent) > 0 || lines.some((line) => normalizeDiscountPercent(line.discountPercent) > 0)
+  if (!hasDiscounts) {
+    /* بلا خصومات: المعادلة التاريخية كما هي بالقرش (لا تغيير في سلوك العروض القائمة) */
+    const list = lines.reduce((s, l) => s + quotationLineListMinor(l), 0)
+    const netMinor = lines.reduce((s, l) => s + quotationLineNetMinor(l), 0)
+    const taxMinor = lines.reduce((s, l) => s + quotationLineTaxMinor(l), 0)
+    return { listMinor: list, discountMinor: 0, netMinor, taxMinor, grossMinor: netMinor + taxMinor }
+  }
+  const allocations = quotationLineAllocations(lines, discountPercent)
+  const netMinor = allocations.reduce((s, a) => s + a.netMinor, 0)
+  const taxMinor = allocations.reduce((s, a) => s + a.taxMinor, 0)
+  return {
+    listMinor: allocations.reduce((s, a) => s + a.listMinor, 0),
+    discountMinor: allocations.reduce((s, a) => s + a.discountMinor, 0),
+    netMinor,
+    taxMinor,
+    grossMinor: netMinor + taxMinor,
+  }
+}
+
 /** إجمالي التكلفة التقديرية لبنود عرض */
 export function quotationEstCost(lines: readonly QuotationLine[]): Minor {
   return lines.reduce((s, l) => s + Math.round(l.qty * l.estCostMinor), 0)
+}
+
+/** لقطة محتوى العرض لسجله */
+export function quotationSnapshot(q: Pick<Quotation, 'titleAr' | 'validUntil' | 'notes' | 'discountPercent' | 'lines'>): QuotationSnapshot {
+  return {
+    titleAr: q.titleAr, validUntil: q.validUntil, notes: q.notes ?? '', discountPercent: normalizeDiscountPercent(q.discountPercent),
+    lines: q.lines.map((line) => ({ ...line, discountPercent: normalizeDiscountPercent(line.discountPercent) })),
+  }
 }
 
 export interface Quotation {
@@ -474,8 +639,11 @@ export interface Quotation {
   /** لقطات جهة التواصل وقت إنشاء الربط أو تغييره، وليست بطاقة العميل الحالية. */
   customerContactHistory?: CustomerContactEvent[]
   titleAr: string
+  /** تاريخ العرض — يُدخل صراحةً (افتراضياً اليوم) ويُطبع على المستند */
   date: string
   validUntil: string
+  /** خصم على العرض كله ٪ — يُوزَّع على البنود نسبياً (طلب المالك 2026-12-06) */
+  discountPercent?: number
   lines: QuotationLine[]
   status: QuotationStatus
   notes: string
@@ -484,13 +652,58 @@ export interface Quotation {
   winProbability: number
   /** التأمين الابتدائي المطلوب لدخول العطاء (bid bond) — للمتابعة؛ إصداره من خطابات الضمان */
   bidBondMinor: Minor
+  /** سجل العرض: تعديلات (بلقطة ما قبلها وتغييرات الحالة والإرسال والقبول) — يُقرأ ولا يُحرر */
+  events?: QuotationEvent[]
+  /** سبب الخسارة — إلزامي عند lost */
+  lostReason?: QuotationLostReason
+  lostNote?: string
+  /** تواريخ المراحل — أساس تقارير «متوسط أيام البت» والفوز بالشهر */
+  submittedAt?: string
+  wonAt?: string
+  lostAt?: string
+  /** المندوب/الموظف المسؤول عن العرض (طلب المالك 2026-12-06) — إسناد إداري بلا أثر مالي */
+  salesRepEmployeeId?: number | null
+  /** عرض مصدر النسخة عند «نسخ عرض» */
+  copiedFromId?: number | null
+  /** قبول العميل المسجَّل */
+  acceptance?: { at: string; by: string; channel: QuotationAcceptanceChannel; note?: string }
+  /**
+   * عملة العرض (طلب المالك 2026-12-06): الأسعار تُحفظ دائماً بالعملة الأساسية للمنشأة (مصدر
+   * حقيقة واحد لكل التقارير والتحويل)، وتُعرض وتُطبع بالعملة الأجنبية بسعر صرف العرض؛
+   * أي أسعار تُدخل بالعملة الأجنبية تُحوَّل للأساسية عند الحفظ.
+   */
+  currency?: { code: string; rate: number }
+}
+
+/** انتهت صلاحية العرض؟ — مسودة أو مُقدَّم فقط (الفائز/الخاسر أُقفلوا بقرار) */
+export function quotationExpired(q: Pick<Quotation, 'status' | 'validUntil'>, today: string): boolean {
+  return (q.status === 'draft' || q.status === 'submitted') && !!q.validUntil && q.validUntil < today
+}
+/** تنتهي صلاحيته خلال أيام محددة (بما فيه المنتهي) */
+export function quotationExpiringWithin(q: Pick<Quotation, 'status' | 'validUntil'>, today: string, days: number): boolean {
+  if (q.status !== 'draft' && q.status !== 'submitted') return false
+  if (!q.validUntil) return false
+  const limit = addCalendarDays(today, days)
+  return q.validUntil <= limit
+}
+/** فهرس العروض التي فُوّرت بفاتورة بيع — المفتاح معرّف العرض */
+export function invoicedQuotationIds(sales: readonly { sourceQuotationId?: number | null }[]): Set<number> {
+  const ids = new Set<number>()
+  for (const sale of sales) if (sale.sourceQuotationId != null) ids.add(sale.sourceQuotationId)
+  return ids
+}
+/* تاريخ مجرّد يُحسب بـUTC عمداً (تقويم لا لحظة) — calendarDateIso مخرجه المعتمد؛ لا قص UTC خام */
+function addCalendarDays(iso: string, days: number): string {
+  const [y, m, d] = iso.split('-').map(Number)
+  if (![y, m, d].every(Number.isInteger)) return iso
+  return calendarDateIso(new Date(Date.UTC(y, m - 1, d + days)))
 }
 
 /** خط أنابيب المناقصات: القيمة الشاملة للضريبة × احتمالية الفوز (للمقدَّمة فقط). */
 export function quotationPipeline(quotes: readonly Quotation[]): { submittedCount: number; submittedMinor: Minor; expectedMinor: Minor } {
   const submitted = quotes.filter((q) => q.status === 'submitted')
-  const submittedMinor = submitted.reduce((a, q) => a + quotationTotals(q.lines).grossMinor, 0)
-  const expectedMinor = submitted.reduce((a, q) => a + Math.round(quotationTotals(q.lines).grossMinor * q.winProbability / 100), 0)
+  const submittedMinor = submitted.reduce((a, q) => a + quotationTotals(q.lines, q.discountPercent).grossMinor, 0)
+  const expectedMinor = submitted.reduce((a, q) => a + Math.round(quotationTotals(q.lines, q.discountPercent).grossMinor * q.winProbability / 100), 0)
   return { submittedCount: submitted.length, submittedMinor, expectedMinor }
 }
 
@@ -498,7 +711,14 @@ export function quotationTotal(lines: readonly QuotationLine[]): Minor {
   return lines.reduce((a, l) => a + Math.round(l.qty * l.unitPriceMinor), 0)
 }
 
-export function validateQuotation(q: Pick<Quotation, 'titleAr' | 'clientName' | 'lines'> & { clientId?: number | null }): string[] {
+/** تاريخ صالح YYYY-MM-DD ليس في المستقبل */
+export function isValidQuotationDate(value: unknown, today: string): boolean {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false
+  const parsed = new Date(`${value}T00:00:00Z`)
+  return !Number.isNaN(parsed.getTime()) && calendarDateIso(parsed) === value && value <= today
+}
+
+export function validateQuotation(q: Pick<Quotation, 'titleAr' | 'clientName' | 'lines'> & { clientId?: number | null; date?: string; discountPercent?: number; today?: string }): string[] {
   const errors: string[] = []
   if (!q.titleAr.trim()) errors.push('عنوان العرض مطلوب')
   if (!q.clientName.trim()) errors.push('اسم العميل/الجهة مطلوب')
@@ -509,16 +729,20 @@ export function validateQuotation(q: Pick<Quotation, 'titleAr' | 'clientName' | 
   if (meaningful.length === 0) errors.push('بند واحد على الأقل بكمية موجبة')
   for (const l of meaningful) {
     if (!Number.isInteger(l.unitPriceMinor) || l.unitPriceMinor < 0) errors.push(`سعر بند «${l.descriptionAr}» غير صحيح`)
+    if (l.discountPercent !== undefined && (!Number.isFinite(l.discountPercent) || l.discountPercent < 0 || l.discountPercent > 100)) errors.push(`خصم بند «${l.descriptionAr}» يجب أن يكون بين 0 و100٪`)
   }
+  if (q.discountPercent !== undefined && (!Number.isFinite(q.discountPercent) || q.discountPercent < 0 || q.discountPercent > 100)) errors.push('خصم العرض يجب أن يكون بين 0 و100٪')
+  /* تاريخ العرض قابل للإدخال (طلب المالك 2026-12-06) لكن ليس في المستقبل — كالمستندات المحاسبية */
+  if (q.date !== undefined && q.today !== undefined && !isValidQuotationDate(q.date, q.today)) errors.push('تاريخ العرض غير صالح أو في المستقبل')
   return [...new Set(errors)]
 }
 
-/** انتقالات حالة العرض المسموحة */
+/** انتقالات حالة العرض المسموحة — إعادة الفتح قرار صريح (طلب المالك 2026-12-06): won/lost → submitted فقط */
 export const QUOTATION_TRANSITIONS: Record<QuotationStatus, QuotationStatus[]> = {
   draft: ['submitted'],
   submitted: ['won', 'lost'],
-  won: [],
-  lost: [],
+  won: ['submitted'], // بشرط ألا يكون تحوّل لمشروع — يُفحص في المستودع
+  lost: ['submitted'], // بسبب إلزامي؛ lost → won مباشرة مرفوضة
 }
 
 /* ─── العُهد ─── */

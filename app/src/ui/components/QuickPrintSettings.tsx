@@ -38,7 +38,9 @@ export function QuickPrintSettings({ wide = false }: { wide?: boolean }) {
       <div className="thermal-preview-quick-toggles">
         {([
           ['showLogo', 'الشعار'],
+          ['showCompanyName', 'اسم المنشأة'],
           ['showShopPhone', 'هاتف المنشأة'],
+          ['showCustomerDetails', 'بيانات العميل (جوال/عنوان…)'],
           ['showDate', 'التاريخ'],
           ['showOperator', 'القائم بالطباعة'],
           ['showTaxSummary', 'ملخص الضريبة'],
@@ -49,7 +51,7 @@ export function QuickPrintSettings({ wide = false }: { wide?: boolean }) {
             <input
               type="checkbox"
               data-quick-toggle={key}
-              checked={key === 'showShopPhone' ? receipt.showShopPhone !== false : receipt[key] === true}
+              checked={key === 'showShopPhone' || key === 'showCompanyName' ? receipt[key] !== false : receipt[key] === true}
               onChange={(event) => updateReceipt({ [key]: event.target.checked })}
             />
             {labelAr}

@@ -14,6 +14,7 @@ import { useAppStore } from '../../stores/app.store.ts'
 import { getCountry } from '../../core/countries.ts'
 import { formatMinor } from '../../core/money.ts'
 import { buildReceiptModel } from '../../core/receipt.ts'
+import { invoiceCustomerLines } from '../../core/customerProfile.ts'
 import { deriveTaxConfig } from '../../core/returns.ts'
 import { printModelWithTemplate } from '../print/printDoc.ts'
 import { qrDataUrlFromPayload } from '../print/taxBarcode.ts'
@@ -309,6 +310,7 @@ function ActivityInvoicesHub({ activity }: { activity: keyof typeof HUBS }) {
                       paidMinor: paid,
                       operatorName: setup.ownerName || 'المالك',
                       customerName: cust ? `${cust.nameAr}${extraContext ? ` (${extraContext})` : ''}` : `عميل نقدي${extraContext ? ` (${extraContext})` : ''}`,
+                      customerLines: invoiceCustomerLines(cust, documentSettings.receipt),
                       taxPercent: t.vatPercent,
                       taxInclusive: false,
                       settings: documentSettings.receipt,

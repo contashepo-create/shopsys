@@ -29,7 +29,7 @@ export const LAYERS = [
     numeral: '②',
     title: 'عقد المستند الذاتي',
     question: 'هل إجمالي المستند يساوي مجموع أجزائه، وكل بند مُعلن داخل الإجمالي؟',
-    scripts: ['verify_document_contracts.mjs'],
+    scripts: ['verify_document_contracts.mjs', 'verify_header_item_visibility.mjs'],
     minChecks: 30,
     closes: 'المصروف الذي يُقبل ويُهمل: مستند بإجمالي لا يحتوي بنداً معلناً (D9)',
   },

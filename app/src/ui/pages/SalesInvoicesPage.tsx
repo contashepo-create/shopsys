@@ -18,6 +18,7 @@ import { useAppStore } from '../../stores/app.store.ts'
 import { getCountry } from '../../core/countries.ts'
 import { formatMinor, toMinor } from '../../core/money.ts'
 import { buildReceiptModel, type InvoiceTemplate } from '../../core/receipt.ts'
+import { invoiceCustomerLines } from '../../core/customerProfile.ts'
 import { computeTotals, lineTotal, CreditLimitError, type CartLine } from '../../core/pos.ts'
 import { effectiveVatPercent, PriceFloorError } from '../../core/items.ts'
 import { deriveTaxConfig } from '../../core/returns.ts'
@@ -42,7 +43,7 @@ import { openItemPricesWindow } from '../windows/windowStore.ts'
 import { todayLocalIso, localDateTimeLabel } from '../../core/time.ts'
 
 export function SalesInvoicesPage() {
-  const { sales, customers, suppliers, journal, items, saleReturns, serials, installmentPlans, clientSettlements, vouchers, shifts, advancedInvoiceDrafts, deleteAdvancedInvoiceDraft, editSale, employees, costCenters, staffCommissions, addStaffCommission, getCustomerBalance, appUsers, currentUserId, attachSaleTaxQr } = useDataStore()
+  const { sales, customers, suppliers, quotations, journal, items, saleReturns, serials, installmentPlans, clientSettlements, vouchers, shifts, advancedInvoiceDrafts, deleteAdvancedInvoiceDraft, editSale, employees, costCenters, staffCommissions, addStaffCommission, getCustomerBalance, appUsers, currentUserId, attachSaleTaxQr } = useDataStore()
   const { setup, receipt, einvoice, activatedPayload, trialStartedAt, lastSeenAt, deviceFlags } = useAppStore()
   const toast = useToast()
   const navigate = useNavigate()
@@ -233,12 +234,15 @@ export function SalesInvoicesPage() {
       paidMinor: s.paidMinor, // الدفع المجزأ: المدفوع/المتبقي على المطبوعة (بلاغ المالك)
       operatorName: printOperatorName,
       customerName: s.customerId ? customers.find((c) => c.id === s.customerId)?.nameAr ?? null : s.partyName ?? null,
+      customerLines: invoiceCustomerLines(s.customerId ? customers.find((c) => c.id === s.customerId) : null, documentSettings.receipt),
       taxPercent: tx.taxPercent,
       taxInclusive: tx.taxInclusive,
       settings: documentSettings.receipt,
     })
     if (qrDataUrl) model.qrDataUrl = qrDataUrl
-    if (s.customerReference || s.dueDate) model.footerText = `${s.customerReference ? `مرجع العميل: ${s.customerReference}` : ''}${s.customerReference && s.dueDate ? ' — ' : ''}${s.dueDate ? `الاستحقاق: ${s.dueDate}` : ''}${documentSettings.receipt.footerText ? ' — ' + documentSettings.receipt.footerText : ''}`
+    /* الفاتورة المُعبّأة من عرض سعر تحمل رقمه في تذييلها المطبوع (طلب المالك 2026-12-06) */
+    const sourceQuoteNumber = s.sourceQuotationId != null ? quotations.find(q => q.id === s.sourceQuotationId)?.quoteNumber : undefined
+    if (s.customerReference || s.dueDate || sourceQuoteNumber) model.footerText = `${sourceQuoteNumber ? `عرض السعر: ${sourceQuoteNumber}` : ''}${sourceQuoteNumber && (s.customerReference || s.dueDate) ? ' — ' : ''}${s.customerReference ? `مرجع العميل: ${s.customerReference}` : ''}${s.customerReference && s.dueDate ? ' — ' : ''}${s.dueDate ? `الاستحقاق: ${s.dueDate}` : ''}${documentSettings.receipt.footerText ? ' — ' + documentSettings.receipt.footerText : ''}`
     return model
   }
 
@@ -332,7 +336,7 @@ export function SalesInvoicesPage() {
             {filtered.map((s, i) => (
               <tr key={s.id} {...rowOpenProps(() => setViewing(s), `انقر مرتين لفتح الفاتورة ${s.invoiceNumber}`)} style={{ animationDelay: `${i * 30}ms` }} className={`anim-in border-b transition-colors duration-150 ${returnStateOf(s)==='full'?'bg-rose-500/12 border-rose-300 dark:bg-rose-950/35':returnStateOf(s)==='partial'?'bg-amber-500/12 border-amber-300 dark:bg-amber-950/30':'border-slate-50 dark:border-slate-800/50 hover:bg-emerald-500/[0.04]'}`}>
                 <td className="px-4 py-3">
-                  <div className="font-bold text-slate-800 dark:text-white flex items-center gap-1.5">{s.invoiceNumber}{returnStateOf(s)!=='none'&&<span className={`text-[9px] px-1.5 py-0.5 rounded-full ${returnStateOf(s)==='full'?'bg-rose-600 text-white':'bg-amber-500 text-white'}`}>{returnStateOf(s)==='full'?'مرتجع كلي':'مرتجع جزئي'}</span>}</div>
+                  <div className="font-bold text-slate-800 dark:text-white flex items-center gap-1.5">{s.invoiceNumber}{returnStateOf(s)!=='none'&&<span className={`text-[9px] px-1.5 py-0.5 rounded-full ${returnStateOf(s)==='full'?'bg-rose-600 text-white':'bg-amber-500 text-white'}`}>{returnStateOf(s)==='full'?'مرتجع كلي':'مرتجع جزئي'}</span>}{s.sourceQuotationId!=null&&(()=>{const quote=quotations.find(q=>q.id===s.sourceQuotationId);return quote?<span className="text-[9px] px-1.5 py-0.5 rounded-full bg-orange-500/10 text-orange-600 font-bold" data-sale-source-quotation={s.sourceQuotationId} title="فُوّتِر من عرض السعر">من عرض {quote.quoteNumber}</span>:null})()}</div>
                   {s.refCode && <div className="text-[10px] font-mono text-sky-600 dark:text-sky-400" dir="ltr">{s.refCode}</div>}
                   <div className="text-[11px] text-slate-400">{localDateTimeLabel(s.date)}</div>
                 </td>

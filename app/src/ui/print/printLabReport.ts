@@ -82,7 +82,7 @@ ${watermark}
   <div class="head">
     <div>
       ${settings.showLogo && logoSrc ? `<img src="${escAttr(logoSrc)}" style="height:52px;margin-bottom:4px" />` : ''}
-      <div style="font-size:20px;font-weight:900;color:${accent}">${esc(settings.shopName || 'المعمل')}</div>
+      ${settings.showCompanyName === false ? '' : `<div style="font-size:20px;font-weight:900;color:${accent}">${esc(settings.shopName || 'المعمل')}</div>`}
       ${settings.showHeaderLines ? settings.headerLines.filter(Boolean).map((l) => `<div style="color:#475569;font-size:11px">${esc(l)}</div>`).join('') : ''}
     </div>
     <div style="text-align:left">

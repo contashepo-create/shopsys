@@ -21,6 +21,7 @@ import { normalizeSerial } from '../../core/serials.ts'
 import { partyCode } from '../../core/partyCodes.ts'
 import { deriveTaxConfig } from '../../core/returns.ts'
 import { buildReceiptModel } from '../../core/receipt.ts'
+import { invoiceCustomerLines } from '../../core/customerProfile.ts'
 import { printModelWithTemplate } from '../print/printDoc.ts'
 import { documentTaxBarcodePayload, resolveDocumentPrintSettings } from '../print/branchPrint.ts'
 import { shareDocPdfViaWhatsapp } from '../print/shareDoc.ts'
@@ -304,6 +305,7 @@ export function SaleReturnsPage() {
       paidMinor: r.refund === 'cash' ? r.totals.totalMinor : 0,
       operatorName: printOperatorName,
       customerName: orig?.customerId ? customers.find((c) => c.id === orig.customerId)?.nameAr ?? null : null,
+      customerLines: invoiceCustomerLines(orig?.customerId ? customers.find((c) => c.id === orig.customerId) : null, documentSettings.receipt),
       /* معدل الضريبة ونمطها من الفاتورة الأصلية — لا من إعدادات اليوم.
          إشعار الدائن يجب أن يعرض نفس نسبة الفاتورة التي يعدّلها، ولو تغيّر
          المعدل العام بعد إصدارها؛ الإجماليات تأتي من المرتجع نفسه أصلاً. */

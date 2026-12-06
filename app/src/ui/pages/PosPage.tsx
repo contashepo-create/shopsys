@@ -35,6 +35,7 @@ import { resolveShortcuts } from '../../core/keyboardShortcuts.ts'
 import { isInvoiceFirst, getActivity } from '../../core/activities.ts'
 import { calculateInvoiceCommissionMinor } from '../../core/invoiceCommissions.ts'
 import { buildReceiptModel, INVOICE_TEMPLATE_OPTIONS, A4_STYLES, type InvoiceTemplate } from '../../core/receipt.ts'
+import { invoiceCustomerLines } from '../../core/customerProfile.ts'
 import { printModelWithTemplate } from '../print/printDoc.ts'
 import { maybeTaxBarcode, qrDataUrlFromPayload, taxBarcodePayload } from '../print/taxBarcode.ts'
 import { documentTaxBarcodeArgs, resolveDocumentPrintSettings } from '../print/branchPrint.ts'
@@ -724,6 +725,7 @@ export function PosPage() {
       paidMinor: sale.paidMinor, // الدفع المجزأ: يطبع المدفوع/المتبقي (بلاغ المالك)
       operatorName: activeUser?.nameAr ?? setup.ownerName ?? 'المالك',
       customerName: sale.customerId ? customers.find((c) => c.id === sale.customerId)?.nameAr ?? null : null,
+      customerLines: invoiceCustomerLines(sale.customerId ? customers.find((c) => c.id === sale.customerId) : null, documentSettings.receipt),
       taxPercent: sale.taxPercent ?? documentSettings.setup.vatPercent,
       taxInclusive: sale.taxInclusive ?? documentSettings.setup.taxInclusive,
       settings: documentSettings.receipt,

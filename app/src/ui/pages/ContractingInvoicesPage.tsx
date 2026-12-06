@@ -21,6 +21,7 @@ import { useAppStore } from '../../stores/app.store.ts'
 import { getCountry } from '../../core/countries.ts'
 import { formatMinor, toMinor } from '../../core/money.ts'
 import { buildReceiptModel, buildSimpleDocModel, type InvoiceTemplate } from '../../core/receipt.ts'
+import { invoiceCustomerLines } from '../../core/customerProfile.ts'
 import { deriveTaxConfig } from '../../core/returns.ts'
 import { computeTotals, normalizeMovementQty } from '../../core/pos.ts'
 import { printModelWithTemplate, buildModelHtml } from '../print/printDoc.ts'
@@ -255,6 +256,7 @@ export function ContractingInvoicesPage() {
     const documentRecord = salePrintRecord(s)
     const documentSettings = resolveDocumentPrintSettings(documentRecord)
     const customerName = s.customerId ? customers.find((c) => c.id === s.customerId)?.nameAr ?? null : s.partyName ?? null
+    const customerLines = invoiceCustomerLines(s.customerId ? customers.find((c) => c.id === s.customerId) : null, documentSettings.receipt)
     const tx = s.taxPercent !== undefined
       ? { taxPercent: s.taxPercent, taxInclusive: s.taxInclusive ?? true }
       : deriveTaxConfig(s.totals, s.lines)
@@ -270,6 +272,7 @@ export function ContractingInvoicesPage() {
       paidMinor: s.paidMinor,
       operatorName: setup.ownerName ?? 'المالك',
       customerName,
+      customerLines,
       taxPercent: tx.taxPercent,
       taxInclusive: tx.taxInclusive,
       settings: documentSettings.receipt,
@@ -378,7 +381,7 @@ export function ContractingInvoicesPage() {
                             const documentRecord = salePrintRecord(s)
                             const documentSettings = resolveDocumentPrintSettings(documentRecord)
                             const tx = s.taxPercent !== undefined ? { taxPercent: s.taxPercent, taxInclusive: s.taxInclusive ?? true } : deriveTaxConfig(s.totals, s.lines)
-                            const model = buildReceiptModel({ invoiceNumber: s.invoiceNumber, refCode: s.refCode, dateIso: s.date, lines: s.lines, roundingVersion: s.roundingVersion, customerCharges: s.customerCharges, totals: s.totals, payment: s.payment, paidMinor: s.paidMinor, operatorName: setup.ownerName ?? 'المالك', customerName, taxPercent: tx.taxPercent, taxInclusive: tx.taxInclusive, settings: documentSettings.receipt })
+                            const model = buildReceiptModel({ invoiceNumber: s.invoiceNumber, refCode: s.refCode, dateIso: s.date, lines: s.lines, roundingVersion: s.roundingVersion, customerCharges: s.customerCharges, totals: s.totals, payment: s.payment, paidMinor: s.paidMinor, operatorName: setup.ownerName ?? 'المالك', customerName, customerLines: invoiceCustomerLines(s.customerId ? customers.find((c) => c.id === s.customerId) : null, documentSettings.receipt), taxPercent: tx.taxPercent, taxInclusive: tx.taxInclusive, settings: documentSettings.receipt })
                             /* نفس مسار الطباعة: PDF المرسل مستند ضريبي كامل — بلا رمز يفقد حجيته */
                             if (s.taxQrPayload && documentSettings.identityComplete) model.qrDataUrl = qrDataUrlFromPayload(s.taxQrPayload)
                             else if (documentSettings.identityComplete) stampDocumentTaxBarcode(model, documentRecord, { dateIso: s.date, invoiceNumber: s.invoiceNumber, totalMinor: s.totals.totalMinor, taxMinor: s.totals.taxMinor })

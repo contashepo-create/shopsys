@@ -39,8 +39,12 @@ ok('بند بكمية صفر يُرفض', validateQuotation({ titleAr: 'ع', cli
 console.log('📋 دورة حالة العرض')
 ok('مسودة → مُقدَّم فقط', QUOTATION_TRANSITIONS.draft.length === 1 && QUOTATION_TRANSITIONS.draft.includes('submitted'))
 ok('مُقدَّم → فائز أو خاسر', QUOTATION_TRANSITIONS.submitted.includes('won') && QUOTATION_TRANSITIONS.submitted.includes('lost'))
-ok('فائز نهائي', QUOTATION_TRANSITIONS.won.length === 0)
-ok('خاسر نهائي', QUOTATION_TRANSITIONS.lost.length === 0)
+/* قرار صريح (طلب المالك 2026-12-06 — سد فجوة «الفائز/الخاسر نهائي بلا إعادة فتح»): يُعاد فتح العرض
+   إلى «مُقدَّم» فقط — الفائز بشرط ألا يكون تحوّل لمشروع (يُفحص في المستودع)، والخاسر بسبب إلزامي.
+   lost → won مباشرة تبقى مرفوضة: يُعاد الفتح ثم يُعلن الفوز بخطوتين موثّقتين. */
+ok('فائز → إعادة فتح للمقدَّم فقط (لا lost/won/draft)', QUOTATION_TRANSITIONS.won.length === 1 && QUOTATION_TRANSITIONS.won[0] === 'submitted')
+ok('خاسر → إعادة فتح للمقدَّم فقط بسبب؛ lost→won مباشرة مرفوضة', QUOTATION_TRANSITIONS.lost.length === 1 && QUOTATION_TRANSITIONS.lost[0] === 'submitted' && !QUOTATION_TRANSITIONS.lost.includes('won'))
+ok('لا قفز من المسودة للفوز/الخسارة', !QUOTATION_TRANSITIONS.draft.includes('won') && !QUOTATION_TRANSITIONS.draft.includes('lost'))
 ok('تسميات عربية لكل حالة', ['draft', 'submitted', 'won', 'lost'].every((s) => QUOTATION_STATUS_LABELS[s]?.nameAr))
 
 console.log(`\nPASS=${pass} FAIL=${fail}`)

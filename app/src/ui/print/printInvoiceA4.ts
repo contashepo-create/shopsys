@@ -103,7 +103,7 @@ function headerLinesHtml(m: ReceiptModel, s: ReceiptSettings, cls = 'hl'): strin
  * side = بجانب الاسم · above = فوق الاسم في المنتصف · center = منتصف عرض الرأس كاملاً
  */
 function whoBlock(m: ReceiptModel, s: ReceiptSettings, accent: string, size: number, radius: number): string {
-  const name = `<div class="shop" style="color:${accent}">${esc(m.shopName)}</div>${headerLinesHtml(m, s)}`
+  const name = `${s.showCompanyName === false ? '' : `<div class="shop" style="color:${accent}">${esc(m.shopName)}</div>`}${headerLinesHtml(m, s)}`
   const pos = s.logoPosition || 'side'
   if (pos === 'above') {
     return `<div class="who" style="display:block;text-align:center;">${logoImg(s, size, radius)}${name}</div>`
@@ -255,7 +255,7 @@ function renderCompact(m: ReceiptModel, cur: CurrencyConfig, s: ReceiptSettings,
   <div class="sheet compact">
     <div class="head slim">
       <div class="who">${logoImg(s, 40, 7)}<div>
-        <span class="shop sm" style="color:${accent}">${esc(m.shopName)}</span>
+        ${s.showCompanyName === false ? '' : `<span class="shop sm" style="color:${accent}">${esc(m.shopName)}</span>`}
         ${s.showHeaderLines && m.headerLines.length ? `<span class="hl inline">${m.headerLines.map(esc).join(' — ')}</span>` : ''}
       </div></div>
       <div class="mini"><b style="color:${accent}">${esc(m.docTitle ?? 'فاتورة مبيعات')}</b>
@@ -277,7 +277,7 @@ function renderElegant(m: ReceiptModel, cur: CurrencyConfig, s: ReceiptSettings,
   <div class="sheet elegant" style="border:1px solid ${accent}26;">
     <div class="head center" style="border-bottom:1px solid ${accent}26;">
       ${logoImg(s, 62, 16)}
-      <div class="shop" style="color:${accent}">${esc(m.shopName)}</div>
+      ${s.showCompanyName === false ? '' : `<div class="shop" style="color:${accent}">${esc(m.shopName)}</div>`}
       ${headerLinesHtml(m, s)}
       <div class="pill" style="background:${accent}12;color:${accent}">${esc(m.docTitle ?? 'فاتورة مبيعات')} ${esc(m.invoiceNumber)}${m.refCode ? ` • <span dir="ltr">${esc(m.refCode)}</span>` : ''}${s.showDate ? ` • ${esc(m.dateLabel)}` : ''}</div>
     </div>

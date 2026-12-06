@@ -143,6 +143,7 @@ import {
   assertFileOpen, CUSTODY_ACCOUNT,
   type CustodyFile, type CustodyTx, type CustodySummary,
 } from '../core/custody.ts'
+import { isQuotationLostReason, normalizeDiscountPercent, quotationLineAllocations, quotationSnapshot, QUOTATION_LOST_REASON_LABELS, QUOTATION_STATUS_LABELS, QUOTATION_ACCEPTANCE_CHANNEL_LABELS, QUOTATION_SEND_CHANNEL_LABELS, type QuotationEvent, type QuotationSendChannel, type QuotationAcceptanceChannel, type QuotationLostReason } from '../core/contracting.ts'
 import { computeExtractLines, budgetVarianceReport, validateProject, computeExtractTotals, buildExtractEntry, buildProjectCostEntry, buildRetentionReleaseEntry, projectProfit, validateQuotation, quotationTotals, quotationLineNetMinor, QUOTATION_TRANSITIONS, type Project, type ProjectOperationalStatus, type LegacyCustomerReviewDocument, type LegacyCustomerReviewEvidence, type CostKind, type ExtractTotals, type ProjectProfit, type Quotation, type QuotationLine, type QuotationStatus,
   validateBoqItem, boqItemTotal, effectiveContractValue,
   validateSubContract, buildSubCertificateEntry, buildSubPaymentEntry, buildSubRetentionReleaseEntry, buildSubAdvanceEntry,
@@ -1672,6 +1673,8 @@ export interface SaleInvoice {
   sourceDraftId?: string
   /** مدخل المسودة المطبع للمقارنة عند إعادة المحاولة؛ لا يُستنتج للفواتير القديمة. */
   sourceDraftEvidence?: string
+  /** عرض السعر الذي فُوّتر بهذه الفاتورة (طلب المالك 2026-12-06) — عرض واحد لفاتورة واحدة، بلا أثر محاسبي */
+  sourceQuotationId?: number | null
   /** الرقم المرجعي الفريد للتتبع — SAL-YYMMDD-XXXXXC (يُطبع على الإيصال ويُبحث به) */
   refCode: string
   date: string // ISO datetime
@@ -2427,6 +2430,8 @@ interface DataState {
     __sourceDraftEvidence?: string
     /** مندوب البيع مستقل عن موظف العمولة وتحصيل العميل. */
     salesRepEmployeeId?: number | null
+    /** عرض السعر المُفوَّتر بهذه الفاتورة — يربط الفاتورة بالعرض ويمنع فوترة العرض مرتين */
+    sourceQuotationId?: number | null
     lines: CartLine[]
     customerId: number | null
     /** §91 — نوع الطرف: عميل (افتراضي) أو مورد (2101) أو موظف (1107) */
@@ -3154,13 +3159,20 @@ interface DataState {
   previewLegacyProjectCustomer: (projectId: number, customerId: number) => { dueMinor: number; extractCount: number; previousCustomerId: number | null; balanceBeforeMinor: number; balanceAfterMinor: number; documents: LegacyCustomerReviewDocument[]; evidence: LegacyCustomerReviewEvidence[]; fingerprint: string }
   resolveLegacyProjectCustomer: (args: { projectId: number; customerId: number; expectedDueMinor: number; fingerprint: string; reason: string; confirmed: boolean }) => void
   /** عرض سعر/مناقصة — مستند غير محاسبي، الفائز يتحول مشروعاً بضغطة */
-  addQuotation: (q: { kind: 'quotation' | 'tender'; clientName: string; clientId?: number | null; titleAr: string; validUntil: string; lines: (Omit<QuotationLine, 'nameAr' | 'estCostMinor'> & { nameAr?: string; estCostMinor?: number })[]; notes: string; winProbability?: number; bidBondMinor?: number }) => Quotation
+  addQuotation: (q: { kind: 'quotation' | 'tender'; clientName: string; clientId?: number | null; titleAr: string; validUntil: string; lines: (Omit<QuotationLine, 'nameAr' | 'estCostMinor'> & { nameAr?: string; estCostMinor?: number })[]; notes: string; winProbability?: number; bidBondMinor?: number; date?: string; discountPercent?: number; salesRepEmployeeId?: number | null; currency?: { code: string; rate: number } | null }) => Quotation
   deleteQuotation: (id: number, expectedProjectId?: number | null, reason?: string, expectedQuote?: string) => void
-  setQuotationStatus: (id: number, status: QuotationStatus) => void
+  /** تغيير الحالة — الخسارة وإعادة الفتح تطلبان سبباً؛ won → submitted بلا مشروع فقط */
+  setQuotationStatus: (id: number, status: QuotationStatus, details?: { reason?: QuotationLostReason | string; note?: string }) => void
   /** §94-مراجعة: تعديل عرض/مناقصة محفوظ (فتحه وإصلاحه) — محظور بعد تحوله لمشروع */
-  updateQuotation: (id: number, changes: { kind?: 'quotation' | 'tender'; clientName?: string; clientId?: number | null; titleAr?: string; validUntil?: string; lines?: (Omit<QuotationLine, 'nameAr' | 'estCostMinor'> & { nameAr?: string; estCostMinor?: number })[]; notes?: string; winProbability?: number; bidBondMinor?: number }) => Quotation
-  /** تحويل عرض فائز لمشروع (يرث الاسم والعميل وقيمة العرض) */
+  updateQuotation: (id: number, changes: { kind?: 'quotation' | 'tender'; clientName?: string; clientId?: number | null; titleAr?: string; validUntil?: string; lines?: (Omit<QuotationLine, 'nameAr' | 'estCostMinor'> & { nameAr?: string; estCostMinor?: number })[]; notes?: string; winProbability?: number; bidBondMinor?: number; date?: string; discountPercent?: number; salesRepEmployeeId?: number | null; currency?: { code: string; rate: number } | null }, reason?: string) => Quotation
+  /** تحويل عرض فائز لمشروع (يرث الاسم والعميل وقيمة العرض الصافية بعد الخصومات) */
   convertQuotationToProject: (id: number, retentionPercent: number) => Project
+  /** نسخ عرض كمسودة جديدة (نفس العميل والبنود والخصومات والعملة) — اليوم تاريخاً وصلاحية +30 يوماً */
+  duplicateQuotation: (id: number) => Quotation
+  /** تسجيل إرسال نسخة للعميل (واتساب/PDF/طباعة) بلقطة المحتوى المرسل — سجل العرض وسجل التدقيق */
+  recordQuotationSend: (id: number, channel: QuotationSendChannel) => void
+  /** تسجيل قبول العميل (قناة + باسم من) — ينقل المقدَّم إلى «فائز» ويحفظ لقطة المقبول */
+  recordQuotationAcceptance: (id: number, acceptance: { by: string; channel: QuotationAcceptanceChannel; note?: string }) => Quotation
   /* ─── ملفات العهد المتكاملة (طلب المالك — نمط pro-acc) ─── */
   /** فتح ملف عهدة لموظف (بلا قيد — أول عهدة تُسجَّل فيه بعد الفتح) — أكثر من ملف لنفس الموظف */
   openCustodyFile: (args: { employeeId: number; projectId: number | null; reason: string; notes: string }) => CustodyFile
@@ -6498,6 +6510,16 @@ function assertQuotationAccess(state: DataState, permission = 'sales.quotation.m
     if (!user || !effectivePermissionsFor(user, roles).has(permission)) throw new Error(permission === 'rep.letters' ? 'لا تملك صلاحية إدارة الخطابات' : 'لا تملك صلاحية تنفيذ هذه العملية على عروض الأسعار')
   }
   return scoped
+}
+
+/** المندوب المسؤول عن عرض السعر يجب أن يكون موظفاً في الفرع؛ العملة الأجنبية كود من 3 أحرف وسعر صرف موجب. */
+function assertQuotationRepAndCurrency(state: DataState, scoped: DataState, employeeId: number | null, currency: { code: string; rate: number } | null): void {
+  if (employeeId != null && !scoped.employees.some(row => row.id === employeeId)) throw new Error('الموظف المسؤول عن العرض غير موجود في الفرع الحالي')
+  if (currency) {
+    if (!/^[A-Za-z]{3}$/.test(currency.code.trim())) throw new Error('كود عملة العرض يجب أن يكون ثلاثة أحرف لاتينية (USD/EUR…)')
+    if (!Number.isFinite(currency.rate) || currency.rate <= 0) throw new Error('سعر صرف عملة العرض يجب أن يكون رقماً موجباً')
+  }
+  void state
 }
 
 /** الإقفال وإعادة الفتح يتطلبان صلاحية الفرع الفعلية عند التنفيذ. */
@@ -9952,6 +9974,17 @@ export const useRawDataStore = create<DataState>()(
             return alreadyPosted
           }
         }
+        /* ربط الفاتورة بعرض السعر (طلب المالك 2026-12-06): عرض موجود في الفرع، غير خاسر، لم يُفوْتَر قبلاً —
+           عرض واحد لفاتورة واحدة حتى لا يُحصَّل ثمنه مرتين بسهد؛ أثر الربط إداري فقط (لا قيد ولا رصيد). */
+        if (normalizedArgs.sourceQuotationId != null) {
+          const quotationId = normalizedArgs.sourceQuotationId
+          if (!Number.isSafeInteger(quotationId) || quotationId <= 0) throw new Error('مرجع عرض السعر غير صالح')
+          const quotation = getBranchScopedDataState(state).quotations.find(row => row.id === quotationId && !row.deletedAt)
+          if (!quotation) throw new Error('عرض السعر المرتبط غير موجود في الفرع الحالي')
+          if (quotation.status === 'lost') throw new Error(`عرض السعر ${quotation.quoteNumber} مسجَّل كخاسر — لا يُفوْتَر`)
+          const invoiced = state.sales.filter(row => row.sourceQuotationId === quotationId)
+          if (invoiced.length) throw new Error(`عرض السعر ${quotation.quoteNumber} فُوْتِر بالفعل بالفاتورة ${invoiced.map(row => row.invoiceNumber).join('، ')} — عرض واحد لفاتورة واحدة`)
+        }
         if (normalizedArgs.projectId != null && normalizedArgs.projectBilling !== 'documentation') {
           const project = getBranchScopedDataState(state).projects.find(row => row.id === normalizedArgs.projectId)
           if (!project || state.projects.filter(row => row.id === normalizedArgs.projectId).length !== 1) throw new Error('المشروع غير موجود أو غير فريد في الفرع الحالي')
@@ -10479,6 +10512,7 @@ export const useRawDataStore = create<DataState>()(
           invoiceNumber,
           salesRepEmployeeId: args.salesRepEmployeeId ?? null,
           ...(sourceDraftId ? { sourceDraftId, sourceDraftEvidence: evidence } : {}),
+          ...(normalizedArgs.sourceQuotationId != null ? { sourceQuotationId: normalizedArgs.sourceQuotationId } : {}),
           refCode,
           date: now,
           customerId: salePartyKind === 'customer' ? args.customerId : null,
@@ -18107,11 +18141,18 @@ export const useRawDataStore = create<DataState>()(
           // الضريبة جزء من بند العرض (طلب المالك ㉘): تُحفظ وإلا ضاعت إجماليات العرض عند التخزين
           vatPercent: Math.min(100, Math.max(0, l.vatPercent ?? 0)),
           taxIncluded: !!l.taxIncluded,
+          // خصم البند (طلب المالك 2026-12-06) يُحفظ مع البند — كان يُسقَط عند الإنشاء فيضيع في التحميل والطباعة
+          discountPercent: normalizeDiscountPercent(l.discountPercent),
+          // ربط البند بصنف الكتالوج إن وُجد في الفرع — يُسقَط إن حُذف الصنف حتى لا يتعلق العرض بصنف معدوم
+          ...(l.itemId != null && scoped.items.some((row) => row.id === l.itemId) ? { itemId: l.itemId } : {}),
         }))
-        const errors = validateQuotation({ ...q, lines: fullLines })
+        const today = todayLocalIso()
+        const date = q.date?.trim() || today
+        const errors = validateQuotation({ ...q, lines: fullLines, date, today })
         if (errors.length) throw new Error(errors.join(' — '))
         // ربط العميل إداري — لا أثر على رصيده المحاسبي إطلاقاً
         if (q.clientId != null && !scoped.customers.find((c) => c.id === q.clientId)) throw new Error('العميل المربوط غير موجود في الفرع الحالي')
+        assertQuotationRepAndCurrency(state, scoped, q.salesRepEmployeeId ?? null, q.currency ?? null)
         const id = nextId([...state.quotations, ...state.quotationDeletionRecords])
         const quote: Quotation = {
           id,
@@ -18122,15 +18163,19 @@ export const useRawDataStore = create<DataState>()(
           clientId: q.clientId ?? null,
           ...(q.clientId != null ? { customerContactHistory: appendCustomerContact(undefined, scoped.customers.find(customer => customer.id === q.clientId), state) } : {}),
           titleAr: q.titleAr.trim(),
-          date: todayLocalIso(),
+          date,
           validUntil: q.validUntil,
+          discountPercent: normalizeDiscountPercent(q.discountPercent),
           lines: fullLines.filter((l) => l.descriptionAr.trim() && l.qty > 0),
           status: 'draft',
           notes: q.notes,
           projectId: null,
           winProbability: Math.min(100, Math.max(0, q.winProbability ?? 50)),
           bidBondMinor: Number.isInteger(q.bidBondMinor) && (q.bidBondMinor ?? 0) >= 0 ? (q.bidBondMinor as number) : 0,
+          ...(q.salesRepEmployeeId != null ? { salesRepEmployeeId: q.salesRepEmployeeId } : {}),
+          ...(q.currency ? { currency: { code: q.currency.code.trim().toUpperCase(), rate: q.currency.rate } } : {}),
         }
+        // تدقيق الإضافة يأتي من المراقب العام (auditFromPatch: «إضافة عرض سعر/مناقصة: …»)
         set({ quotations: [...state.quotations, quote] })
         return quote
       },
@@ -18152,7 +18197,7 @@ export const useRawDataStore = create<DataState>()(
         })
       },
 
-      setQuotationStatus: (id, status) => {
+      setQuotationStatus: (id, status, details) => {
         const state = get()
         const scoped = assertQuotationAccess(state)
         const q = scoped.quotations.find((x) => x.id === id)
@@ -18160,21 +18205,62 @@ export const useRawDataStore = create<DataState>()(
         if (!QUOTATION_TRANSITIONS[q.status].includes(status)) {
           throw new Error(`لا يمكن الانتقال من «${q.status}» إلى «${status}»`)
         }
-        set({ quotations: state.quotations.map((x) => (x.id === id ? { ...x, status } : x)) })
+        const at = localIsoTimestamp(), by = activeUserName(state)
+        const total = quotationTotals(q.lines, q.discountPercent).grossMinor
+        const note = details?.note?.trim() || undefined
+        /* إعادة الفتح (طلب المالك 2026-12-06): won → submitted بلا مشروع فقط، وlost → submitted بسبب إلزامي.
+           lost → won مباشرة تبقى مرفوضة (القرار الموثّق): يُعاد الفتح ثم يُعلن الفوز بخطوتين موثّقتين. */
+        if (q.status !== 'draft' && status === 'submitted') {
+          if (q.projectId != null) throw new Error('العرض الفائز تحوّل لمشروع — لا يُعاد فتحه؛ عدّل من المشروع أو بأوامر التغيير')
+          if (!details?.reason?.trim()) throw new Error(q.status === 'lost' ? 'سبب إعادة فتح عرض خاسر مطلوب' : 'سبب إعادة فتح عرض فائز مطلوب')
+        }
+        if (status === 'lost' && !isQuotationLostReason(details?.reason)) throw new Error('سبب خسارة العرض مطلوب — اختر السبب من القائمة')
+        const patch: Partial<Quotation> = { status }
+        const event: QuotationEvent = { at, by, kind: 'status', from: q.status, to: status, beforeMinor: total, afterMinor: total }
+        if (status === 'submitted') {
+          patch.submittedAt = at
+          if (q.status === 'lost') { patch.lostReason = undefined; patch.lostNote = undefined; patch.lostAt = undefined; patch.acceptance = undefined }
+          if (q.status === 'won') { patch.wonAt = undefined; patch.acceptance = undefined }
+          event.reason = q.status === 'draft' ? undefined : details?.reason?.trim() || 'إعادة فتح'
+          event.note = note
+        }
+        if (status === 'won') { patch.wonAt = at; event.reason = details?.reason?.trim() || undefined; event.note = note }
+        if (status === 'lost') {
+          const reason = details?.reason as QuotationLostReason
+          patch.lostAt = at
+          patch.lostReason = reason
+          patch.lostNote = note
+          event.reason = QUOTATION_LOST_REASON_LABELS[reason]
+          event.note = note
+        }
+        const label = (x: QuotationStatus) => QUOTATION_STATUS_LABELS[x]?.nameAr ?? x
+        const title = `حالة عرض السعر ${q.quoteNumber}: ${label(q.status)} ← ${label(status)}${event.reason ? ` — ${event.reason}` : ''}`
+        set({
+          quotations: state.quotations.map((x) => (x.id === id ? { ...x, ...patch, events: [...(x.events ?? []), event] } : x)),
+          auditLog: appendAudit(state.auditLog, [{ at, user: by, kind: 'edit', title, refKey: `quotation:${q.id}`, ...(q.branchId != null ? { branchId: q.branchId } : {}) }]),
+        })
       },
 
       /* ─── §94-مراجعة: فتح العرض المحفوظ وتعديله (طلب المالك: «لماذا لا يمكن فتحها وتعديلها؟») ─── */
-      updateQuotation: (id, changes) => {
+      updateQuotation: (id, changes, reasonArg) => {
         const state = get()
         const scoped = assertQuotationAccess(state)
         const q = scoped.quotations.find((x) => x.id === id)
         if (!q || q.deletedAt) throw new Error('العرض غير موجود في الفرع الحالي أو محذوف')
         if (q.projectId != null) throw new Error('العرض تحوّل لمشروع — لا يُعدَّل؛ بنوده صارت جدول كميات المشروع (أوامر التغيير من المشروع)')
-        // أنواع TypeScript لا تحمي وقت التشغيل: هوية العرض وحالته وفرعه وربطه
+        // أنواع TypeScript لا تحمي وقت التشغيل: هوية العرض وحالته وفرعه وربطه بمشروع
         // لا تُغيَّر عبر محرر المحتوى، حتى لو مرّر مستدعٍ حقولاً إضافية.
-        const editableFields = new Set(['kind', 'clientName', 'clientId', 'titleAr', 'validUntil', 'lines', 'notes', 'winProbability', 'bidBondMinor'])
+        // التاريخ والخصم والمندوب والعملة محتوى يُعدَّل (طلب المالك 2026-12-06) بخلاف الحالة.
+        const editableFields = new Set(['kind', 'clientName', 'clientId', 'titleAr', 'validUntil', 'lines', 'notes', 'winProbability', 'bidBondMinor', 'date', 'discountPercent', 'salesRepEmployeeId', 'currency'])
+        /* تعديل عرض بعد تقديمه يُوثَّق بسبب إلزامي — المسودة تُعدَّل بحرية (سد فجوة «تعديل بلا أثر») */
+        const reason = reasonArg?.trim() || ''
+        if (q.status !== 'draft' && !reason) throw new Error(`تعديل عرض «${QUOTATION_STATUS_LABELS[q.status]?.nameAr ?? q.status}» يطلب سبباً — اكتب سبب التعديل ليُسجَّل في سجل العرض`)
+        const today = todayLocalIso()
         if (!changes || typeof changes !== 'object' || Array.isArray(changes) || Reflect.ownKeys(changes).some(key => typeof key !== 'string' || !editableFields.has(key))) throw new Error('حقل تعديل عرض السعر غير مسموح — راجع بيانات المستند')
-        const merged: Quotation = { ...q, ...changes, lines: q.lines } /* البنود تُستبدل بعد التطبيع أدناه — لا تتسرب بنود النوع الفضفاض */
+        /* البنود والعملة تُعالَجان صراحةً أدناه (null للعملة = إزالتها) — لا تتسرب بنود النوع الفضفاض */
+        const { lines: _linesChange, currency: _currencyChange, ...contentChanges } = changes
+        void _linesChange; void _currencyChange
+        const merged: Quotation = { ...q, ...contentChanges, lines: q.lines }
         const fullLines: QuotationLine[] = (changes.lines ?? q.lines).map((l) => ({
           nameAr: (l.nameAr ?? '').trim() || l.descriptionAr.trim().slice(0, 40),
           descriptionAr: l.descriptionAr,
@@ -18184,19 +18270,46 @@ export const useRawDataStore = create<DataState>()(
           estCostMinor: Number.isInteger(l.estCostMinor) && (l.estCostMinor ?? 0) >= 0 ? (l.estCostMinor as number) : 0,
           vatPercent: Math.min(100, Math.max(0, l.vatPercent ?? 0)),
           taxIncluded: !!l.taxIncluded,
+          discountPercent: normalizeDiscountPercent(l.discountPercent),
+          ...(l.itemId != null && scoped.items.some((row) => row.id === l.itemId) ? { itemId: l.itemId } : {}),
         }))
         merged.lines = fullLines.filter((l) => l.descriptionAr.trim() && l.qty > 0)
-        const errors = validateQuotation({ clientName: merged.clientName, clientId: merged.clientId, titleAr: merged.titleAr, lines: merged.lines })
+        merged.discountPercent = normalizeDiscountPercent(changes.discountPercent ?? q.discountPercent)
+        merged.date = (changes.date ?? q.date).trim()
+        const errors = validateQuotation({ clientName: merged.clientName, clientId: merged.clientId, titleAr: merged.titleAr, lines: merged.lines, date: merged.date, discountPercent: merged.discountPercent, today })
         if (errors.length) throw new Error(errors.join(' — '))
         if (merged.clientId != null && !scoped.customers.find((c) => c.id === merged.clientId)) throw new Error('العميل المربوط غير موجود في الفرع الحالي')
+        const nextRep = changes.salesRepEmployeeId !== undefined ? changes.salesRepEmployeeId : (q.salesRepEmployeeId ?? null)
+        const nextCurrency = changes.currency !== undefined ? changes.currency : (q.currency ?? null)
+        assertQuotationRepAndCurrency(state, scoped, nextRep, nextCurrency)
+        if (nextRep != null) merged.salesRepEmployeeId = nextRep
+        else delete merged.salesRepEmployeeId
+        if (nextCurrency) merged.currency = { code: nextCurrency.code.trim().toUpperCase(), rate: nextCurrency.rate }
+        else delete merged.currency
         if ((merged.clientId ?? null) !== (q.clientId ?? null)) merged.customerContactHistory = appendCustomerContact(q.customerContactHistory, scoped.customers.find(customer => customer.id === merged.clientId), state)
         merged.clientName = merged.clientName.trim()
         merged.titleAr = merged.titleAr.trim()
         merged.winProbability = Math.min(100, Math.max(0, changes.winProbability ?? q.winProbability))
         merged.bidBondMinor = Number.isInteger(changes.bidBondMinor ?? q.bidBondMinor) && (changes.bidBondMinor ?? q.bidBondMinor) >= 0 ? (changes.bidBondMinor ?? q.bidBondMinor) as number : 0
-        /* الرقم والحالة والتاريخ والمشروع المتولد لا تتغير — التعديل يصحح المحتوى فقط */
-        set({ quotations: state.quotations.map((x) => (x.id === id ? merged : x)) })
-        return merged
+        /* الرقم والحالة والمشروع المتولد لا تتغير — التعديل يصحح المحتوى فقط، وكل تغيير فعلي
+           يُسجَّل في سجل العرض بلقطة ما قبله وفي سجل التدقيق (سد فجوة «تعديل بلا تدقيق»). */
+        const before = quotationSnapshot(q), after = quotationSnapshot(merged)
+        const beforeMinor = quotationTotals(q.lines, q.discountPercent).grossMinor
+        const afterMinor = quotationTotals(merged.lines, merged.discountPercent).grossMinor
+        if (JSON.stringify(before) === JSON.stringify(after) && (q.salesRepEmployeeId ?? null) === (merged.salesRepEmployeeId ?? null) && JSON.stringify(q.currency ?? null) === JSON.stringify(merged.currency ?? null)) {
+          set({ quotations: state.quotations.map((x) => (x.id === id ? merged : x)) })
+          return merged
+        }
+        const at = localIsoTimestamp(), by = activeUserName(state)
+        const event: QuotationEvent = { at, by, kind: 'edit', reason: reason || 'تعديل مسودة', beforeMinor, afterMinor, snapshot: before }
+        const title = `تعديل عرض السعر ${q.quoteNumber} — الإجمالي ${beforeMinor === afterMinor ? 'كما هو' : 'تغيّر'}${reason ? ` — السبب: ${sanitizeText(reason, 80)}` : ''}`
+        // القيمة المرجعة تحمل الحدث الجديد أيضاً — كان المرتجع يُظهر اللقطة القديمة لمن يستعمله (المحرر/الاختبارات)
+        const updated: Quotation = { ...merged, events: [...(q.events ?? []), event] }
+        set({
+          quotations: state.quotations.map((x) => (x.id === id ? updated : x)),
+          auditLog: appendAudit(state.auditLog, [{ at, user: by, kind: 'edit', title, refKey: `quotation:${q.id}`, ...(q.branchId != null ? { branchId: q.branchId } : {}) }]),
+        })
+        return updated
       },
 
       convertQuotationToProject: (id, retentionPercent) => {
@@ -18213,10 +18326,14 @@ export const useRawDataStore = create<DataState>()(
            الضريبة تظهر في إجماليات العرض فقط، والضريبة على الإيراد تحصّل وتُورَّد للدولة،
            فلو دخلت قيمة العقد لتضخم سقف المستخلصات ونسب الإنجاز. البنود كذلك بأسعار صافية
            (إن كان سعر العرض شاملاً الضريبة تُستخرج منه). */
-        const netContractMinor = quotationTotals(q.lines).netMinor
+        // قيمة العقد والبنود بعد خصوم البنود وخصم المستند (طلب المالك 2026-12-06) — التخصيص نفسه الذي
+        // يُطبع في العرض ويُنقل للفاتورة، فلا يختلف جدول الكميات عن العرض الموقَّع.
+        const allocations = quotationLineAllocations(q.lines, q.discountPercent)
+        const netContractMinor = quotationTotals(q.lines, q.discountPercent).netMinor
+        if (allocations.reduce((sum, allocation) => sum + allocation.netMinor, 0) !== netContractMinor) throw new Error('توزيع الخصومات لا يساوي صافي العرض — راجع نسب الخصم')
         // جدول الكميات يخزن سعر وحدة صحيحاً؛ لا ننشئ مشروعاً إذا غيّر التقريب صافي أي بند.
-        for (const line of q.lines) {
-          const net = quotationLineNetMinor(line)
+        for (const [index, line] of q.lines.entries()) {
+          const net = allocations[index]?.netMinor ?? quotationLineNetMinor(line)
           const unit = Math.round(net / line.qty)
           if (!Number.isFinite(line.qty) || line.qty <= 0 || !Number.isSafeInteger(net) || !Number.isSafeInteger(unit) || Math.round(line.qty * unit) !== net) {
             throw new Error('لا يمكن تحويل العرض إلى مشروع بدقة بسبب تقريب صافي سعر الوحدة؛ راجع كمية البند أو سعره قبل التحويل')
@@ -18229,7 +18346,7 @@ export const useRawDataStore = create<DataState>()(
           contractValueMinor: netContractMinor,
           retentionPercent,
           startDate: todayLocalIso(),
-          notes: `متولد من ${q.quoteNumber}${quotationTotals(q.lines).taxMinor > 0 ? ' — قيمة العقد صافية بلا الضريبة' : ''}`,
+          notes: `متولد من ${q.quoteNumber}${quotationTotals(q.lines, q.discountPercent).taxMinor > 0 ? ' — قيمة العقد صافية بلا الضريبة' : ''}${q.discountPercent ? ` — بعد خصم مستند ${q.discountPercent}٪` : ''}`,
         })
         // تحويل بضغطة: كل بنود العرض تنتقل جدولَ كميات للمشروع بأكوادها وتكاليفها التقديرية — بأسعار صافية
         const startBoqId = nextId(get().boqItems)
@@ -18240,7 +18357,7 @@ export const useRawDataStore = create<DataState>()(
           descriptionAr: l.nameAr && l.nameAr !== l.descriptionAr ? `${l.nameAr} — ${l.descriptionAr}` : l.descriptionAr,
           unit: l.unitAr,
           qty: l.qty,
-          unitPriceMinor: Math.round(quotationLineNetMinor(l) / l.qty), /* صافي سعر الوحدة = صافي البند ÷ كميته */
+          unitPriceMinor: Math.round((allocations[i]?.netMinor ?? quotationLineNetMinor(l)) / l.qty), /* صافي سعر الوحدة = صافي البند بعد الخصومات ÷ كميته */
           estCostMinor: l.estCostMinor,
           progressPercent: 0,
         }))
@@ -18254,6 +18371,79 @@ export const useRawDataStore = create<DataState>()(
           boqItems: [...s.boqItems, ...boq],
         }))
         return project
+      },
+
+      /* ─── نسخ عرض (طلب المالك 2026-12-06): مسودة جديدة بنفس العميل والبنود والخصومات والعملة والمندوب ─── */
+      duplicateQuotation: (id) => {
+        const state = get()
+        const scoped = assertQuotationAccess(state)
+        const source = scoped.quotations.find((x) => x.id === id)
+        if (!source || source.deletedAt) throw new Error('العرض غير موجود في الفرع الحالي أو محذوف')
+        if (!scoped.customers.some((c) => c.id === source.clientId)) throw new Error('عميل العرض المصدر غير موجود في الفرع الحالي — اختر العميل من جديد')
+        const newId = nextId([...state.quotations, ...state.quotationDeletionRecords])
+        const today = todayLocalIso()
+        const validUntil = todayLocalIso(new Date(new Date(`${today}T00:00:00`).setMonth(new Date(`${today}T00:00:00`).getMonth() + 1)))
+        const copy: Quotation = {
+          ...source,
+          id: newId,
+          quoteNumber: `${source.kind === 'tender' ? 'TN' : 'QT'}-${String(newId).padStart(4, '0')}`,
+          titleAr: `${source.titleAr} — نسخة`,
+          date: today,
+          validUntil,
+          lines: source.lines.map((line) => ({ ...line })),
+          status: 'draft',
+          projectId: null,
+          bidBondMinor: 0,
+          events: [],
+          lostReason: undefined, lostNote: undefined, submittedAt: undefined, wonAt: undefined, lostAt: undefined, acceptance: undefined,
+          copiedFromId: source.id,
+        }
+        const at = localIsoTimestamp(), by = activeUserName(state)
+        set({
+          quotations: [...state.quotations, copy],
+          auditLog: appendAudit(state.auditLog, [{ at, user: by, kind: 'add', title: `نسخ عرض السعر ${source.quoteNumber} ← ${copy.quoteNumber}`, refKey: `quotation:${copy.id}`, ...(copy.branchId != null ? { branchId: copy.branchId } : {}) }]),
+        })
+        return copy
+      },
+
+      /* ─── سجل الإرسال (طلب المالك 2026-12-06): نسخة العرض المرسلة لقطةً في سجل العرض ─── */
+      recordQuotationSend: (id, channel) => {
+        const state = get()
+        const scoped = assertQuotationAccess(state)
+        const q = scoped.quotations.find((x) => x.id === id)
+        if (!q || q.deletedAt) throw new Error('العرض غير موجود في الفرع الحالي أو محذوف')
+        const at = localIsoTimestamp(), by = activeUserName(state)
+        const total = quotationTotals(q.lines, q.discountPercent).grossMinor
+        const event: QuotationEvent = { at, by, kind: 'send', channel, beforeMinor: total, afterMinor: total, snapshot: quotationSnapshot(q) }
+        set({
+          quotations: state.quotations.map((x) => (x.id === id ? { ...x, events: [...(x.events ?? []), event] } : x)),
+          auditLog: appendAudit(state.auditLog, [{ at, user: by, kind: 'edit', title: `إرسال نسخة عرض السعر ${q.quoteNumber} — ${QUOTATION_SEND_CHANNEL_LABELS[channel]}`, refKey: `quotation:${q.id}`, ...(q.branchId != null ? { branchId: q.branchId } : {}) }]),
+        })
+      },
+
+      /* ─── قبول العميل (طلب المالك 2026-12-06): المقدَّم يصبح فائزاً بلقطة ما قُبِل — والفائز يُستكمل بيانات قبوله ─── */
+      recordQuotationAcceptance: (id, acceptance) => {
+        const state = get()
+        const scoped = assertQuotationAccess(state)
+        const q = scoped.quotations.find((x) => x.id === id)
+        if (!q || q.deletedAt) throw new Error('العرض غير موجود في الفرع الحالي أو محذوف')
+        if (q.status !== 'submitted' && q.status !== 'won') throw new Error('قبول العميل يُسجَّل للعرض المقدَّم (فيعلَن فائزاً) أو الفائز (لاستكمال بيانات القبول)')
+        const by = acceptance.by.trim()
+        if (!by) throw new Error('اسم من قبل العرض (بالنيابة عن العميل) مطلوب')
+        if (!QUOTATION_ACCEPTANCE_CHANNEL_LABELS[acceptance.channel]) throw new Error('قناة القبول غير معروفة')
+        const at = localIsoTimestamp(), byUser = activeUserName(state)
+        const snapshot = quotationSnapshot(q)
+        const total = quotationTotals(q.lines, q.discountPercent).grossMinor
+        const event: QuotationEvent = { at, by: byUser, kind: 'acceptance', from: q.status, to: 'won', channel: acceptance.channel, note: [by, acceptance.note?.trim()].filter(Boolean).join(' — '), beforeMinor: total, afterMinor: total, snapshot }
+        const patch: Partial<Quotation> = {
+          status: 'won', wonAt: q.wonAt ?? at,
+          acceptance: { at, by, channel: acceptance.channel, ...(acceptance.note?.trim() ? { note: acceptance.note.trim() } : {}) },
+        }
+        set({
+          quotations: state.quotations.map((x) => (x.id === id ? { ...x, ...patch, events: [...(x.events ?? []), event] } : x)),
+          auditLog: appendAudit(state.auditLog, [{ at, user: byUser, kind: 'edit', title: `قبول العميل عرض السعر ${q.quoteNumber} — ${QUOTATION_ACCEPTANCE_CHANNEL_LABELS[acceptance.channel]} (بالنيابة: ${sanitizeText(by, 60)})`, refKey: `quotation:${q.id}`, ...(q.branchId != null ? { branchId: q.branchId } : {}) }]),
+        })
+        return { ...q, ...patch, events: [...(q.events ?? []), event] }
       },
 
       openCustodyFile: (args) => {
