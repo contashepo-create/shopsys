@@ -11,7 +11,7 @@ import {
   Printer, ShieldCheck, DatabaseBackup, Palette, KeyRound, Bot, TrendingDown, CloudUpload,
   Microscope, FlaskConical, HeartPulse, Stethoscope, HardHat, Car, Banknote, Wallet2,
   FileText, ListChecks, Users2, ChefHat, Scissors, Gem, Tags, PackageMinus, HandCoins, Gauge,
-  ScrollText, MessageSquareWarning, Headset, Smartphone , Trash2, ScanBarcode, SlidersHorizontal, Repeat, UtensilsCrossed, Shirt , UserCircle2, Gift, GitBranch, Calculator,
+  ScrollText, MessageSquareWarning, Headset, Smartphone , Trash2, ScanBarcode, SlidersHorizontal, Repeat, UtensilsCrossed, Shirt , UserCircle2, Gift, GitBranch, Calculator, PackageCheck,
   CalendarCheck2, Fingerprint, CalendarRange, Settings2, FileDown, Network } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import type { BusinessModule, ItemFeature } from '../core/activities.ts'
@@ -77,6 +77,13 @@ export const NAV_SECTIONS: NavSection[] = [
     ],
   },
   {
+    // سندات التسليم (طلب المالك 2026-12-06): مستند توثيقي عام لكل الأنشطة — قسم مستقل كعروض الأسعار
+    id: 'delivery-notes', nameAr: 'سندات التسليم', icon: PackageCheck, color: 'teal',
+    children: [
+      { id: 'delivery-notes', nameAr: 'سندات التسليم', icon: PackageCheck, path: '/sales/delivery-notes' },
+    ],
+  },
+  {
     id: 'sales', nameAr: 'المبيعات', icon: ShoppingCart, color: 'emerald', module: 'pos',
     children: [
       // أنشطة «الفاتورة أولاً» (تجارة جملة/مصنع/خدمات): نفس الشاشة تظهر لهم باسم
@@ -92,6 +99,8 @@ export const NAV_SECTIONS: NavSection[] = [
       // الكهربائية، رغم أن توصيل مواد البناء الثقيلة يحتاجها أكثر لا أقل.
       { id: 'delivery-tasks', nameAr: 'مهام التوصيل (مندوب)', icon: Truck, path: '/sales/delivery-tasks', activities: ['electronics', 'building_materials'] },
       { id: 'invoices', nameAr: 'فواتير المبيعات', icon: Receipt, path: '/sales/invoices' },
+      // رابط تنقل إضافي لنفس شاشة سندات التسليم داخل المبيعات (قسمها المستقل أعلاه)
+      { id: 'delivery-notes', nameAr: 'سندات التسليم', icon: PackageCheck, path: '/sales/delivery-notes', navigationAlias: true },
       { id: 'returns', nameAr: 'مرتجعات المبيعات', icon: RotateCcw, path: '/sales/returns' },
       { id: 'exchange', nameAr: 'الاستبدال', icon: Repeat, path: '/sales/exchange', hideForActivities: INVOICE_FIRST_ACTIVITIES },
       { id: 'shifts', nameAr: 'الورديات', icon: CalendarClock, path: '/sales/shifts', hideForActivities: INVOICE_FIRST_ACTIVITIES },

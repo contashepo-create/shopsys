@@ -55,8 +55,12 @@ const model = buildSimpleDocModel({
   assert.ok(renderReceiptHtml(model, cur, { ...hidden, showCompanyName: undefined }).includes('class="center shop"'), 'القديم (undefined) يجب أن يُظهر الاسم')
   assert.ok(renderInvoiceA4Html(model, cur, { ...hidden, showCompanyName: true }).includes('class="shop"'), 'true يجب أن يُظهر الاسم')
   const src = read('ui/print/printInvoiceA4.ts')
-  assert.equal((src.match(/s\.showCompanyName === false \? '' :/g) ?? []).length, 3, 'A4: أنماطه الأربعة لا تتحكم في الاسم كلها')
-  assert.ok(/settings\.showCompanyName === false \? '' : `<div class="center shop">/.test(read('ui/print/printReceipt.ts')), 'الحراري لا يتحكم في الاسم')
+  /* v1.0.70: المسار صار helper واحداً companyHidden(s) = showCompanyName===false || ترويسة مصوَّرة تُخفي الهوية —
+     الأنماط الأربعة ما زالت تمرّ به (3 مواضع)، والسلوك أعلاه يفحصه بالعرض الفعلي */
+  const viaHelper = (src.match(/companyHidden\(s\) \? '' :/g) ?? []).length
+  assert.ok(viaHelper === 3 || (src.match(/s\.showCompanyName === false \? '' :/g) ?? []).length === 3, 'A4: أنماطه الأربعة لا تتحكم في الاسم كلها')
+  assert.ok(/function companyHidden\(s: ReceiptSettings\): boolean \{\s*return s\.showCompanyName === false \|\| identityHidden\(s\)/.test(src), 'companyHidden يجب أن يبقى showCompanyName === false أول شروطه')
+  assert.ok(/settings\.showCompanyName === false \|\| identityHidden \? '' : `<div class="center shop">/.test(read('ui/print/printReceipt.ts')), 'الحراري لا يتحكم في الاسم')
   R.ok('اسم المنشأة مفتاح مستقل (showCompanyName) في A4 بأربعة أنماط والحراري — والقديم يُظهره')
 }
 {

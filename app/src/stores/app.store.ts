@@ -9,7 +9,7 @@ import { persist } from 'zustand/middleware'
 import type { Country } from '../core/countries.ts'
 import { toggleModuleList, effectiveModules, clampModulesToLicense, withDependencies, ACTIVITY_TEMPLATES, type ActivityTemplate, type ItemFeature, type BusinessModule } from '../core/activities.ts'
 import { bindLegacyFiscalYearsToMain as bindFiscalYearsToMain, validateFiscalYear, type FiscalYear } from '../core/fiscal.ts'
-import { DEFAULT_RECEIPT_SETTINGS, headerLineItemsOf, identityHeaderVisible, type IdentityHeaderKey, type ReceiptSettings, visibleHeaderLines } from '../core/receipt.ts'
+import { DEFAULT_RECEIPT_SETTINGS, headerLineItemsOf, identityHeaderVisible, validPrintAssetDataUrl, PRINT_ASSET_KINDS, type IdentityHeaderKey, type PrintAsset, type PrintAssetKind, type ReceiptSettings, visibleHeaderLines } from '../core/receipt.ts'
 import type { QuotationTermsTemplate } from '../core/contracting.ts'
 import { createJSONStorage } from 'zustand/middleware'
 import { settingsAppStorage, registerExternalSnapshotApplier } from '../data/persistentStorage.ts'
@@ -307,6 +307,14 @@ interface AppState {
   resetWarehouseReceipt: () => void
   updateReceipt: (patch: Partial<ReceiptSettings>) => void
   setAutoPrint: (v: boolean) => void
+  /**
+   * مكتبة عناصر الطباعة (طلب المالك 2026-12-06): خلفية · ترويسة · تذييل تُرفع مرة
+   * وتُدرج في أي قسم — نسخة منها في إعدادات القسم، كقوالب Word القابلة لإعادة الاستخدام.
+   */
+  printAssets: PrintAsset[]
+  addPrintAsset: (input: { kind: PrintAssetKind; name: string; dataUrl: string }) => PrintAsset
+  deletePrintAsset: (id: string) => void
+  renamePrintAsset: (id: string, name: string) => void
   appearance: AppearanceSettings
   updateAppearance: (patch: Partial<AppearanceSettings>) => void
   telegram: TelegramSettings
@@ -628,6 +636,9 @@ function sanitizedBranchReceipt(baseReceipt: ReceiptSettings, shopName: string):
     logoDataUrl: '',
     watermarkEnabled: false,
     watermarkText: '',
+    // ترويسة/تذييل مصوَّران قد يحملان هوية الرئيسي فلا ينتقلان لفرع جديد؛ الخلفية عنصر تصميم يُنسخ
+    headerImageDataUrl: '',
+    footerImageDataUrl: '',
   }
 }
 
@@ -638,6 +649,8 @@ function sanitizedBranchReportPrint(baseReportPrint: ReportPrintSettings): Repor
     footerText: '',
     watermarkEnabled: false,
     watermarkText: '',
+    headerImageDataUrl: '',
+    footerImageDataUrl: '',
   }
 }
 
@@ -1008,6 +1021,22 @@ export const useAppStore = create<AppState>()(
       receipt: DEFAULT_RECEIPT_SETTINGS,
       baseReceipt: DEFAULT_RECEIPT_SETTINGS,
       printerProfiles: DEFAULT_PRINTER_PROFILES,
+      printAssets: [],
+      addPrintAsset: (input) => {
+        if (!PRINT_ASSET_KINDS.includes(input.kind)) throw new Error('نوع عنصر الطباعة غير معروف')
+        const name = String(input.name ?? '').trim().slice(0, 60)
+        if (!name) throw new Error('اسم العنصر مطلوب')
+        if (!validPrintAssetDataUrl(input.dataUrl)) throw new Error('صورة العنصر غير صالحة أو كبيرة جداً')
+        const asset: PrintAsset = { id: crypto.randomUUID(), kind: input.kind, name, dataUrl: input.dataUrl, createdAt: new Date().toISOString() }
+        set((s) => ({ printAssets: [...s.printAssets, asset].slice(-60) }))
+        return asset
+      },
+      deletePrintAsset: (id) => set((s) => ({ printAssets: s.printAssets.filter((asset) => asset.id !== id) })),
+      renamePrintAsset: (id, name) => set((s) => {
+        const clean = String(name ?? '').trim().slice(0, 60)
+        if (!clean) throw new Error('اسم العنصر مطلوب')
+        return { printAssets: s.printAssets.map((asset) => (asset.id === id ? { ...asset, name: clean } : asset)) }
+      }),
       setPrinterProfile: (route, patch) => set((s) => ({
         printerProfiles: { ...s.printerProfiles, [route]: { ...s.printerProfiles[route], ...patch } },
       })),
@@ -1532,6 +1561,10 @@ export const useAppStore = create<AppState>()(
           state.baseEinvoice = { ...DEFAULT_EINVOICE_SETTINGS, ...(state.baseEinvoice ?? state.einvoice ?? {}) }
           state.baseApprovals = { ...DEFAULT_APPROVALS, ...(state.baseApprovals ?? state.approvals ?? {}) }
           state.baseReportPrint = { ...DEFAULT_REPORT_PRINT, ...(state.baseReportPrint ?? state.reportPrint ?? {}) }
+          // مكتبة عناصر الطباعة (2026-12-06): نسخة احتياطية قديمة بلا المكتبة ⇒ فارغة؛ وعناصر صورها تالفة تُسقط
+          state.printAssets = Array.isArray(state.printAssets)
+            ? state.printAssets.filter((asset) => asset && typeof asset.id === 'string' && PRINT_ASSET_KINDS.includes(asset.kind) && validPrintAssetDataUrl(asset.dataUrl))
+            : []
           const savedBranchProfiles = state.branchBusinessProfiles ?? {}
           state.branchBusinessProfiles = Object.fromEntries(Object.entries(savedBranchProfiles).map(([branchId, saved]) => {
             const defaults = branchProfileFromBase(state.companySetup, state.baseReceipt, state.baseEinvoice, state.baseApprovals, '', state.baseReportPrint)

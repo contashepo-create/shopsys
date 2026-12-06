@@ -4,11 +4,11 @@
  * **بنود مشروع (BOQ)** — لوحة عائمة ملتصقة بالزر بلا تعتيم للخلفية.
  */
 import { useEffect, useRef, useState } from 'react'
-import { Download, FileSpreadsheet, FolderKanban, ClipboardList } from 'lucide-react'
+import { Download, FileSpreadsheet, FolderKanban, ClipboardList, Receipt } from 'lucide-react'
 
 export type FillSource = {
   id: string
-  group: 'أوامر الشراء' | 'عروض الأسعار' | 'المشاريع'
+  group: 'أوامر الشراء' | 'عروض الأسعار' | 'المشاريع' | 'فواتير البيع'
   title: string
   hint: string
   lineCount: number
@@ -28,7 +28,7 @@ export function FillFromPicker({ sources, disabled = false }: { sources: FillSou
   }, [open])
 
   const groups = [...new Set(sources.map((source) => source.group))]
-  const icon = (group: FillSource['group']) => group === 'أوامر الشراء' ? <ClipboardList size={11} /> : group === 'عروض الأسعار' ? <FileSpreadsheet size={11} /> : <FolderKanban size={11} />
+  const icon = (group: FillSource['group']) => group === 'أوامر الشراء' ? <ClipboardList size={11} /> : group === 'عروض الأسعار' ? <FileSpreadsheet size={11} /> : group === 'فواتير البيع' ? <Receipt size={11} /> : <FolderKanban size={11} />
 
   return (
     <div className="fillfrom" ref={ref} data-fill-from>

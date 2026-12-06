@@ -1551,6 +1551,13 @@ tr:hover .invoice-line-taxcheck, tr:focus-within .invoice-line-taxcheck { opacit
 .dark .invoice-pos-purchase_order {
   --doc-accent: #86efac; --doc-accent-deep: #bbf7d0; --doc-accent-soft: #14532d; --doc-tint-strong: #052e16;
 }
+/* سند التسليم (طلب المالك 2026-12-06): تركوازي — مستند توثيقي بلا قيد */
+.invoice-pos-delivery_note {
+  --doc-accent: #0f766e; --doc-accent-deep: #115e59; --doc-accent-soft: #99f6e4; --doc-tint-strong: #f0fdfa;
+}
+.dark .invoice-pos-delivery_note {
+  --doc-accent: #5eead4; --doc-accent-deep: #99f6e4; --doc-accent-soft: #134e4a; --doc-tint-strong: #042f2e;
+}
 .invoice-pos-purchase {
   --doc-accent: #7c3aed; --doc-accent-deep: #6d28d9; --doc-accent-soft: #ddd6fe; --doc-tint-strong: #f5f3ff;
 }

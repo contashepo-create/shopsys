@@ -186,6 +186,10 @@ import {
   type PurchaseOrder, type PurchaseOrderLine, type PurchaseOrderStatus,
   validatePurchaseOrder, derivePurchaseOrderStatus,
 } from '../core/purchaseOrders.ts'
+import {
+  assertDeliveryNoteTransition, validateDeliveryNote,
+  type DeliveryNote, type DeliveryNoteChanges, type DeliveryNoteInput, type DeliveryNoteSignature, type DeliveryNoteStatus,
+} from '../core/deliveryNotes.ts'
 import type { PendingPartOrder, PendingPartOrderStatus } from '../core/partOrders.ts'
 import { calendarDateIso, localIsoTimestamp, localTimestampOnDay, todayLocalIso } from '../core/time.ts'
 
@@ -1654,7 +1658,7 @@ export interface DocumentFile {
 export interface AdvancedInvoiceDraft {
   id: string
   /** §92: مسودات عروض الأسعار بنفس مخزن الفواتير — لكل نوع مسوداته المستقلة */
-  kind: 'sale' | 'purchase' | 'purchase_order' | 'quotation' | 'project'
+  kind: 'sale' | 'purchase' | 'purchase_order' | 'quotation' | 'project' | 'delivery_note'
   name: string
   payload: string
   createdAt: string
@@ -1972,11 +1976,19 @@ interface DataState {
    */
   assertApproved: (action: ApprovalAction, refId: number, subject: string, amountMinor?: number) => void
   purchaseOrders: PurchaseOrder[]
+  /** سندات التسليم (طلب المالك 2026-12-06) — مستند توثيقي بلا قيد محاسبي أو مخزني */
+  deliveryNotes: DeliveryNote[]
   addPurchaseOrder: (input: { supplierId: number | null; supplierName: string; date: string; expectedDate: string; warehouseId: number | null; lines: PurchaseOrderLine[]; notes: string; linkedTicketId?: number | null }) => PurchaseOrder
   setPurchaseOrderStatus: (id: number, status: PurchaseOrderStatus) => void
   /** تسجيل ما استُلم من أمر شراء عند تعبئة فاتورة منه */
   receivePurchaseOrder: (id: number, received: { itemId: number; qty: number }[], invoiceId?: number) => void
   deletePurchaseOrder: (id: number) => void
+  addDeliveryNote: (input: DeliveryNoteInput) => DeliveryNote
+  updateDeliveryNote: (id: number, changes: DeliveryNoteChanges) => DeliveryNote
+  setDeliveryNoteStatus: (id: number, status: DeliveryNoteStatus) => void
+  /** تسليم السند بتوقيع المستلم — الطريق الوحيد إلى حالة «مُسلَّم» */
+  signDeliveryNote: (id: number, signature: DeliveryNoteSignature) => DeliveryNote
+  deleteDeliveryNote: (id: number) => void
   /** طلبات العملاء المعلّقة (سد فجوة فورية #2 — النشاط #7: قطع غيار) */
   pendingPartOrders: PendingPartOrder[]
   addPendingPartOrder: (input: {
@@ -4418,7 +4430,7 @@ function assertCanUpdateBranch(state: DataState, id: number, patch: Partial<Omit
 
 const BRANCH_STAMP_ID_KEYS = [
   'customers', 'suppliers', 'employees', 'warehouses', 'items', 'categories',
-  'sales', 'saleReturns', 'purchases', 'purchaseReturns', 'purchaseOrders',
+  'sales', 'saleReturns', 'purchases', 'purchaseReturns', 'purchaseOrders', 'deliveryNotes',
   'vouchers', 'cheques', 'custodyFiles', 'custodyTxs', 'projects', 'projectDeletionRecords', 'quotationDeletionRecords', 'surveyDeletionRecords', 'projectSurveys', 'projectCloseouts', 'projectExtractDrafts', 'projectExtracts',
   'projectCosts', 'retentionReleases', 'projectBudgets', 'projectTasks', 'changeOrders',
   'clientAdvances', 'clientAdvanceRefunds', 'boqItems', 'subContracts', 'subCertificates', 'subPayments',
@@ -5929,6 +5941,7 @@ export function getBranchScopedDataState(state: DataState): DataState {
     (cs) => inBranchOrRelated(cs, scopedCustomerIds.has(cs.customerId)),
   )
   const scopedQuotations = inBranch(state.quotations).filter(q => !q.deletedAt)
+  const scopedDeliveryNotes = inBranch(state.deliveryNotes ?? [])
   const scopedEquipment = inBranch(state.equipment)
   const scopedEquipmentIds = new Set(scopedEquipment.map((eq) => eq.id))
   const scopedRentalContracts = state.rentalContracts.filter(
@@ -6247,6 +6260,7 @@ export function getBranchScopedDataState(state: DataState): DataState {
     dailyWorkRecords: scopedDailyWorkRecords,
     clientSettlements: scopedClientSettlements,
     quotations: scopedQuotations,
+    deliveryNotes: scopedDeliveryNotes,
     equipment: scopedEquipment,
     rentalContracts: scopedRentalContracts,
     rentalInvoices: scopedRentalInvoices,
@@ -7011,6 +7025,31 @@ function prepareNewProject(state: DataState, p: Omit<Project, 'id' | 'code' | 's
   return project
 }
 
+/** سندات التسليم: تطبيع البنود — بند بلا اسم ولا صنف يُسقط، والبند الحرّ بلا كمية موجبة يُرفض بالتحقق */
+function normalizeDeliveryNoteLines(
+  lines: readonly DeliveryNoteLineInput[] | undefined,
+  items: readonly { id: number; nameAr: string }[],
+): DeliveryNote['lines'] {
+  return (lines ?? [])
+    .filter((line) => line && typeof line === 'object' && (String(line.nameAr ?? '').trim() || (Number.isSafeInteger(line.itemId) && (line.itemId as number) > 0)))
+    .map((line) => {
+      const itemId = Number.isSafeInteger(line.itemId) && (line.itemId as number) > 0 ? (line.itemId as number) : null
+      const nameAr = String(line.nameAr ?? '').trim() || items.find((item) => item.id === itemId)?.nameAr || ''
+      const qty = Number(line.qty)
+      return {
+        itemId,
+        code: String(line.code ?? '').trim(),
+        nameAr,
+        qty: Number.isFinite(qty) ? qty : 0,
+        unitAr: String(line.unitAr ?? '').trim() || 'قطعة',
+        unitPriceMinor: Number.isSafeInteger(line.unitPriceMinor) && (line.unitPriceMinor as number) > 0 ? (line.unitPriceMinor as number) : 0,
+        notes: String(line.notes ?? ''),
+      }
+    })
+}
+
+type DeliveryNoteLineInput = DeliveryNoteInput['lines'][number]
+
 export const useRawDataStore = create<DataState>()(
   persist(
     (rawSet, get) => {
@@ -7231,6 +7270,7 @@ export const useRawDataStore = create<DataState>()(
           }
           const branchParentReferences = [
             ['quotations', 'clientId', 'customers', true],
+            ['deliveryNotes', 'customerId', 'customers', true],
             ['projects', 'clientId', 'customers', true],
             ['projects', 'managerEmployeeId', 'employees', true],
             ['custodyFiles', 'employeeId', 'employees', false],
@@ -8425,6 +8465,132 @@ export const useRawDataStore = create<DataState>()(
         if (order && (order.status !== 'draft' || order.lines.some(line => (line.receivedQty ?? 0) > 0) || state.pendingPartOrders.some(part => part.linkedPurchaseOrderId === id))) throw new Error('أمر الشراء غير قابل للحذف لوجود استلام أو ارتباط أو لأنه ليس مسودة')
         return { purchaseOrders: state.purchaseOrders.filter(row => row.id !== id) }
       }),
+      /* ════ سندات التسليم (طلب المالك 2026-12-06) — مستند توثيقي: لا يومية ولا خزينة ولا مخزون ════
+         «مثل الفاتورة» في الشكل والمحرر والطباعة، لا في الأثر: الحفظ يضيف صفاً إلى السجل فقط. */
+      addDeliveryNote: (input) => {
+        const state = get()
+        const scoped = assertQuotationAccess(state, 'sales.delivery-note.manage')
+        const customer = input.customerId != null ? scoped.customers.find((row) => row.id === input.customerId) ?? null : null
+        if (input.customerId != null && !customer) throw new Error('العميل غير موجود')
+        const customerName = String(input.customerName ?? '').trim() || customer?.nameAr || ''
+        const lines = normalizeDeliveryNoteLines(input.lines, scoped.items)
+        const errors = validateDeliveryNote({ customerName, date: input.date, lines })
+        if (errors.length) throw new Error(errors.join(' — '))
+        if (input.warehouseId != null && !scoped.warehouses.some((warehouse) => warehouse.id === input.warehouseId)) throw new Error('مخزن التسليم غير موجود')
+        const id = nextId(state.deliveryNotes)
+        // ساعة محلية كسائر مستندات المخزن (createdAt: now) — بوابة اتساق الساعة
+        const now = localIsoTimestamp()
+        const note: DeliveryNote = {
+          id,
+          noteNumber: `DN-${String(id).padStart(4, '0')}`,
+          // ختم الفرع يتم في حارس الكتابة المركزي من الفرع النشط
+          branchId: null,
+          date: input.date,
+          customerId: customer?.id ?? null,
+          customerName,
+          // لقطة جهة التواصل وقت الربط — كالفاتورة والعرض: يُطبع ما التُقط لا ما تغيّر بعده
+          ...(customer ? { customerContactHistory: appendCustomerContact(undefined, customer, state) } : {}),
+          warehouseId: input.warehouseId ?? null,
+          status: 'open',
+          lines,
+          source: input.source ?? null,
+          deliveryAddress: String(input.deliveryAddress ?? '').trim(),
+          receiverName: '',
+          receiverIdType: '',
+          receiverIdNumber: '',
+          receiverSignatureDataUrl: null,
+          vehiclePlate: String(input.vehiclePlate ?? '').trim(),
+          driverName: String(input.driverName ?? '').trim(),
+          notes: String(input.notes ?? ''),
+          showPrices: input.showPrices === true,
+          createdBy: state.appUsers.find((user) => user.id === state.currentUserId)?.nameAr
+            ?? useAppStore.getState().companySetup?.ownerName ?? useAppStore.getState().setup.ownerName ?? 'المالك',
+          createdAt: now,
+        }
+        set({ deliveryNotes: [...state.deliveryNotes, note] })
+        return note
+      },
+      updateDeliveryNote: (id, changes) => {
+        const state = get()
+        const scoped = assertQuotationAccess(state, 'sales.delivery-note.manage')
+        const current = scoped.deliveryNotes.find((row) => row.id === id)
+        if (!current) throw new Error('سند التسليم غير موجود')
+        if (current.status === 'cancelled') throw new Error('سند التسليم ملغي — أعد فتحه قبل التعديل')
+        // السند المُسلَّم بتوقيع دليل موثَّق: بنوده وعميله وتاريخه لا تتغير بعده
+        if (current.status === 'delivered' && ['lines', 'customerId', 'customerName', 'date', 'source', 'warehouseId'].some((key) => key in changes && !Object.is((changes as Record<string, unknown>)[key], (current as unknown as Record<string, unknown>)[key]))) {
+          throw new Error('سند تسليم مُسلَّم بتوقيع المستلم — لا تُعدَّل بنوده أو عميله؛ ألغه وأصدر سنداً جديداً')
+        }
+        const { branchId: _branchId, status: _status, receiverName: _r, receiverSignatureDataUrl: _sig, ...editable } = changes as Partial<DeliveryNote>
+        void _branchId; void _status; void _r; void _sig
+        const customerId = editable.customerId !== undefined ? editable.customerId : current.customerId
+        const customer = customerId != null ? scoped.customers.find((row) => row.id === customerId) ?? null : null
+        if (customerId != null && !customer) throw new Error('العميل غير موجود')
+        const lines = editable.lines != null ? normalizeDeliveryNoteLines(editable.lines, scoped.items) : current.lines
+        const customerName = (editable.customerName !== undefined ? String(editable.customerName).trim() : current.customerName) || customer?.nameAr || ''
+        const customerChanged = (current.customerId ?? null) !== (customerId ?? null)
+        const { customerContactHistory: _history, ...restEditable } = editable
+        void _history
+        const next: DeliveryNote = {
+          ...current,
+          ...restEditable,
+          customerId,
+          customerName,
+          lines,
+          date: editable.date ?? current.date,
+          source: editable.source !== undefined ? editable.source : current.source,
+          ...(customer && (customerChanged || !current.customerContactHistory?.length)
+            ? { customerContactHistory: appendCustomerContact(customerChanged ? undefined : current.customerContactHistory, customer, state) }
+            : customer ? {} : { customerContactHistory: undefined }),
+          // updatedAt بساعة UTC كسائر updatedAt في المخزن (بوابة اتساق الساعة: لا خلط جديد)
+          updatedAt: new Date().toISOString(),
+        }
+        const errors = validateDeliveryNote({ customerName: next.customerName, date: next.date, lines: next.lines })
+        if (errors.length) throw new Error(errors.join(' — '))
+        set({ deliveryNotes: state.deliveryNotes.map((row) => (row.id === id ? next : row)) })
+        return next
+      },
+      setDeliveryNoteStatus: (id, status) => {
+        const state = get()
+        const scoped = assertQuotationAccess(state, 'sales.delivery-note.manage')
+        const current = scoped.deliveryNotes.find((row) => row.id === id)
+        if (!current) throw new Error('سند التسليم غير موجود')
+        if (status === 'delivered') throw new Error('تسليم السند يتطلب توقيع المستلم — استخدم «توقيع المستلم»')
+        assertDeliveryNoteTransition(current.status, status)
+        set({ deliveryNotes: state.deliveryNotes.map((row) => (row.id === id ? { ...row, status, updatedAt: new Date().toISOString() } : row)) })
+      },
+      signDeliveryNote: (id, signature) => {
+        const state = get()
+        const scoped = assertQuotationAccess(state, 'sales.delivery-note.manage')
+        const current = scoped.deliveryNotes.find((row) => row.id === id)
+        if (!current) throw new Error('سند التسليم غير موجود')
+        if (current.status === 'cancelled') throw new Error('سند التسليم ملغي — أعد فتحه قبل التوقيع')
+        const dataUrl = typeof signature.dataUrl === 'string' ? signature.dataUrl.trim() : ''
+        if (!/^data:image\/png;base64,[A-Za-z0-9+/=]+$/.test(dataUrl) || dataUrl.length < 100) throw new Error('توقيع المستلم مفقود أو غير صالح — ارسم التوقيع على اللوحة أولاً')
+        if (dataUrl.length > 600_000) throw new Error('صورة التوقيع كبيرة جداً — ارسم توقيعاً أبسط')
+        const receiverName = String(signature.receiverName ?? '').trim() || current.receiverName
+        if (!receiverName) throw new Error('اسم المستلم مطلوب مع التوقيع')
+        const now = new Date().toISOString()
+        const next: DeliveryNote = {
+          ...current,
+          status: 'delivered',
+          receiverName,
+          receiverIdType: String(signature.receiverIdType ?? current.receiverIdType ?? '').trim(),
+          receiverIdNumber: String(signature.receiverIdNumber ?? current.receiverIdNumber ?? '').trim(),
+          receiverSignatureDataUrl: dataUrl,
+          signedAt: now,
+          updatedAt: now,
+        }
+        set({ deliveryNotes: state.deliveryNotes.map((row) => (row.id === id ? next : row)) })
+        return next
+      },
+      deleteDeliveryNote: (id) => {
+        const state = get()
+        const scoped = assertQuotationAccess(state, 'sales.delivery-note.manage')
+        const current = scoped.deliveryNotes.find((row) => row.id === id)
+        if (!current) throw new Error('سند التسليم غير موجود')
+        if (current.status === 'delivered') throw new Error('سند تسليم مُسلَّم بتوقيع المستلم لا يُحذف — ألغه بسبب بدلاً من ذلك')
+        set({ deliveryNotes: state.deliveryNotes.filter((row) => row.id !== id) })
+      },
       pendingPartOrders: [],
       addPendingPartOrder: (input) => {
         const state = get()
@@ -8478,6 +8644,7 @@ export const useRawDataStore = create<DataState>()(
       projectExpenseCategories: [...DEFAULT_PROJECT_EXPENSE_CATEGORIES],
       retentionReleases: [],
       quotations: [],
+      deliveryNotes: [],
       boqItems: [],
       projectBudgets: [],
       projectTasks: [],

@@ -11,14 +11,14 @@
  * كل عنصر يحترم مفاتيح الإظهار/الإخفاء في إعدادات الطباعة — ومنها المفتاح الجديد
  * `showOperator` الذي يُظهر/يُخفي اسم من قام بالطباعة.
  */
-import { invoiceHeaderLines, type ReceiptModel, type ReceiptSettings } from '../../core/receipt.ts'
+import { invoiceHeaderLines, resolvePrintBackground, type ReceiptModel, type ReceiptSettings } from '../../core/receipt.ts'
 import type { CurrencyConfig } from '../../core/money.ts'
 import { formatMinor } from '../../core/money.ts'
 import { barcodeSvg } from '../../core/code128.ts'
 import { amountInWords } from './printInvoiceA4.ts'
 import { localDateTimeLabel, localIsoTimestamp } from '../../core/time.ts'
 import { openPrintPreview } from '../components/printPreviewStore.ts'
-import { captureReportShellRebuilder, freshReportPrintSettings } from '../../core/reportPrint.ts'
+import { captureReportShellRebuilder, freshReportPrintSettings, safeLogoUrl } from '../../core/reportPrint.ts'
 
 const esc = (s: string) =>
   s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
@@ -41,23 +41,41 @@ export function renderReceiptHtml(model: ReceiptModel, cur: CurrencyConfig, sett
       <tr>
         <td class="idx">${index + 1}</td>
         <td class="name">${esc(r.nameAr)}${showDisc && r.discountPercent ? `<span class="disc"> خصم ${r.discountPercent}٪</span>` : ''}
-          <div class="sub">${esc(r.qtyLabel)} × ${fmt(r.unitPriceMinor)}${r.vatPercent != null && r.vatPercent > 0 ? ` · ض. ${r.vatPercent}٪` : ''}</div>
+          <div class="sub">${settings.hidePrices ? esc(r.qtyLabel) : `${esc(r.qtyLabel)} × ${fmt(r.unitPriceMinor)}${r.vatPercent != null && r.vatPercent > 0 ? ` · ض. ${r.vatPercent}٪` : ''}`}</div>
           ${r.notes ? `<div class="sub">${esc(r.notes)}</div>` : ''}
           ${r.serials.length ? `<div class="sub" dir="ltr" style="text-align:right">${r.serials.map(esc).join(' · ')}</div>` : ''}
         </td>
-        <td class="amt">${fmt(r.totalMinor)}</td>
+        <td class="amt">${settings.hidePrices ? '' : fmt(r.totalMinor)}</td>
       </tr>`,
     )
     .join('')
 
-  const logo = settings.showLogo && settings.logoDataUrl
+  /* خلفية الطباعة (طلب المالك 2026-12-06): على الرول الحراري تُطبع الترويسة والتذييل المصوَّران؛
+     خلفية الصفحة للورق الثابت (A4/A5 والتقارير) فقط فلا معنى لها على رول بطول متغير.
+     الترويسة المصوَّرة تحمل بيانات المنشأة فتُخفى (الشعار والاسم والسطور) ما لم يُعطَّل ذلك. */
+  const layer = resolvePrintBackground(settings)
+  const identityHidden = layer.headerImageHidesIdentity
+  const logo = settings.showLogo && settings.logoDataUrl && !identityHidden
     ? `<div class="center"><img src="${esc(settings.logoDataUrl)}" alt="شعار" style="max-width:${wide ? '30mm' : '22mm'};max-height:16mm;object-fit:contain;"/></div>`
+    : ''
+  const headerImage = layer.headerImageDataUrl
+    ? `<div class="center phead" data-print-header-image><img src="${safeLogoUrl(layer.headerImageDataUrl)}" alt="ترويسة" style="max-width:100%;max-height:${wide ? layer.headerImageHeightMm : Math.round(layer.headerImageHeightMm * 0.7)}mm;object-fit:contain;"/></div>`
+    : ''
+  const footerImage = layer.footerImageDataUrl
+    ? `<div class="center pfoot" data-print-footer-image><img src="${safeLogoUrl(layer.footerImageDataUrl)}" alt="تذييل" style="max-width:100%;max-height:${wide ? layer.footerImageHeightMm : Math.round(layer.footerImageHeightMm * 0.7)}mm;object-fit:contain;"/></div>`
+    : ''
+  /* خانات توقيع خاصة بالمستند (سند التسليم) — الاسم والتوقيع المرسوم */
+  const signatureBlocks = settings.showSignatures && model.signatureBlocks?.length
+    ? `<div class="sigblocks">${model.signatureBlocks.map((block) => {
+        const image = safeLogoUrl(block.dataUrl)
+        return `<div class="sigblock"><div class="sigrole">${esc(block.role)}</div>${image ? `<img src="${image}" alt="توقيع" style="max-height:18mm;max-width:100%;object-fit:contain;"/>` : '<div class="sigline"></div>'}${block.caption ? `<div class="sigcap">${esc(block.caption)}</div>` : ''}</div>`
+      }).join('')}</div>`
     : ''
 
   /** سطر «مفتاح … قيمة» — النقاط الفاصلة تجعل الإيصال مقروءاً على الرول */
   const kv = (label: string, value: string) => `<div class="kv"><span class="k">${label}</span><span class="v">${value}</span></div>`
   const info: string[] = []
-  info.push(kv('رقم الفاتورة', `<b>${esc(model.invoiceNumber)}</b>`))
+  info.push(kv(model.documentary ? 'رقم المستند' : 'رقم الفاتورة', `<b>${esc(model.invoiceNumber)}</b>`))
   if (model.refCode) info.push(kv('مرجع التتبع', `<b dir="ltr">${esc(model.refCode)}</b>`))
   if (settings.showDate) info.push(kv('التاريخ والوقت', esc(model.dateLabel)))
   if (settings.showCustomer) info.push(kv('العميل', `${esc(model.customerName)}${(model.customerLines ?? []).map((line) => `<div class="cl">${esc(line)}</div>`).join('')}`))
@@ -70,12 +88,14 @@ export function renderReceiptHtml(model: ReceiptModel, cur: CurrencyConfig, sett
     : ''
 
   const totals: string[] = []
+  // مستند كميات فقط (إذن/سند تسليم بلا أسعار): صف العدادات وحده — لا خصم ولا ضريبة ولا مستحق
+  const hidePrices = Boolean(settings.hidePrices)
   if (settings.showItemCounts) totals.push(kv('عدد الأصناف / القطع', `${model.itemCount} / ${model.totalQty}`))
-  if (model.discountMinor > 0 && showDisc) {
+  if (model.discountMinor > 0 && showDisc && !hidePrices) {
     totals.push(kv('الإجمالي قبل الخصم', fmt(model.grossMinor)))
     totals.push(kv('إجمالي الخصم', `-${fmt(model.discountMinor)}`))
   }
-  if (model.taxLabel) {
+  if (model.taxLabel && !hidePrices) {
     if (model.taxBaseMinor > 0) totals.push(kv(esc(model.taxBaseLabel ?? 'الأساس الخاضع للضريبة'), fmt(model.taxBaseMinor)))
     totals.push(kv(esc(model.taxLabel), fmt(model.taxMinor)))
     /* نفس منطق A4: مبالغ على حساب العميل بلا ضريبة تُعرض صراحةً ليُجمع المستند */
@@ -83,11 +103,12 @@ export function renderReceiptHtml(model: ReceiptModel, cur: CurrencyConfig, sett
     if (nonTaxableMinor > 0) totals.push(kv('مبالغ غير خاضعة للضريبة (على حساب العميل)', fmt(nonTaxableMinor)))
   }
 
-  const payments = model.remainingMinor > 0 || model.paidMinor !== model.totalMinor
+  /* مستند توثيقي (سند التسليم): لا مدفوع ولا متبقٍ — لا ذمة على العميل */
+  const payments = !model.documentary && (model.remainingMinor > 0 || model.paidMinor !== model.totalMinor)
     ? `${kv('المدفوع', fmt(model.paidMinor))}${kv('المتبقي (آجل)', `<b>${fmt(model.remainingMinor)} ${esc(cur.symbol)}</b>`)}`
     : ''
 
-  const words = settings.showWords && model.totalMinor > 0
+  const words = settings.showWords && model.totalMinor > 0 && !model.documentary
     ? `<div class="words">المبلغ كتابةً: ${esc(amountInWords(model.totalMinor, cur))}</div>`
     : ''
 
@@ -146,15 +167,22 @@ export function renderReceiptHtml(model: ReceiptModel, cur: CurrencyConfig, sett
   .bc { font-size: ${fs(wide ? 11 : 10.5)}px; font-weight: 800; letter-spacing: 1px; }
   .foot { text-align: center; font-size: ${fs(wide ? 11.5 : 11)}px; margin-top: 2mm; font-weight: 800; }
   .stamp { text-align: center; font-size: ${fs(wide ? 11 : 10.5)}px; font-weight: 700; color: #000; margin-top: 1.5mm; }
+  .phead { margin: 0 0 1.5mm; } .pfoot { margin-top: 1.5mm; }
+  .sigblocks { display: flex; justify-content: space-around; gap: 3mm; margin-top: 4mm; font-size: ${fs(wide ? 11.5 : 11)}px; font-weight: 800; }
+  .sigblock { flex: 1; text-align: center; }
+  .sigrole { font-weight: 900; }
+  .sigline { border-top: 1.5px dashed #000; margin-top: 8mm; padding-top: 1mm; min-height: 6mm; }
+  .sigcap { font-size: ${fs(wide ? 12 : 11)}px; font-weight: 700; margin-top: 1mm; }
 ${large ? `
   /* وضع الخط الكبير: النصوص الفرعية والرؤوس تُعرَّض أيضاً */
   .hdr,.kv,.kv .k,.kv .v,.sub,.disc,.tot,.words,.stamp,.bc,.idx,.bc { font-weight: 800; }
   .shop,.title,.grand,.amt,thead td,.foot { font-weight: 900; }
 ` : ''}
 </style></head><body>
+  ${headerImage}
   ${logo}
-  ${settings.showCompanyName === false ? '' : `<div class="center shop">${esc(model.shopName)}</div>`}
-  ${invoiceHeaderLines(model, settings).map((l) => `<div class="center hdr">${esc(l)}</div>`).join('')}
+  ${settings.showCompanyName === false || identityHidden ? '' : `<div class="center shop">${esc(model.shopName)}</div>`}
+  ${identityHidden ? '' : invoiceHeaderLines(model, settings).map((l) => `<div class="center hdr">${esc(l)}</div>`).join('')}
   <div class="title">${esc(model.docTitle ?? 'فاتورة مبيعات')}</div>
   ${info.join('')}
   ${operatorRow}
@@ -165,12 +193,14 @@ ${large ? `
   </table>
   <hr>
   ${totals.join('')}
-  <div class="grand"><span>الإجمالي المستحق</span><span>${fmt(model.totalMinor)} ${esc(cur.symbol)}</span></div>
-  ${payments}
-  ${words}
+  ${hidePrices ? '' : `<div class="grand"><span>${model.documentary ? 'قيمة البضاعة المُسلَّمة' : 'الإجمالي المستحق'}</span><span>${fmt(model.totalMinor)} ${esc(cur.symbol)}</span></div>`}
+  ${hidePrices ? '' : payments}
+  ${hidePrices ? '' : words}
   ${qr}
   ${barcode}
-  ${settings.showFooter && model.footerText.trim() ? `<hr><div class="foot">${esc(model.footerText)}</div>` : ''}
+  ${signatureBlocks}
+  ${settings.showFooter && model.footerText.trim() && !layer.footerImageHidesFooterText ? `<hr><div class="foot">${esc(model.footerText)}</div>` : ''}
+  ${footerImage}
   <div class="stamp">تمت الطباعة: ${esc(printedAt)}</div>
 </body></html>`
 }

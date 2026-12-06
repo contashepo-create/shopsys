@@ -89,6 +89,78 @@ export function customerFieldVisible(settings: { customerFieldVisibility?: Parti
   return settings?.customerFieldVisibility?.[key] !== false
 }
 
+/* ═══════════ خلفية الطباعة (طلب المالك 2026-12-06): عناصر منفصلة قابلة لإعادة الاستخدام ═══════════
+   «أضيف خلفية بها العلامة المائية والترويسة والتذييل، ويمكن إضافة كل شيء بشكل منفصل
+   بدلا من كتابة كل شيء كل مرة — مثلا أضيف ترويسة وفي المقابل أخفي بيانات شركتي لأنها
+   موجودة في الترويسة». أربع طبقات مستقلة كلها اختيارية:
+     1) خلفية الصفحة   — صورة تملأ الورقة خلف المحتوى بشفافية يضبطها المالك
+     2) العلامة المائية — نص شفاف مائل (قائمة من قبل: watermark* أدناه)
+     3) الترويسة المصوَّرة — صورة أعلى الصفحة تحلّ محل اسم المنشأة وسطورها وشعاره
+     4) التذييل المصوَّر — صورة أسفل الصفحة تحلّ محل نص التذييل
+   تُرفع الصورة مرة إلى «مكتبة عناصر الطباعة» (printAssets في إعدادات التطبيق) ثم
+   تُدرج في أي قسم — الفواتير والتقارير والخطابات — بنسخة منها كقوالب Word. */
+export type PrintAssetKind = 'background' | 'header' | 'footer'
+export const PRINT_ASSET_KINDS: readonly PrintAssetKind[] = ['background', 'header', 'footer']
+export const PRINT_ASSET_KIND_AR: Record<PrintAssetKind, string> = { background: 'خلفية صفحة', header: 'ترويسة', footer: 'تذييل' }
+/** عنصر مكتبة محفوظ — صورة واحدة تُعاد في كل قسم */
+export interface PrintAsset {
+  id: string
+  kind: PrintAssetKind
+  name: string
+  dataUrl: string
+  createdAt: string
+}
+/** حد حجم صور العناصر (بايت) — يكفي ترويسة A4 بجودة طباعة دون تضخيم التخزين */
+export const PRINT_ASSET_MAX_BYTES = 1_500_000
+/** صورة عنصر طباعة صالحة: PNG/JPEG/WebP بصيغة data فقط — لا svg ولا روابط */
+export function validPrintAssetDataUrl(value: unknown): value is string {
+  return typeof value === 'string' && value.length <= PRINT_ASSET_MAX_BYTES
+    && /^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(value)
+}
+/** حدود قيم التخصيص — تُطبَّع بها القيم المستعادة من نسخة احتياطية معدّلة */
+export const PRINT_ASSET_LIMITS = {
+  backgroundOpacity: { min: 5, max: 100, fallback: 100 },
+  headerImageHeightMm: { min: 15, max: 90, fallback: 40 },
+  footerImageHeightMm: { min: 8, max: 60, fallback: 25 },
+} as const
+/** قيمة ضمن مدى — غير المنتهية/النصية تسقط للافتراضي، والصفر يُقبل حيث يسمح المدى */
+export function clampPrintAssetNumber(value: unknown, limits: { min: number; max: number; fallback: number }): number {
+  const n = Number(value)
+  return Number.isFinite(n) ? Math.min(limits.max, Math.max(limits.min, n)) : limits.fallback
+}
+/** خلفية الطباعة كما تُطبَّق فعلاً: الصور الصالحة فقط والقيم ضمن حدودها */
+export interface PrintBackgroundLayer {
+  backgroundDataUrl: string
+  backgroundOpacity: number
+  headerImageDataUrl: string
+  headerImageHeightMm: number
+  /** عند وجود ترويسة مصوَّرة تُخفى بيانات المنشأة (الاسم/السطور/الشعار) ما لم يُعطَّل ذلك صراحةً */
+  headerImageHidesIdentity: boolean
+  footerImageDataUrl: string
+  footerImageHeightMm: number
+  footerImageHidesFooterText: boolean
+}
+export function resolvePrintBackground(settings: {
+  backgroundDataUrl?: unknown; backgroundOpacity?: unknown
+  headerImageDataUrl?: unknown; headerImageHeightMm?: unknown; headerImageHidesIdentity?: unknown
+  footerImageDataUrl?: unknown; footerImageHeightMm?: unknown; footerImageHidesFooterText?: unknown
+} | null | undefined): PrintBackgroundLayer {
+  const s = settings ?? {}
+  const headerImageDataUrl = validPrintAssetDataUrl(s.headerImageDataUrl) ? s.headerImageDataUrl : ''
+  const footerImageDataUrl = validPrintAssetDataUrl(s.footerImageDataUrl) ? s.footerImageDataUrl : ''
+  return {
+    backgroundDataUrl: validPrintAssetDataUrl(s.backgroundDataUrl) ? s.backgroundDataUrl : '',
+    backgroundOpacity: clampPrintAssetNumber(s.backgroundOpacity, PRINT_ASSET_LIMITS.backgroundOpacity),
+    headerImageDataUrl,
+    headerImageHeightMm: clampPrintAssetNumber(s.headerImageHeightMm, PRINT_ASSET_LIMITS.headerImageHeightMm),
+    // الافتراضي: الترويسة المصوَّرة تحمل بيانات المنشأة فتُخفى الترويسة النصية (طلب المالك)
+    headerImageHidesIdentity: Boolean(headerImageDataUrl) && s.headerImageHidesIdentity !== false,
+    footerImageDataUrl,
+    footerImageHeightMm: clampPrintAssetNumber(s.footerImageHeightMm, PRINT_ASSET_LIMITS.footerImageHeightMm),
+    footerImageHidesFooterText: Boolean(footerImageDataUrl) && s.footerImageHidesFooterText !== false,
+  }
+}
+
 export interface ReceiptSettings {
   paperWidth: PaperWidth
   defaultTemplate: InvoiceTemplate
@@ -159,6 +231,23 @@ export interface ReceiptSettings {
   fontScale?: 'normal' | 'large'
   /** خيار عابر لقالب إذن التسليم/الاستلام؛ لا يُحفظ في الإعدادات */
   hidePrices?: boolean
+  /* ─── خلفية الطباعة (طلب المالك 2026-12-06) — ثلاث طبقات مصوَّرة مستقلة، تُقرأ عبر resolvePrintBackground ─── */
+  /** صورة خلفية الصفحة (Data URL) خلف المحتوى — '' = بلا */
+  backgroundDataUrl?: string
+  /** ظهور الخلفية 5–100٪ */
+  backgroundOpacity?: number
+  /** صورة ترويسة أعلى الصفحة — تحلّ بيانات المنشأة النصية */
+  headerImageDataUrl?: string
+  /** أقصى ارتفاع للترويسة المصوَّرة 15–90 مم */
+  headerImageHeightMm?: number
+  /** إخفاء اسم المنشأة وسطورها وشعارها عند وجود ترويسة مصوَّرة — الافتراضي نعم */
+  headerImageHidesIdentity?: boolean
+  /** صورة تذييل أسفل الصفحة */
+  footerImageDataUrl?: string
+  /** أقصى ارتفاع للتذييل المصوَّر 8–60 مم */
+  footerImageHeightMm?: number
+  /** إخفاء نص التذييل عند وجود تذييل مصوَّر — الافتراضي نعم */
+  footerImageHidesFooterText?: boolean
   /* ─── مفاتيح الطباعة الثلاثة (طلب المالك) — تُعرض كأزرار «مفتاح كهرباء» ───
      كلها **مطفأة افتراضياً**؛ يمكن تغيير الافتراضي من إعدادات الطباعة. */
   /** طباعة مباشرة صامتة بلا مربع حوار ويندوز */
@@ -261,6 +350,17 @@ export interface ReceiptModel {
   footerText: string
   /** رمز QR زاتكا (Data URL) — يُطبع أسفل الفاتورة عند تفعيل الميزة (القرار 30) */
   qrDataUrl?: string
+  /**
+   * خانات توقيع خاصة بالمستند (سند التسليم: «توقيع المستلم» باسمه ورقم هويته وتوقيعه
+   * المرسوم) — تحلّ محل خانتَي «البائع/المستلم» الافتراضيتين في كل القوالب.
+   */
+  signatureBlocks?: { role: string; caption?: string; dataUrl?: string }[]
+  /**
+   * مستند توثيقي (سند التسليم): لا ذمة ولا تحصيل — الطابعات تسمّي الرقم «رقم
+   * المستند» بدل «رقم الفاتورة»، وتحجب «المدفوع/المتبقي (آجل)» و«المبلغ كتابةً»
+   * و«الإجمالي المستحق» حتى لا يُقرأ كمبلغ مستحق على العميل.
+   */
+  documentary?: boolean
 }
 
 /** سطور الترويسة المرئية في كل قوالب الفواتير، دون تغيير النموذج أو الإعدادات المحفوظة. */
@@ -377,7 +477,8 @@ export function buildSimpleDocModel(args: {
   customerLines?: string[]
   /** صفوف بيانات خاصة بالمستند بجانب رقمه وتاريخه */
   meta?: { label: string; value: string }[]
-  rows: { nameAr: string; qty: number; unitPriceMinor: Minor; totalMinor: Minor; notes?: string }[]
+  /** وحدة الكمية تُلحق برقمها في عمود «الكمية» («20 كيس») — سندات التسليم وجداول الكميات */
+  rows: { nameAr: string; qty: number; unit?: string; unitPriceMinor: Minor; totalMinor: Minor; notes?: string }[]
   totalMinor: Minor
   paidMinor: Minor
   /** اسم المحاسب/الكاشير الذي نفّذ الطباعة الحالية */
@@ -391,10 +492,14 @@ export function buildSimpleDocModel(args: {
    * بلا ضريبة كما كان (فواتير المشتريات المبسطة).
    */
   tax?: { label: string; minor: Minor; baseMinor: Minor }
+  /** خانات توقيع خاصة بالمستند (سند التسليم) — تغيّر خانتَي التوقيع الافتراضيتين */
+  signatureBlocks?: { role: string; caption?: string; dataUrl?: string }[]
+  /** مستند توثيقي بلا ذمة (سند التسليم) — يُخفي ألفاظ التحصيل في كل القوالب */
+  documentary?: boolean
 }): ReceiptModel {
   const rows: ReceiptRow[] = args.rows.map((r) => ({
     nameAr: r.nameAr,
-    qtyLabel: String(r.qty),
+    qtyLabel: r.unit?.trim() ? `${r.qty} ${r.unit.trim()}` : String(r.qty),
     unitPriceMinor: r.unitPriceMinor,
     totalMinor: r.totalMinor,
     discountPercent: 0,
@@ -428,5 +533,7 @@ export function buildSimpleDocModel(args: {
     paidMinor: args.paidMinor,
     remainingMinor: args.totalMinor - args.paidMinor,
     footerText: args.extraFooter ? `${args.extraFooter}${args.settings.footerText ? ' — ' + args.settings.footerText : ''}` : args.settings.footerText,
+    ...(args.signatureBlocks?.length ? { signatureBlocks: args.signatureBlocks } : {}),
+    ...(args.documentary ? { documentary: true } : {}),
   }
 }

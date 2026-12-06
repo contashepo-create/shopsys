@@ -5,6 +5,8 @@
  * نواة خالصة بلا واجهات — الواجهة في PrintSettingsPage.
  */
 
+import { resolvePrintBackground } from './receipt.ts'
+
 export interface ReportPrintSettings {
   /** حجم الورق للتقارير */
   paper: 'A4' | 'A5' | 'letter'
@@ -45,6 +47,17 @@ export interface ReportPrintSettings {
   headerStyle: 'line' | 'band'
   /** تظليل الصفوف بالتناوب (zebra) لقراءة أسهل */
   zebra: boolean
+  /* ─── خلفية الطباعة (طلب المالك 2026-12-06) — نفس طبقات الفاتورة: خلفية · ترويسة مصوَّرة · تذييل مصوَّر ─── */
+  /** صورة خلفية الصفحة (Data URL) — '' = بلا */
+  backgroundDataUrl: string
+  backgroundOpacity: number // 5–100٪
+  /** صورة ترويسة أعلى التقرير تحلّ اسم المنشأة وسطورها وشعارها */
+  headerImageDataUrl: string
+  headerImageHeightMm: number // 15–90
+  headerImageHidesIdentity: boolean
+  footerImageDataUrl: string
+  footerImageHeightMm: number // 8–60
+  footerImageHidesFooterText: boolean
 }
 
 export const DEFAULT_REPORT_PRINT: ReportPrintSettings = {
@@ -69,6 +82,14 @@ export const DEFAULT_REPORT_PRINT: ReportPrintSettings = {
   logoPosition: 'end',
   headerStyle: 'band',
   zebra: true,
+  backgroundDataUrl: '',
+  backgroundOpacity: 100,
+  headerImageDataUrl: '',
+  headerImageHeightMm: 40,
+  headerImageHidesIdentity: true,
+  footerImageDataUrl: '',
+  footerImageHeightMm: 25,
+  footerImageHidesFooterText: true,
 }
 
 /* مهرّب **النصوص**: يحفظ علامات التنصيص مقروءة في التقرير المطبوع (قرار
@@ -221,7 +242,20 @@ function buildReportShellHtml(args: RenderReportShellArgs): string {
   const wmColor = safeHexColor(s.watermarkColor, '#64748b')
   const fontPt = clampNum(s.baseFontPt, 9, 14, 12)
   const logoH = clampNum(s.logoHeightMm, 10, 40, 18)
-  const logoSrc = s.showLogo ? safeLogoUrl(args.logoDataUrl) : ''
+  // خلفية الطباعة (طلب المالك 2026-12-06): خلفية · ترويسة مصوَّرة · تذييل مصوَّر — كل صورة data فقط
+  const background = resolvePrintBackground(s)
+  const pageBackground = background.backgroundDataUrl
+    ? `<div aria-hidden="true" style="position:fixed;inset:0;z-index:-1;pointer-events:none;opacity:${background.backgroundOpacity / 100}"><img src="${escAttr(background.backgroundDataUrl)}" alt="" style="width:100%;height:100%;object-fit:cover" /></div>`
+    : ''
+  const headerImage = background.headerImageDataUrl
+    ? `<div style="text-align:center;margin:0 0 8px"><img src="${escAttr(background.headerImageDataUrl)}" alt="" style="max-height:${background.headerImageHeightMm}mm;max-width:100%;object-fit:contain" /></div>`
+    : ''
+  const footerImage = background.footerImageDataUrl
+    ? `<div style="text-align:center;margin-top:14px"><img src="${escAttr(background.footerImageDataUrl)}" alt="" style="max-height:${background.footerImageHeightMm}mm;max-width:100%;object-fit:contain" /></div>`
+    : ''
+  // الترويسة المصوَّرة تحمل بيانات المنشأة فتُخفى الترويسة النصية (الاسم/الشعار/السطور) ما لم يُعطَّل ذلك
+  const identityHidden = background.headerImageHidesIdentity
+  const logoSrc = s.showLogo && !identityHidden ? safeLogoUrl(args.logoDataUrl) : ''
   const logo = logoSrc
     ? `<img src="${escAttr(logoSrc)}" alt="" style="max-height:${logoH}mm;max-width:${logoH * 2.6}mm;object-fit:contain" />`
     : ''
@@ -264,8 +298,10 @@ function buildReportShellHtml(args: RenderReportShellArgs): string {
     footer{margin-top:22px;font-size:${Math.max(8, fontPt - 3)}px;color:#94a3b8;text-align:center;border-top:1px dashed #cbd5e1;padding-top:6px}
   </style></head><body>
     ${wm}
+    ${pageBackground}
     <div class="rp-body">
-    ${s.showCompanyName || logo || s.headerLine || extraHeaderLines.length ? `<div class="rp-head" style="${logoCentered ? 'flex-direction:column;text-align:center' : ''}">
+    ${headerImage}
+    ${!identityHidden && (s.showCompanyName || logo || s.headerLine || extraHeaderLines.length) ? `<div class="rp-head" style="${logoCentered ? 'flex-direction:column;text-align:center' : ''}">
       ${logoAtStart ? logo : ''}
       <div>
         ${s.showCompanyName ? `<div class="rp-co">${esc(args.companyName)}</div>` : ''}
@@ -282,7 +318,8 @@ function buildReportShellHtml(args: RenderReportShellArgs): string {
       <div style="flex:1"><div style="border-top:1.5px solid #334155;padding-top:5px;margin-top:26px">مراجعة</div></div>
       <div style="flex:1"><div style="border-top:1.5px solid #334155;padding-top:5px;margin-top:26px">اعتماد</div></div>
     </div>` : ''}
-    <footer>${footerPrefix}${meta.join(' · ')}${footerJoin}تَحَكَّم TAHAKAM ERP</footer>
+    ${background.footerImageHidesFooterText ? '' : `<footer>${footerPrefix}${meta.join(' · ')}${footerJoin}تَحَكَّم TAHAKAM ERP</footer>`}
+    ${footerImage}
     </div>
   </body></html>`
 }

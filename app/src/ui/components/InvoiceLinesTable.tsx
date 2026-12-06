@@ -29,6 +29,10 @@ export type InvoiceTableLine = {
   key: string
   itemId: number
   nameAr?: string
+  /** كود البند — لسند التسليم من جدول كميات أو بند حرّ (itemId ≤ 0)؛ لأصناف الكتالوج يُقرأ من الصنف */
+  code?: string
+  /** وحدة بند حرّ (سند التسليم) — لأصناف الكتالوج تُقرأ من الصنف */
+  unitAr?: string
   /** ملاحظة البند (عمود الملاحظات) — نص وصفي لا يؤثر أي حساب */
   notes?: string
   qty: number
@@ -136,6 +140,10 @@ type Props = {
    * والحبوب فقط — في فاتورة الشراء الفعلية لا أمر الشراء، لأن الاستلام لم يحدث بعد.
    */
   showReceivingTracking?: boolean
+  /** سند التسليم: البند الحرّ (بلا صنف) يُحرَّر اسمه وكوده ووحدته داخل الجدول */
+  editableFreeNames?: boolean
+  /** تسمية عمود السعر — الافتراضي حسب النوع (السعر/سعر الشراء) */
+  priceLabel?: string
 }
 
 /**
@@ -195,8 +203,9 @@ export function InvoiceLinesTable({
   kind, mode, lines, items, warehouses, warehouseId, currencyCode = 'EGP', currencyDecimals, currencySymbol,
   canViewCost = false, saleRoundingVersion, taxEnabled = false, showNotes = false, warnings, costShares, belowCostKeys,
   onPick, onActiveItem, onPatch, onRemove, onDuplicate, onMoveLine, documentTaxPercent = 0, onReplaceLine, onCreateItem, onEdit, onMovement, onPrices, amountLabel, placeholder, showPicker = true,
-  entry, entryFilter, showReceivingTracking = false, orderOnly = false,
+  entry, entryFilter, showReceivingTracking = false, orderOnly = false, editableFreeNames = false, priceLabel,
 }: Props) {
+  const freeLine = (line: InvoiceTableLine) => editableFreeNames && !(line.itemId > 0)
   const lineWarehouseMode = warehouseId == null
   const showReceivingColumns = kind === 'purchase' && mode !== 'simple' && !orderOnly
   /* أعمدة العرض الاختيارية — من زر «تخصيص الحقول»؛ إخفاؤها لا يغيّر أي حساب */
@@ -471,7 +480,7 @@ export function InvoiceLinesTable({
                 ? <><th className={`p-2 ${COL.qty}`} scope="col">المطلوب</th><th className={`p-2 ${COL.qty}`} scope="col">المستلم</th><th className={`p-2 ${COL.qty}`} scope="col">المرفوض</th></>
                 : <th className={`p-2 ${COL.qty}`} scope="col">الكمية</th>}
               {columns.unit && <th className={`p-2 ${COL.unit}`} scope="col">الوحدة</th>}
-              <th className={`p-2 ${COL.price}`} scope="col">{kind === 'sale' ? 'السعر' : 'سعر الشراء'}</th>
+              <th className={`p-2 ${COL.price}`} scope="col">{priceLabel ?? (kind === 'sale' ? 'السعر' : 'سعر الشراء')}</th>
               {kind === 'sale' && <th className={`p-2 ${COL.percent}`} scope="col">خصم %</th>}
 
               {kind === 'sale' && mode === 'profit' && canViewCost && <><th className={`p-2 ${COL.money}`} scope="col">التكلفة</th><th className={`p-2 ${COL.money}`} scope="col">الهامش</th></>}
@@ -524,12 +533,16 @@ export function InvoiceLinesTable({
                 <tr data-line-key={line.key} data-entry-row aria-selected={selectedKey === line.key} title={[warning?.message, belowCost ? 'بيع أقل من التكلفة — اعتماد مشرف مطلوب' : ''].filter(Boolean).join(' · ') || undefined} onClick={() => setSelectedKey(line.key)} onFocusCapture={() => setSelectedKey(line.key)} /* لا تظليل للسطر كله: التنبيه صار لوناً في الخلية المعنية وحدها (قرار المالك ⑩ي) */
                   className={`border-t border-slate-100 dark:border-slate-800 ${selectedKey === line.key ? 'invoice-line-selected' : ''}`}>
                   <td className={`p-2 font-mono text-[11px] font-black text-slate-400 ${COL.index}`}>{lineIndex + 1}</td>
-                  {columns.code && <td tabIndex={0} className={`p-2 font-mono text-[11px] font-bold text-slate-500 outline-none focus:ring-2 focus:ring-brand-500/40 ${COL.code}`} dir="ltr">{item?.sku || item?.barcodes?.[0] || item?.id}</td>}
+                  {columns.code && (freeLine(line)
+                    ? <td className={`p-1 align-middle ${COL.code}`}><input className={`${inputCls} invoice-cell-input font-mono text-[11px]`} type="text" dir="ltr" value={line.code ?? ''} placeholder="كود" aria-label={`كود ${line.nameAr || `البند ${lineIndex + 1}`}`} onChange={(event) => onPatch(line.key, { code: event.target.value })} onClick={(event) => event.stopPropagation()} /></td>
+                    : <td tabIndex={0} className={`p-2 font-mono text-[11px] font-bold text-slate-500 outline-none focus:ring-2 focus:ring-brand-500/40 ${COL.code}`} dir="ltr">{line.code || item?.sku || item?.barcodes?.[0] || item?.id}</td>)}
                   {/* اسم الصنف وحده في الخلية (قرار المالك ⑩ي): لا سطر فرعي ولا تحذير نصي —
                       التحذير صار لوناً داخل خلية الكمية/السعر ونصاً في تلميح السطر وشريط التدقيق. */}
                   <td className={`p-2 align-middle break-words ${COL.name}`} data-line-name-cell
                     onDoubleClick={() => openReplacePicker(line.key, line.nameAr || item?.nameAr || '')}>
-                    <b>{line.nameAr || item?.nameAr}</b>
+                    {freeLine(line)
+                      ? <input className={`${inputCls} invoice-cell-input font-bold`} type="text" value={line.nameAr ?? ''} placeholder="اسم البند الحرّ — وصف المادة/العمل" aria-label={`اسم البند ${lineIndex + 1}`} onChange={(event) => onPatch(line.key, { nameAr: event.target.value })} onClick={(event) => event.stopPropagation()} onDoubleClick={(event) => event.stopPropagation()} />
+                      : <b>{line.nameAr || item?.nameAr}</b>}
                     {kind === 'purchase' && item?.trackExpiry && (
                       <div className="flex flex-col gap-1">
                         <input type="date" className={`${inputCls} mt-1.5`} value={line.expiryDate ?? ''} onChange={(event) => onPatch(line.key, { expiryDate: event.target.value })} />
@@ -555,7 +568,9 @@ export function InvoiceLinesTable({
                     <td className={`num-cell p-1 align-middle ${COL.qty}`}><input className={`${inputCls} invoice-cell-input`} inputMode="decimal" type="text" min="0" value={draftValue(`qty:${line.key}`, line.qty)} onChange={(event) => updateDraft(`qty:${line.key}`, event.target.value, (value) => patchDecimal(line, 'qty', value))} onBlur={() => clearDraft(`qty:${line.key}`)} /></td>
                     <td className={`num-cell p-1 align-middle ${COL.qty}`}><input className={`${inputCls} invoice-cell-input`} inputMode="decimal" type="text" min="0" value={draftValue(`rejected:${line.key}`, line.rejectedQty ?? 0)} onChange={(event) => updateDraft(`rejected:${line.key}`, event.target.value, (value) => patchDecimal(line, 'rejectedQty', value))} onBlur={() => clearDraft(`rejected:${line.key}`)} /></td>
                   </> : <td className={`num-cell p-1 align-middle ${COL.qty}${qtyTone}`}><input className={`${inputCls} invoice-cell-input`} inputMode="decimal" type="text" min="0" value={draftValue(`qty:${line.key}`, line.qty || '')} onChange={(event) => updateDraft(`qty:${line.key}`, event.target.value, (value) => patchDecimal(line, 'qty', value))} onBlur={() => clearDraft(`qty:${line.key}`)} onKeyDown={(event) => { if (event.key !== 'Enter') return; event.preventDefault(); const priceCell = event.currentTarget.closest('tr')?.querySelector<HTMLInputElement>('.price-cell input'); priceCell?.focus(); priceCell?.select() }} /></td>}
-                  {columns.unit && <td className={`unit-cell p-1 align-middle ${COL.unit}`}>{item?.baseUnit || (item?.isService ? 'خدمة' : '—')}</td>}
+                  {columns.unit && (freeLine(line)
+                    ? <td className={`unit-cell p-1 align-middle ${COL.unit}`}><input className={`${inputCls} invoice-cell-input`} type="text" value={line.unitAr ?? ''} placeholder="وحدة" aria-label={`وحدة ${line.nameAr || `البند ${lineIndex + 1}`}`} onChange={(event) => onPatch(line.key, { unitAr: event.target.value })} onClick={(event) => event.stopPropagation()} /></td>
+                    : <td className={`unit-cell p-1 align-middle ${COL.unit}`}>{line.unitAr || item?.baseUnit || (item?.isService ? 'خدمة' : '—')}</td>)}
                   <td className={`num-cell price-cell p-1 align-middle ${COL.price}${priceTone}`}><input className={`${inputCls} invoice-cell-input`} inputMode="decimal" type="text" min="0" value={draftValue(`price:${line.key}`, line.unitPriceMinor ? line.unitPriceMinor / 10 ** currencyDecimals : '')} onChange={(event) => updateDraft(`price:${line.key}`, event.target.value, (value) => patchPrice(line, value), true)} onBlur={() => clearDraft(`price:${line.key}`)} onKeyDown={(event) => { if (event.key !== 'Enter') return; event.preventDefault(); const nextRow = event.currentTarget.closest('tr')?.nextElementSibling as HTMLTableRowElement | null; const nextQty = nextRow?.querySelector<HTMLInputElement>('.num-cell input'); if (nextQty) { nextQty.focus(); nextQty.select(); return } /* قرار المالك: Enter من السعر ينزل للسطر التالي **وينتظر الكتابة** ولا يفتح البحث تلقائياً */ const entryInput = event.currentTarget.closest('tbody')?.querySelector<HTMLInputElement>('.invoice-line-entry-cell input'); entryInput?.focus(); entryInput?.select() }} /></td>
                   {kind === 'sale' && <td className={`num-cell p-1 align-middle ${COL.percent}`}><input className={`${inputCls} invoice-cell-input`} inputMode="decimal" type="text" min="0" max="100" value={draftValue(`discount:${line.key}`, line.discountPercent ?? 0)} onChange={(event) => updateDraft(`discount:${line.key}`, event.target.value, (value) => patchPercent(line, 'discountPercent', value))} onBlur={() => clearDraft(`discount:${line.key}`)} /></td>}
 

@@ -73,6 +73,7 @@ const ContractingInvoicesPage = lazy(() => import('./ui/pages/ContractingInvoice
 const SaleReturnsPage = lazy(() => import('./ui/pages/SaleReturnsPage.tsx').then((module) => ({ default: module.SaleReturnsPage })))
 const ShiftsPage = lazy(() => import('./ui/pages/ShiftsPage.tsx').then((module) => ({ default: module.ShiftsPage })))
 const DeliveryTasksPage = lazy(() => import('./ui/pages/DeliveryTasksPage.tsx').then((module) => ({ default: module.DeliveryTasksPage })))
+const DeliveryNotesPage = lazy(() => import('./ui/pages/DeliveryNotesPage.tsx').then((module) => ({ default: module.DeliveryNotesPage })))
 const JournalPage = lazy(() => import('./ui/pages/JournalPage.tsx').then((module) => ({ default: module.JournalPage })))
 const CoaPage = lazy(() => import('./ui/pages/CoaPage.tsx').then((module) => ({ default: module.CoaPage })))
 const TrialBalancePage = lazy(() => import('./ui/pages/TrialBalancePage.tsx').then((module) => ({ default: module.TrialBalancePage })))
@@ -219,6 +220,7 @@ const APP_ROUTES = (<>
 <Route path="/parties/installments" element={<InstallmentsPage />} />
 <Route path="/maintenance/tickets" element={<MaintenancePage />} />
 <Route path="/sales/delivery-tasks" element={<DeliveryTasksPage />} />
+<Route path="/sales/delivery-notes" element={<DeliveryNotesPage />} />
 <Route path="/laundry/orders" element={<LaundryPage />} />
 <Route path="/bookings" element={<BookingsPage />} />
 <Route path="/rental/fleet" element={<EquipmentPage />} />

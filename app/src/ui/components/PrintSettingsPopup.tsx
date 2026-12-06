@@ -25,7 +25,7 @@ export function PrintSettingsPopup({ open, onClose, wide = false }: { open: bool
           data-print-settings-more
           onClick={() => { onClose(); nav('/settings/printing') }}
         >
-          <ArrowLeft size={12} /> المزيد من إعدادات الطباعة — القوالب والشعار والهوية كاملة
+          <ArrowLeft size={12} /> المزيد من إعدادات الطباعة — القوالب والشعار والهوية وخلفية الطباعة كاملة
         </button>
       </div>
     </Modal>

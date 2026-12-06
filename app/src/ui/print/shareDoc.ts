@@ -60,5 +60,6 @@ function docLabelToPrefix(docLabel: string): string {
   if (docLabel.includes('مرتجع')) return 'SRN'
   if (docLabel.includes('شراء')) return 'PUR'
   if (docLabel.includes('عرض') || docLabel.includes('مناقصة')) return 'QOT'
+  if (docLabel.includes('سند تسليم') || docLabel.includes('سندات تسليم')) return 'DN'
   return 'INV'
 }

@@ -1,0 +1,279 @@
+/**
+ * خلفية الطباعة في كل قسم (طلب المالك 2026-12-06): «أضيف خلفية بها العلامة المائية
+ * والترويسة والتذييل، ويمكن إضافة كل شيء بشكل منفصل… مثلا أضيف ترويسة وفي المقابل
+ * أخفي بيانات شركتي لأنها موجودة في الترويسة».
+ *
+ *  • النواة: `resolvePrintBackground` تُبقي الصور الصالحة فقط وقيماً ضمن حدودها،
+ *    والترويسة المصوَّرة تُخفي بيانات المنشأة افتراضياً، والتذييل يُخفي نصه.
+ *  • المخزن: مكتبة عناصر الطباعة (إضافة/إعادة تسمية/حذف/حد 60) والرفض لغير الصور.
+ *  • الطابعات: A4 يرسم الخلفية خلف المحتوى والترويسة/التذييل؛ الرول الحراري بلا خلفية
+ *    وبترويسة/تذييل مصغَّرين؛ وإخفاء الهوية/نص التذييل كما ضُبط.
+ *  • الواجهة: بطاقة «خلفية الطباعة» في إعدادات الطباعة (مستندات + تقارير)، الإدراج من
+ *    المكتبة والإزالة، وحالة الصور في الإعدادات السريعة داخل أي مستند.
+ */
+import { afterEach, describe, expect, it } from 'vitest'
+import { act, cleanup, fireEvent, render } from '@testing-library/react'
+import { MemoryRouter } from 'react-router-dom'
+import {
+  DEFAULT_RECEIPT_SETTINGS, PRINT_ASSET_KINDS, PRINT_ASSET_LIMITS, PRINT_ASSET_MAX_BYTES,
+  buildSimpleDocModel, clampPrintAssetNumber, resolvePrintBackground, validPrintAssetDataUrl, type ReceiptSettings,
+} from '../src/core/receipt.ts'
+import { printAssetNameFromFile } from '../src/ui/print/printAssetFile.ts'
+import { buildModelHtml } from '../src/ui/print/printDoc.ts'
+import { useAppStore } from '../src/stores/app.store.ts'
+import { PrintSettingsPage } from '../src/ui/pages/PrintSettingsPage.tsx'
+import { QuickPrintSettings } from '../src/ui/components/QuickPrintSettings.tsx'
+
+const initial = useAppStore.getState()
+const cur = { code: 'SAR', symbol: 'ر.س', decimals: 2 as const, name: '' }
+const PNG = 'data:image/png;base64,' + 'AAAA'.repeat(30)
+const JPEG = 'data:image/jpeg;base64,' + 'BBBB'.repeat(30)
+const WEBP = 'data:image/webp;base64,' + 'CCCC'.repeat(30)
+afterEach(() => { cleanup(); useAppStore.setState(initial, true) })
+
+const base = (): ReceiptSettings => ({
+  ...DEFAULT_RECEIPT_SETTINGS,
+  shopName: 'مؤسسة تحكم', identityPhone: '0112223344', headerLines: ['العنوان: الرياض'],
+  headerLineItems: [{ text: 'العنوان: الرياض', visible: true }], footerText: 'شكراً لزيارتكم', showFooter: true,
+})
+const model = (settings: ReceiptSettings) => buildSimpleDocModel({
+  docTitle: 'فاتورة ضريبية', invoiceNumber: 'S-1', refCode: 'S-1', dateIso: '2026-12-06', partyLabel: 'شركة الأمل', paymentLabel: 'نقدي',
+  rows: [{ nameAr: 'شاي', qty: 2, unitPriceMinor: 6000, totalMinor: 12000 }], totalMinor: 12000, paidMinor: 12000, settings,
+})
+
+describe('النواة — صلاحية الصور والحدود والتطبيع', () => {
+  it('validPrintAssetDataUrl: PNG/JPEG/WebP فقط بصيغة data وضمن 1.5 ميغابايت — لا svg ولا روابط', () => {
+    for (const ok of [PNG, JPEG, WEBP]) expect(validPrintAssetDataUrl(ok)).toBe(true)
+    expect(validPrintAssetDataUrl('data:image/svg+xml;base64,AAAA')).toBe(false)
+    expect(validPrintAssetDataUrl('https://example.com/head.png')).toBe(false)
+    expect(validPrintAssetDataUrl('')).toBe(false)
+    expect(validPrintAssetDataUrl(undefined)).toBe(false)
+    expect(validPrintAssetDataUrl('data:image/png;base64,' + 'A'.repeat(PRINT_ASSET_MAX_BYTES))).toBe(false)
+  })
+
+  it('clampPrintAssetNumber: ضمن المدى، وغير المنتهي يسقط للافتراضي', () => {
+    const { backgroundOpacity, headerImageHeightMm, footerImageHeightMm } = PRINT_ASSET_LIMITS
+    expect(clampPrintAssetNumber(0, backgroundOpacity)).toBe(5)
+    expect(clampPrintAssetNumber(250, backgroundOpacity)).toBe(100)
+    expect(clampPrintAssetNumber('40', backgroundOpacity)).toBe(40)
+    expect(clampPrintAssetNumber('abc', backgroundOpacity)).toBe(100)
+    expect(clampPrintAssetNumber(NaN, headerImageHeightMm)).toBe(40)
+    expect(clampPrintAssetNumber(10, headerImageHeightMm)).toBe(15)
+    expect(clampPrintAssetNumber(500, footerImageHeightMm)).toBe(60)
+    expect(clampPrintAssetNumber(undefined, footerImageHeightMm)).toBe(25)
+    expect(PRINT_ASSET_KINDS).toEqual(['background', 'header', 'footer'])
+  })
+
+  it('resolvePrintBackground: الصور غير الصالحة تُسقط، والقيم تُطبَّع، والإخفاء يتبع وجود الصورة', () => {
+    expect(resolvePrintBackground(undefined)).toEqual({
+      backgroundDataUrl: '', backgroundOpacity: 100, headerImageDataUrl: '', headerImageHeightMm: 40, headerImageHidesIdentity: false,
+      footerImageDataUrl: '', footerImageHeightMm: 25, footerImageHidesFooterText: false,
+    })
+    const layer = resolvePrintBackground({
+      backgroundDataUrl: PNG, backgroundOpacity: 300, headerImageDataUrl: 'https://x/h.png', headerImageHeightMm: 200,
+      footerImageDataUrl: WEBP, footerImageHeightMm: 1, footerImageHidesFooterText: true,
+    })
+    expect(layer.backgroundDataUrl).toBe(PNG)
+    expect(layer.backgroundOpacity).toBe(100)
+    expect(layer.headerImageDataUrl).toBe('')
+    expect(layer.headerImageHidesIdentity, 'بلا ترويسة مصوَّرة لا إخفاء').toBe(false)
+    expect(layer.footerImageDataUrl).toBe(WEBP)
+    expect(layer.footerImageHeightMm).toBe(8)
+    expect(layer.footerImageHidesFooterText).toBe(true)
+    /* الترويسة المصوَّرة تُخفي الهوية افتراضياً إلا إن عُطِّل ذلك صراحة */
+    expect(resolvePrintBackground({ headerImageDataUrl: JPEG }).headerImageHidesIdentity).toBe(true)
+    expect(resolvePrintBackground({ headerImageDataUrl: JPEG, headerImageHidesIdentity: false }).headerImageHidesIdentity).toBe(false)
+    expect(resolvePrintBackground({ headerImageDataUrl: JPEG, headerImageHidesIdentity: false }).headerImageHeightMm).toBe(40)
+    expect(resolvePrintBackground({ footerImageDataUrl: JPEG, footerImageHidesFooterText: false }).footerImageHidesFooterText).toBe(false)
+  })
+
+  it('printAssetNameFromFile: اسم الملف بلا امتداد، وإلا التسمية البديلة، وبحد 60 حرفاً', () => {
+    expect(printAssetNameFromFile({ name: 'ترويسة-الشركة.png' } as File, 'ترويسة')).toBe('ترويسة-الشركة')
+    expect(printAssetNameFromFile(undefined, 'ترويسة')).toBe('ترويسة')
+    expect(printAssetNameFromFile({ name: '' } as File, 'تذييل')).toBe('تذييل')
+    expect(printAssetNameFromFile({ name: 'x'.repeat(80) + '.jpg' } as File, 'خلفية')).toHaveLength(60)
+  })
+})
+
+describe('المخزن — مكتبة عناصر الطباعة', () => {
+  it('إضافة/إعادة تسمية/حذف، ورفض غير الصور والاسم الفارغ والنوع المجهول، والحد 60 عنصراً', () => {
+    const app = useAppStore.getState()
+    const asset = app.addPrintAsset({ kind: 'header', name: 'ترويسة الشركة', dataUrl: PNG })
+    expect(asset.id).toBeTruthy()
+    expect(useAppStore.getState().printAssets).toHaveLength(1)
+    expect(() => app.addPrintAsset({ kind: 'svg' as never, name: 'x', dataUrl: PNG })).toThrow('نوع عنصر الطباعة')
+    expect(() => app.addPrintAsset({ kind: 'header', name: '', dataUrl: PNG })).toThrow('اسم العنصر')
+    expect(() => app.addPrintAsset({ kind: 'header', name: 'x', dataUrl: 'data:image/svg+xml;base64,AA' })).toThrow('غير صالحة')
+    useAppStore.getState().renamePrintAsset(asset.id, '  الترويسة الرسمية  ')
+    expect(useAppStore.getState().printAssets[0].name).toBe('الترويسة الرسمية')
+    expect(() => useAppStore.getState().renamePrintAsset(asset.id, '   ')).toThrow('اسم العنصر')
+    useAppStore.getState().deletePrintAsset(asset.id)
+    expect(useAppStore.getState().printAssets).toHaveLength(0)
+    for (let i = 0; i < 65; i++) useAppStore.getState().addPrintAsset({ kind: 'footer', name: `تذييل ${i}`, dataUrl: JPEG })
+    expect(useAppStore.getState().printAssets).toHaveLength(60)
+    expect(useAppStore.getState().printAssets[0].name).toBe('تذييل 5')
+  })
+})
+
+describe('الطابعات — الخلفية خلف المحتوى، والترويسة/التذييل، والإخفاء', () => {
+  it('A4: بلا صور لا عناصر طبقة؛ وبها تُرسم الخلفية بشفافيتها والترويسة بارتفاعها وتُخفى الهوية', () => {
+    const plain = buildModelHtml(model(base()), cur, base(), 'a4')
+    expect(plain).not.toContain('data-print-background')
+    expect(plain).not.toContain('data-print-header-image')
+    expect(plain).not.toContain('data-print-footer-image')
+    expect(plain).toContain('مؤسسة تحكم')
+    expect(plain).toContain('العنوان: الرياض')
+    const s = base()
+    const layered: ReceiptSettings = {
+      ...s, backgroundDataUrl: PNG, backgroundOpacity: 35, headerImageDataUrl: JPEG, headerImageHeightMm: 55,
+      footerImageDataUrl: WEBP, footerImageHeightMm: 30, logoDataUrl: 'data:image/png;base64,' + 'DDDD'.repeat(30), showLogo: true,
+    }
+    const html = buildModelHtml(model(layered), cur, layered, 'a4')
+    expect(html).toContain('data-print-background')
+    expect(html).toMatch(/data-print-background style="opacity:0\.35"/)
+    expect(html).toContain(PNG)
+    expect(html).toMatch(/data-print-header-image><img[^>]*style="max-height:55mm"/)
+    expect(html).toContain(JPEG)
+    expect(html).toMatch(/data-print-footer-image><img[^>]*style="max-height:30mm"/)
+    expect(html).toContain(WEBP)
+    /* الترويسة المصوَّرة تحمل الهوية ⇒ الاسم وسطوره والشعار لا تُكرَّر */
+    expect(html, 'اسم المنشأة لم يُخفَ').not.toContain('مؤسسة تحكم')
+    expect(html, 'سطور الهوية لم تُخفَ').not.toContain('العنوان: الرياض')
+    expect(html, 'الشعار لم يُخفَ').not.toContain('DDDD')
+    /* ونص التذييل يُخفى لأنه داخل الصورة، أما تعطيل الإخفاء فيُظهرهما */
+    expect(html, 'نص التذييل لم يُخفَ').not.toContain('شكراً لزيارتكم')
+    const shown: ReceiptSettings = { ...layered, headerImageHidesIdentity: false, footerImageHidesFooterText: false }
+    const html2 = buildModelHtml(model(shown), cur, shown, 'a4')
+    expect(html2).toContain('مؤسسة تحكم')
+    expect(html2).toContain('العنوان: الرياض')
+    expect(html2).toContain('DDDD')
+    expect(html2).toContain('شكراً لزيارتكم')
+    /* الصورة غير الصالحة (رابط) لا تُرسم ولا تُخفي شيئاً */
+    const bad: ReceiptSettings = { ...s, headerImageDataUrl: 'https://x/h.png' }
+    const html3 = buildModelHtml(model(bad), cur, bad, 'a4')
+    expect(html3).not.toContain('data-print-header-image')
+    expect(html3).toContain('مؤسسة تحكم')
+  })
+
+  it('A5 والقوالب الأخرى والرول الحراري: الرول بلا خلفية صفحة وبترويسة/تذييل 0.7×', () => {
+    const s: ReceiptSettings = { ...base(), backgroundDataUrl: PNG, headerImageDataUrl: JPEG, headerImageHeightMm: 50, footerImageDataUrl: WEBP, footerImageHeightMm: 30 }
+    for (const template of ['a5', 'tax', 'compact', 'elegant'] as const) {
+      const html = buildModelHtml(model(s), cur, s, template as never)
+      expect(html, `قالب ${template} بلا خلفية`).toContain('data-print-background')
+      expect(html, `قالب ${template} بلا ترويسة`).toContain('data-print-header-image')
+    }
+    const thermal = buildModelHtml(model(s), cur, s, 'thermal')
+    expect(thermal, 'الرول الحراري لا يطبع خلفية صفحة').not.toContain('data-print-background')
+    expect(thermal).not.toContain(PNG)
+    expect(thermal).toContain('data-print-header-image')
+    /* رول 80: الارتفاع كما ضُبط؛ رول 58 (الضيق): 0.7× حتى لا تأكل الترويسة الصفحة */
+    expect(thermal).toMatch(/data-print-header-image><img[^>]*max-height:50mm/)
+    expect(thermal).toContain('data-print-footer-image')
+    expect(thermal).toMatch(/data-print-footer-image><img[^>]*max-height:30mm/)
+    const narrow = buildModelHtml(model(s), cur, { ...s, paperWidth: '58' }, 'thermal')
+    expect(narrow).toMatch(/data-print-header-image><img[^>]*max-height:35mm/)
+    expect(narrow).toMatch(/data-print-footer-image><img[^>]*max-height:21mm/)
+    expect(narrow).not.toContain('data-print-background')
+    expect(thermal, 'الهوية لم تُخفَ في الرول').not.toContain('مؤسسة تحكم')
+    expect(thermal, 'نص التذييل لم يُخفَ في الرول').not.toContain('شكراً لزيارتكم')
+  })
+})
+
+describe('الواجهة — بطاقة «خلفية الطباعة» والمكتبة والإعدادات السريعة', () => {
+  it('صفحة إعدادات الطباعة: المحرر للمستندات بمكتبة واحدة وثلاث خانات، وللتقارير بلا مكتبة', () => {
+    render(<MemoryRouter><PrintSettingsPage /></MemoryRouter>)
+    const section = document.querySelector('[data-print-background-section]')
+    expect(section, 'بطاقة خلفية الطباعة غائبة').toBeTruthy()
+    expect(document.querySelectorAll('[data-print-assets]'), 'المكتبة يجب أن تظهر مرة واحدة').toHaveLength(1)
+    expect(section!.querySelector('[data-print-background-editor="receipt"]'), 'محرر المستندات غائب').toBeTruthy()
+    expect(section!.querySelector('[data-print-background-editor="report"]'), 'محرر التقارير غائب').toBeTruthy()
+    for (const slot of PRINT_ASSET_KINDS) {
+      expect(section!.querySelectorAll(`[data-print-slot="${slot}"]`), `خانة ${slot}`).toHaveLength(2)
+    }
+    /* الخانات فارغة افتراضياً ⇒ التحكمات (الظهور/الارتفاع/الإخفاء) لا تظهر إلا بعد وضع صورة */
+    expect(section!.querySelector('[data-print-range="backgroundOpacity"]')).toBeNull()
+    expect(section!.querySelector('[data-print-range="headerImageHeightMm"]')).toBeNull()
+    expect(section!.querySelector('[data-print-toggle="headerImageHidesIdentity"]')).toBeNull()
+    expect(section!.querySelector('[data-print-toggle="footerImageHidesFooterText"]')).toBeNull()
+    for (const slot of PRINT_ASSET_KINDS) {
+      expect(section!.querySelector(`[data-print-slot="${slot}"] [data-print-slot-upload="${slot}"]`), `زر رفع ${slot}`).toBeTruthy()
+    }
+  })
+
+  it('الإدراج من المكتبة يضع الصورة في خانة القسم، والإزالة تفرغ الخانة وتبقي العنصر المحفوظ', () => {
+    useAppStore.getState().addPrintAsset({ kind: 'header', name: 'ترويسة الشركة', dataUrl: JPEG })
+    useAppStore.getState().addPrintAsset({ kind: 'background', name: 'علامة مائية', dataUrl: PNG })
+    render(<MemoryRouter><PrintSettingsPage /></MemoryRouter>)
+    const section0 = document.querySelector('[data-print-background-section]')!
+    expect(section0.querySelectorAll('[data-print-asset]')).toHaveLength(2)
+    /* الخلفية من قائمة خانة المستندات نفسها (من المكتبة…) */
+    const bgSelect = section0.querySelector('[data-print-background-editor="receipt"] [data-print-slot="background"] select') as HTMLSelectElement
+    fireEvent.change(bgSelect, { target: { value: useAppStore.getState().printAssets.find((a) => a.kind === 'background')!.id } })
+    expect(useAppStore.getState().receipt.backgroundDataUrl).toBe(PNG)
+    const section = document.querySelector('[data-print-background-section]')!
+    expect(section.querySelector('[data-print-range="backgroundOpacity"]'), 'مفتاح ظهور الخلفية لم يظهر بعد وضعها').toBeTruthy()
+    fireEvent.change(section.querySelector('[data-print-range="backgroundOpacity"]')!, { target: { value: '40' } })
+    expect(useAppStore.getState().receipt.backgroundOpacity).toBe(40)
+    fireEvent.click(section.querySelector('[data-print-slot="background"] [data-print-slot-remove="background"]')!)
+    expect(useAppStore.getState().receipt.backgroundDataUrl).toBe('')
+    expect(useAppStore.getState().printAssets, 'الإزالة من خانة لا تحذف من المكتبة').toHaveLength(2)
+    expect(section.querySelector('[data-print-range="backgroundOpacity"]'), 'مفتاح الظهور يختفي بإزالة الخلفية').toBeNull()
+    expect(section.querySelector('[data-print-asset]'), 'العنصر المحفوظ لا يظهر في المكتبة').toBeTruthy()
+    fireEvent.click(document.querySelector('[data-print-asset-insert]')!)
+    expect(useAppStore.getState().receipt.headerImageDataUrl).toBe(JPEG)
+    expect(section.querySelector('[data-print-slot="header"] [data-print-slot-preview="header"]'), 'معاينة الترويسة لم تظهر').toBeTruthy()
+    expect(section.querySelector('[data-print-toggle="headerImageHidesIdentity"]'), 'مفتاح إخفاء الهوية لم يظهر').toBeTruthy()
+    const toggle = section.querySelector('[data-print-toggle="headerImageHidesIdentity"]') as HTMLInputElement
+    expect(toggle.checked, 'الإخفاء مفعّل افتراضياً مع الترويسة').toBe(true)
+    fireEvent.click(toggle)
+    expect(useAppStore.getState().receipt.headerImageHidesIdentity).toBe(false)
+    expect(section.querySelector('[data-print-range="headerImageHeightMm"]'), 'مفتاح ارتفاع الترويسة').toBeTruthy()
+    fireEvent.change(section.querySelector('[data-print-range="headerImageHeightMm"]')!, { target: { value: '65' } })
+    expect(useAppStore.getState().receipt.headerImageHeightMm).toBe(65)
+    fireEvent.click(section.querySelector('[data-print-slot="header"] [data-print-slot-remove="header"]')!)
+    expect(useAppStore.getState().receipt.headerImageDataUrl).toBe('')
+    expect(useAppStore.getState().printAssets, 'الإزالة من خانة لا تحذف من المكتبة').toHaveLength(2)
+    /* خانة التقرير: إدراج من القائمة المنسدلة للمكتبة */
+    const reportSelect = section.querySelector('[data-print-background-editor="report"] [data-print-slot="header"] select') as HTMLSelectElement
+    expect(reportSelect.disabled, 'مكتبة الترويسات فارغة فالقائمة معطّلة').toBe(false)
+    fireEvent.change(reportSelect, { target: { value: useAppStore.getState().printAssets[0].id } })
+    expect(useAppStore.getState().reportPrint.headerImageDataUrl).toBe(JPEG)
+    /* التذييل في التقرير: من المكتبة ثم مفتاح الإخفاء والارتفاع */
+    let footerAssetId = ''
+    act(() => { footerAssetId = useAppStore.getState().addPrintAsset({ kind: 'footer', name: 'تذييل الشركة', dataUrl: WEBP }).id })
+    const reportFooterSelect = document.querySelector('[data-print-background-editor="report"] [data-print-slot="footer"] select') as HTMLSelectElement
+    expect(reportFooterSelect.disabled, 'قائمة المكتبة معطّلة رغم وجود تذييل محفوظ').toBe(false)
+    fireEvent.change(reportFooterSelect, { target: { value: footerAssetId } })
+    expect(useAppStore.getState().reportPrint.footerImageDataUrl).toBe(WEBP)
+    const footerToggle = document.querySelector('[data-print-background-editor="report"] [data-print-toggle="footerImageHidesFooterText"]') as HTMLInputElement
+    expect(footerToggle.checked, 'التذييل يُخفي نصه افتراضياً').toBe(true)
+    fireEvent.click(footerToggle)
+    expect(useAppStore.getState().reportPrint.footerImageHidesFooterText).toBe(false)
+    fireEvent.change(document.querySelector('[data-print-background-editor="report"] [data-print-range="footerImageHeightMm"]')!, { target: { value: '45' } })
+    expect(useAppStore.getState().reportPrint.footerImageHeightMm).toBe(45)
+    /* حذف من المكتبة لا يمسّ ما أُدرج فعلاً في القسم */
+    act(() => { fireEvent.click(document.querySelector(`[data-print-asset="${footerAssetId}"] button[aria-label^="حذف"]`)!) })
+    expect(useAppStore.getState().printAssets.some((a) => a.id === footerAssetId)).toBe(false)
+    expect(useAppStore.getState().reportPrint.footerImageDataUrl, 'حذف المكتبة مسّ ما أُدرج').toBe(WEBP)
+  })
+
+  it('الإعدادات السريعة داخل المستند (A4): حالة الصور الثلاث وإزالتها فوراً — والرول لا يعرضها', () => {
+    const view = render(<QuickPrintSettings wide />)
+    const strip = document.querySelector('[data-quick-printbg]')
+    expect(strip, 'شريط صور الطباعة غائب').toBeTruthy()
+    for (const slot of ['background', 'header', 'footer']) {
+      expect(strip!.querySelector(`[data-quick-printbg-slot="${slot}"]`)!.getAttribute('data-quick-printbg-set')).toBe('0')
+    }
+    view.unmount()
+    useAppStore.setState({ receipt: { ...useAppStore.getState().receipt, headerImageDataUrl: JPEG, footerImageDataUrl: WEBP } })
+    const view2 = render(<QuickPrintSettings wide />)
+    expect(document.querySelector('[data-quick-printbg-slot="header"]')!.getAttribute('data-quick-printbg-set')).toBe('1')
+    expect(document.querySelector('[data-quick-printbg-slot="background"]')!.getAttribute('data-quick-printbg-set')).toBe('0')
+    fireEvent.click(document.querySelector('[aria-label="إزالة الترويسة المصوَّرة"]')!)
+    expect(useAppStore.getState().receipt.headerImageDataUrl).toBe('')
+    expect(useAppStore.getState().receipt.footerImageDataUrl, 'إزالة الترويسة تمسّ التذييل').toBe(WEBP)
+    view2.unmount()
+    render(<QuickPrintSettings />)
+    expect(document.querySelector('[data-quick-printbg]'), 'شريط الصور يظهر في وضع الرول').toBeNull()
+  })
+})

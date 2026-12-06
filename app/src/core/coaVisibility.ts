@@ -174,6 +174,7 @@ export const MODULE_ROUTES: ModuleRoute[] = [
   { prefix: '/logistics', module: 'logistics' },
   { prefix: '/lab', module: 'lab' },
   { prefix: '/contracting/quotations' }, // مستند عام لكل الأنشطة، لا يفتح بقية المقاولات
+  { prefix: '/sales/delivery-notes' }, // سندات التسليم: مستند عام لكل الأنشطة (طلب المالك 2026-12-06)
   { prefix: '/contracting', module: 'contracting' },
   { prefix: '/clinic', module: 'clinic' },
   { prefix: '/cars', module: 'cars' },

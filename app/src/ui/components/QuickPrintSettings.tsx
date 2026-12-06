@@ -1,15 +1,25 @@
 /**
  * إعدادات الطباعة السريعة المشتركة (طلب المالك): نفس اللوحة تظهر داخل نافذة
  * المعاينة الحية وداخل نافذة «إعدادات الطباعة» المنبثقة من الفاتورة —
- * ورق · لون القالب · التذييل · مفاتيح الإظهار · نمط الفاتورة الكبيرة.
+ * ورق · لون القالب · التذييل · مفاتيح الإظهار · نمط الفاتورة الكبيرة · حالة صور
+ * الطباعة (خلفية/ترويسة/تذييل — رفعها من «إعدادات الطباعة ← خلفية الطباعة»،
+ * ومن هنا تُزال فوراً لتجربة الطباعة بلا صورة) — طلب المالك 2026-12-06: خلفية
+ * الطباعة متاحة من كل قسم يطبع مستنداً.
  * كل تغيير يُكتب في إعدادات الطباعة مباشرة، والمعاينة الحية تتحدث فوراً.
  */
 import { useAppStore } from '../../stores/app.store.ts'
 import { A4_STYLES, type PaperWidth } from '../../core/receipt.ts'
+import { usePrintBackgroundLayer } from './PrintBackgroundEditor.tsx'
 
 export function QuickPrintSettings({ wide = false }: { wide?: boolean }) {
   const receipt = useAppStore((s) => s.receipt)
   const updateReceipt = useAppStore((s) => s.updateReceipt)
+  const bg = usePrintBackgroundLayer('receipt')
+  const bgSlots = [
+    { key: 'background', label: 'الخلفية', set: bg.layer.backgroundDataUrl !== '', clear: { backgroundDataUrl: '' } },
+    { key: 'header', label: 'الترويسة', set: bg.layer.headerImageDataUrl !== '', clear: { headerImageDataUrl: '' } },
+    { key: 'footer', label: 'التذييل', set: bg.layer.footerImageDataUrl !== '', clear: { footerImageDataUrl: '' } },
+  ] as const
   return (
     <div className="thermal-preview-quick-body" dir="rtl">
       <div className="thermal-preview-quick-grid">
@@ -58,6 +68,21 @@ export function QuickPrintSettings({ wide = false }: { wide?: boolean }) {
           </label>
         ))}
       </div>
+      {wide && (
+        <div className="thermal-preview-quick-style thermal-preview-quick-bg" data-quick-printbg title="صور الطباعة (خلفية/ترويسة/تذييل) تُرفع من «المزيد من إعدادات الطباعة ← خلفية الطباعة» — ومن هنا تُزال فوراً لتجربة الطباعة بلا صورة">
+          <span>صور الطباعة</span>
+          <div className="flex flex-wrap items-center gap-1.5 mt-1">
+            {bgSlots.map((slot) => (
+              <span key={slot.key} className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-bold ${slot.set ? 'bg-brand-500/10 text-brand-700 dark:text-brand-300' : 'bg-slate-100 text-slate-400 dark:bg-slate-800'}`} data-quick-printbg-slot={slot.key} data-quick-printbg-set={slot.set ? '1' : '0'}>
+                {slot.label}: {slot.set ? 'مصوَّرة' : '—'}
+                {slot.set && (
+                  <button type="button" className="text-[11px] font-black text-rose-500 hover:text-rose-700" title={`إزالة ${slot.label} المصوَّرة من الطباعة`} aria-label={`إزالة ${slot.label} المصوَّرة`} onClick={() => bg.set(slot.clear)}>✕</button>
+                )}
+              </span>
+            ))}
+          </div>
+        </div>
+      )}
       {wide && (
         <label className="thermal-preview-quick-style">
           نمط الفاتورة الكبيرة

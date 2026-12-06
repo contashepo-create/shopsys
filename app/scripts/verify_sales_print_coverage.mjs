@@ -34,7 +34,8 @@ const FILES = [
 /* صفحات تطبع مستندات شراء/عروض/مناقصات — خارج نطاق رمز البيع بقرار المالك */
 /* وثيقة داخلية لا تُسلّم لعميل ولا تحمل رمزاً ضريبياً: تقرير X للوردية
    (معاينة وردية مفتوحة قبل إقفالها) — تُطبع من ShiftsPage بلا بيع ولا ضريبة. */
-const NON_SALES_FILES = ['PurchasesPage', 'PurchaseReturnsPage', 'PurchaseOrdersPage', 'QuotationsPage', 'AdvancedPurchaseInvoicePage', 'ContractingPages', 'ContractingDepthPages', 'ShiftsPage']
+/* سند التسليم (v1.0.70): مستند توثيقي بلا قيد ولا ضريبة ولا رمز — يرافق الفاتورة الضريبية ولا يحلّها. */
+const NON_SALES_FILES = ['PurchasesPage', 'PurchaseReturnsPage', 'PurchaseOrdersPage', 'QuotationsPage', 'AdvancedPurchaseInvoicePage', 'ContractingPages', 'ContractingDepthPages', 'ShiftsPage', 'DeliveryNotesPage']
 let pass = 0, fail = 0
 const ok = (cond, name) => { if (cond) pass++; else { fail++; console.error(`❌ ${name}`) } }
 

@@ -23,6 +23,7 @@ import { renderInvoiceA4Html } from '../print/printInvoiceA4.ts'
 import { useTaxBarcodeStamp } from '../hooks/useTaxBarcodeStamp.ts'
 import { computeTotals } from '../../core/pos.ts'
 import { Btn, Field, inputCls, useToast } from '../components/ui.tsx'
+import { PrintBackgroundEditor, PrintBackgroundHeading } from '../components/PrintBackgroundEditor.tsx'
 import { localIsoTimestamp, todayLocalIso } from '../../core/time.ts'
 
 /** فاتورة تجريبية للمعاينة والطباعة الاختبارية */
@@ -548,6 +549,19 @@ export function PrintSettingsPage() {
               </div>
             </div>
           )}
+        </div>
+
+        {/* خلفية الطباعة (طلب المالك 2026-12-06): خلفية · ترويسة · تذييل لكل قسم — تُضاف مرة وتُعاد من المكتبة */}
+        <div className="rounded-2xl bg-white dark:bg-card-dark border border-slate-200 dark:border-slate-800 p-5 space-y-4" data-print-background-section>
+          <PrintBackgroundHeading sub="ثلاث طبقات مستقلة لكل قسم: خلفية الصفحة · الترويسة المصوَّرة (تحلّ بيانات المنشأة) · التذييل المصوَّر — والعلامة المائية أعلاه. تُحفظ الصورة مرة في المكتبة وتُعاد في الفواتير والتقارير والخطابات." />
+          <div className="space-y-2">
+            <div className="text-[12.5px] font-extrabold text-slate-700 dark:text-slate-200">الفواتير والمستندات (حراري · A4 · A5) — عروض الأسعار وأوامر الشراء وسندات التسليم</div>
+            <PrintBackgroundEditor target="receipt" />
+          </div>
+          <div className="space-y-2 pt-2 border-t border-dashed border-slate-200 dark:border-slate-700">
+            <div className="text-[12.5px] font-extrabold text-slate-700 dark:text-slate-200">التقارير وكشوف الحساب (كل الأقسام)</div>
+            <PrintBackgroundEditor target="report" showLibrary={false} />
+          </div>
         </div>
 
         {/* عناصر الفاتورة إظهار/إخفاء */}
