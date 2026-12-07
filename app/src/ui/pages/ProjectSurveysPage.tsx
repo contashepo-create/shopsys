@@ -5,6 +5,8 @@ import { useDataStore } from '../../data/repo.ts'
 import { projectExtractFingerprint, ProjectCommitUnconfirmedError, withProjectExtractCommit } from '../../data/projectExtractCommit.ts'
 import { assertSurveyIntegrity, exactBilledQuantities } from '../../core/projectSurvey.ts'
 import { assertQuantityChangeLinks } from '../../core/projectExtractQuantity.ts'
+import { projectContractType, projectQuantityTolerancePercent, quantityCeilingMilli, CONTRACT_TYPE_LABELS } from '../../core/contracting.ts'
+import { QuantityExcessPanel, type QuantityExcessRow } from '../contracting/QuantityExcessPanel.tsx'
 import { effectivePermissionsFor, rolesWithOverrides } from '../../core/permissions.ts'
 import { getCountry } from '../../core/countries.ts'
 import { formatMinor } from '../../core/money.ts'
@@ -170,19 +172,36 @@ export function ProjectSurveysPage() {
     try { openPrintPreview({ html: build(), rebuild: build, wide: true, title: `كشف الحصر — ${project.code}` }) } catch (error) { toast.show((error as Error).message, 'error') }
   }
   const hasDifference = !!survey && !historyError && items.some(item => (survey.lines.find(line => line.boqItemId === item.id)?.cumulativeQty ?? 0) > (billed.get(item.id) ?? 0))
+  const tolerance = project ? projectQuantityTolerancePercent(project) : 0
+  /** الزيادة عن السقف (كمية العقد × (1 + الهامش)) — يُعرض لها أمر تغيير بخطوة واحدة؛ الضمن الهامش يُستخلص دون أمر. */
+  const excessRows: QuantityExcessRow[] = []
+  for (const item of project ? items : []) {
+    const raw = values[item.id]?.trim()
+    if (!raw || !Number.isFinite(Number(raw))) continue
+    const enteredMilli = Math.round(Number(raw) * 1000), ceilingMilli = quantityCeilingMilli(item.qty, tolerance)
+    if (enteredMilli > ceilingMilli) {
+      const excessQty = (enteredMilli - ceilingMilli) / 1000
+      excessRows.push({ item, excessQty, excessMinor: Math.round(Math.round(excessQty * 1000) * item.unitPriceMinor / 1000) })
+    }
+  }
   const netCloseoutMatches = !!survey && !!netHistory && netHistory.rows.some(row => row.netQty > 0) && netHistory.rows.every(row => (survey.lines.find(line => line.boqItemId === row.boqItemId)?.cumulativeQty ?? 0) === row.netQty)
   return <div className="space-y-4" data-project-surveys>
     <div className="flex items-center justify-between flex-wrap gap-3"><div><h1 className="text-xl font-black">حصر الأعمال للمشروعات</h1><p className="text-sm text-slate-500">حصر واحد تراكمي لكل مشروع؛ الحصر لا ينشئ قيداً أو فاتورة.</p></div><select aria-label="مشروع الحصر" value={projectId || ''} onChange={event => selectProject(Number(event.target.value))} className={`${inputCls} max-w-sm`}><option value="">اختر المشروع</option>{projects.map(row => <option key={row.id} value={row.id}>{row.code} — {row.nameAr}</option>)}</select></div>
     {!project && <p className="rounded-xl border p-5 text-slate-500">اختر المشروع لعرض العقد والحصر والمستخلصات.</p>}
     {project && <>
-      <div className="rounded-xl border p-3 text-sm flex flex-wrap gap-4"><b>{project.code} — {project.nameAr}</b><span>الجهة: {project.clientName || '—'}</span><span>المراجعة المحفوظة: {survey?.revisions.length ?? 'لا يوجد حصر بعد'}</span><span>{survey?.isFinal ? 'حصر ختامي' : 'حصر جاري'}</span></div>
+      <div className="rounded-xl border p-3 text-sm flex flex-wrap gap-4"><b>{project.code} — {project.nameAr}</b><span>الجهة: {project.clientName || '—'}</span><span>نوع العقد: <b>{CONTRACT_TYPE_LABELS[projectContractType(project)]}</b>{tolerance > 0 ? ` · هامش تجاوز ${tolerance}٪` : ''}</span><span>المراجعة المحفوظة: {survey?.revisions.length ?? 'لا يوجد حصر بعد'}</span><span>{survey?.isFinal ? 'حصر ختامي' : 'حصر جاري'}</span></div>
       {historyError && <p role="alert" className="rounded border border-amber-500/40 bg-amber-500/10 p-3 text-sm">{historyError} — لا تُعامل النسب التقديرية أو المبالغ الإجمالية ككميات مؤكدة.</p>}
       {!items.length && <p role="alert">أضف بنود جدول الكميات للمشروع أولاً.</p>}
       <div className="overflow-x-auto rounded-xl border"><table className="w-full text-sm"><thead className="bg-slate-100 dark:bg-slate-800"><tr>{['البند / الوحدة', 'كمية العقد', 'سعر الوحدة', 'المنفذ التراكمي', 'المستخلص', 'غير المستخلص', 'المتبقي من العقد'].map(text => <th key={text} className="p-2 text-right">{text}</th>)}</tr></thead><tbody>{items.map(item => {
         const entered = Number(values[item.id]), valid = values[item.id]?.trim() !== '' && Number.isFinite(entered)
         const extracted = billed.get(item.id) ?? 0
-        return <tr key={item.id} className="border-t"><td className="p-2">{item.code} — {item.descriptionAr} ({item.unit})</td><td className="p-2">{item.qty}</td><td className="p-2">{fmt(item.unitPriceMinor)}</td><td className="p-2"><input aria-label={`المنفذ للبند ${item.code}`} className="w-24 border rounded bg-transparent p-1" dir="ltr" inputMode="decimal" value={values[item.id] ?? ''} onChange={event => setValues({ ...values, [item.id]: event.target.value })} /></td><td className="p-2">{historyError ? '—' : extracted}</td><td className="p-2">{valid && !historyError ? Number((entered - extracted).toFixed(3)) : '—'}</td><td className="p-2">{valid ? Number((item.qty - entered).toFixed(3)) : '—'}</td></tr>
+        return <tr key={item.id} className="border-t"><td className="p-2">{item.code} — {item.descriptionAr} ({item.unit})</td><td className="p-2">{item.qty}</td><td className="p-2">{fmt(item.unitPriceMinor)}</td><td className="p-2"><input aria-label={`المنفذ للبند ${item.code}`} className="w-24 border rounded bg-transparent p-1" dir="ltr" inputMode="decimal" value={values[item.id] ?? ''} onChange={event => setValues({ ...values, [item.id]: event.target.value })} /></td><td className="p-2">{historyError ? '—' : extracted}</td><td className="p-2">{valid && !historyError ? Number((entered - extracted).toFixed(3)) : '—'}</td><td className={`p-2 ${valid && entered > item.qty ? 'font-bold text-orange-700' : ''}`}>{valid ? (entered > item.qty ? `زائد ${Number((entered - item.qty).toFixed(3))}${tolerance > 0 && entered * 1000 <= quantityCeilingMilli(item.qty, tolerance) ? ' (ضمن الهامش)' : ''}` : Number((item.qty - entered).toFixed(3))) : '—'}</td></tr>
       })}</tbody></table></div>
+      {project && <QuantityExcessPanel projectId={project.id} rows={excessRows} tolerancePercent={tolerance} date={measurementDate} fmt={fmt} notify={toast.show} testIdPrefix="survey-excess" onCreated={(_, slice, row) => {
+        // الأصل يُحصر بكامل كميته والشريحة الجديدة تأخذ الزائد (قيم مقترحة قابلة للتعديل)؛ والأمر غيّر بصمة المشروع — تُحدَّث وإلا رُفض الحفظ بعده
+        setValues(prev => ({ ...prev, [row.item.id]: String(row.item.qty), ...(slice ? { [slice.id]: String(row.excessQty) } : {}) }))
+        setBasis(projectExtractFingerprint(useDataStore.getState(), project.id))
+      }} />}
       <p className="text-xs text-slate-500">الكميات حتى ثلاثة منازل عشرية؛ لا تُجمع كميات بوحدات مختلفة. الحصر مستقل عن المستخلص؛ يتطلب تخفيض كمية محصورة سبباً موثقاً.</p>
       {(netHistory || netHistoryError) && <section className="rounded-xl border border-sky-400/40 p-3 space-y-2" aria-label="مراجعة صافي كميات الإشعارات">
         <h2 className="font-bold">مراجعة صافي الكميات بعد الإشعارات</h2>

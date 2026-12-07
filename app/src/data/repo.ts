@@ -144,7 +144,7 @@ import {
   type CustodyFile, type CustodyTx, type CustodySummary,
 } from '../core/custody.ts'
 import { isQuotationLostReason, normalizeDiscountPercent, quotationLineAllocations, quotationSnapshot, QUOTATION_LOST_REASON_LABELS, QUOTATION_STATUS_LABELS, QUOTATION_ACCEPTANCE_CHANNEL_LABELS, QUOTATION_SEND_CHANNEL_LABELS, type QuotationEvent, type QuotationSendChannel, type QuotationAcceptanceChannel, type QuotationLostReason } from '../core/contracting.ts'
-import { computeExtractLines, budgetVarianceReport, validateProject, validateRevenueRecognition, netFromInclusiveVat, computeExtractTotals, buildExtractEntry, buildProjectCostEntry, buildRetentionReleaseEntry, projectProfit, validateQuotation, quotationTotals, quotationLineNetMinor, QUOTATION_TRANSITIONS, type Project, type ProjectOperationalStatus, type RevenueRecognitionBasis, type LegacyCustomerReviewDocument, type LegacyCustomerReviewEvidence, type CostKind, type ExtractTotals, type ProjectProfit, type Quotation, type QuotationLine, type QuotationStatus,
+import { computeExtractLines, budgetVarianceReport, validateProject, validateRevenueRecognition, netFromInclusiveVat, validateContractTypeFields, projectQuantityTolerancePercent as projectQuantityTolerance, computeExtractTotals, type ContractType, buildExtractEntry, buildProjectCostEntry, buildRetentionReleaseEntry, projectProfit, validateQuotation, quotationTotals, quotationLineNetMinor, QUOTATION_TRANSITIONS, type Project, type ProjectOperationalStatus, type RevenueRecognitionBasis, type LegacyCustomerReviewDocument, type LegacyCustomerReviewEvidence, type CostKind, type ExtractTotals, type ProjectProfit, type Quotation, type QuotationLine, type QuotationStatus,
   validateBoqItem, boqItemTotal, effectiveContractValue,
   validateSubContract, buildSubCertificateEntry, buildSubPaymentEntry, buildSubRetentionReleaseEntry, buildSubAdvanceEntry,
   validateBond, buildBondIssueEntry, buildBondReleaseEntry, buildBondForfeitEntry, buildDailyWorkSettlementEntry, computeWip, type ExtractLineComputed, type ExtractLineInput, type ProjectBudgetLine, type BudgetVarianceRow,
@@ -3165,7 +3165,7 @@ interface DataState {
   updateProjectWithBoq: (args: { id: number; expectedFingerprint: string; changes: Parameters<DataState['updateProject']>[1]; sections: NonNullable<Project['boqSections']>; lines: (Omit<BoqItem, 'id' | 'projectId' | 'progressPercent'> & { id?: number })[] }) => Project
   /** §94-مراجعة: تعديل بيانات المشروع — قيمة العقد تُعدَّل فقط قبل أول مستخلص (بعده: أمر تغيير) */
   setProjectOperationalStatus: (args: { projectId: number; expected: ProjectOperationalStatus; status: ProjectOperationalStatus; reason: string }) => Project
-  updateProject: (id: number, changes: { nameAr?: string; clientName?: string; clientId?: number | null; contractValueMinor?: number; retentionPercent?: number; startDate?: string; contractNumber?: string; location?: string; expectedEndDate?: string; managerEmployeeId?: number | null; notes?: string; tags?: string[]; actualHandoverDate?: string | null; defectsLiabilityMonths?: number | null; revenueRecognition?: RevenueRecognitionBasis | null; revenueRecognitionEvidence?: string; contractGrossMinor?: number | null; contractVatPercent?: number | null }) => Project
+  updateProject: (id: number, changes: { nameAr?: string; clientName?: string; clientId?: number | null; contractValueMinor?: number; retentionPercent?: number; startDate?: string; contractNumber?: string; location?: string; expectedEndDate?: string; managerEmployeeId?: number | null; notes?: string; tags?: string[]; actualHandoverDate?: string | null; defectsLiabilityMonths?: number | null; revenueRecognition?: RevenueRecognitionBasis | null; revenueRecognitionEvidence?: string; contractGrossMinor?: number | null; contractVatPercent?: number | null; contractType?: ContractType | null; quantityTolerancePercent?: number | null }) => Project
   previewMissingProjectCustomerBackup: (projectId: number, backup: string) => { customer: Customer; backupShopName: string; backupDate: string; backupChecksum: string; scopeName: string; balanceMinor: number; statement: StatementRow[]; fingerprint: string }
   restoreMissingProjectCustomerBackup: (args: { projectId: number; backup: string; fingerprint: string; reason: string; confirmed: boolean }) => void
   previewLegacyProjectCustomer: (projectId: number, customerId: number) => { dueMinor: number; extractCount: number; previousCustomerId: number | null; balanceBeforeMinor: number; balanceAfterMinor: number; documents: LegacyCustomerReviewDocument[]; evidence: LegacyCustomerReviewEvidence[]; fingerprint: string }
@@ -7012,6 +7012,12 @@ function assertProjectOperationalRunning(project: Project): void {
  * للضريبة تُفكّ مرة واحدة عند الإدخال — contractValueMinor هو الصافي دائماً، وكل
  * ما يخالف ذلك (إجمالي لا يطابق الصافي×النسبة، أو نسبة بلا إجمالي) يُرفض لا يُصحَّح.
  */
+/** سقف قيمة المستخلصات المتراكمة: العقد الفعلي، ويتسع بنسبة هامش إعادة القياس للعقد القياسي (الكميات تقديرية). */
+function contractExtractValueCeiling(project: Pick<Project, 'contractType' | 'quantityTolerancePercent'>, effective: number): { ceiling: number; tolerance: number } {
+  const tolerance = projectQuantityTolerance(project)
+  return { ceiling: tolerance > 0 ? Math.round((effective * (100 + tolerance)) / 100) : effective, tolerance }
+}
+
 function validateContractRecognitionFields(p: Pick<Project, 'contractValueMinor' | 'revenueRecognition' | 'revenueRecognitionEvidence' | 'contractGrossMinor' | 'contractVatPercent'>): string[] {
   const errors = validateRevenueRecognition({ basis: p.revenueRecognition, evidence: p.revenueRecognitionEvidence })
   const gross = p.contractGrossMinor ?? null, percent = p.contractVatPercent ?? null
@@ -7027,6 +7033,7 @@ function prepareNewProject(state: DataState, p: Omit<Project, 'id' | 'code' | 's
   if ('customerContactHistory' in p || 'operationalStatus' in p || 'operationalStatusHistory' in p) throw new Error('لا يمكن إدخال سجل تاريخي أو حالة تشغيلية يدوياً عند إنشاء المشروع')
   const errors = validateProject(p)
   errors.push(...validateContractRecognitionFields(p))
+  errors.push(...validateContractTypeFields(p))
   if (p.boqSections && (p.boqSections.some(section => !section.id?.trim() || !section.nameAr?.trim()) || new Set(p.boqSections.map(section => section.id)).size !== p.boqSections.length)) errors.push('أسماء ومعرّفات أقسام المشروع مطلوبة وفريدة')
   if (errors.length) throw new Error(errors.join(' — '))
   // الربط بالعميل إداري بحت (أمر التعديل): يُتحقق من وجوده فقط — لا قيد ولا ذمة
@@ -17552,7 +17559,7 @@ export const useRawDataStore = create<DataState>()(
         const billed = new Map(exactBilledQuantities(items, history).map(line => [line.boqItemId, line.cumulativeQty]))
         const lines = survey.lines.filter(line => line.cumulativeQty > (billed.get(line.boqItemId) ?? 0)).map(line => ({ boqItemId: line.boqItemId, cumulativeQty: line.cumulativeQty }))
         if (!lines.length) throw new Error('لا توجد كمية محصورة غير مستخلصة — لا تُنشأ فاتورة صفرية')
-        computeQuantityExtractLines(lines, items, history)
+        computeQuantityExtractLines(lines, items, history, false, projectQuantityTolerance(project))
         const drafts = state.projectExtractDrafts.filter(row => row.projectId === projectId)
         if (drafts.length > 1 || (drafts.length && !scoped.projectExtractDrafts.some(row => row.id === drafts[0].id))) throw new Error('مسودة المشروع غير فريدة أو تابعة لفرع آخر — راجع البيانات')
         const previous = drafts[0]
@@ -17764,7 +17771,7 @@ export const useRawDataStore = create<DataState>()(
           assertNoProjectFinancialReferences(state, id)
           if (oldItems.length && !lines.length) throw new Error('لا يمكن تفريغ جدول الكميات بالكامل')
         }
-        const projectKeys = new Set(['nameAr', 'clientName', 'clientId', 'contractValueMinor', 'retentionPercent', 'startDate', 'contractNumber', 'location', 'expectedEndDate', 'managerEmployeeId', 'notes', 'tags', 'actualHandoverDate', 'defectsLiabilityMonths', 'revenueRecognition', 'revenueRecognitionEvidence', 'contractGrossMinor', 'contractVatPercent'])
+        const projectKeys = new Set(['nameAr', 'clientName', 'clientId', 'contractValueMinor', 'retentionPercent', 'startDate', 'contractNumber', 'location', 'expectedEndDate', 'managerEmployeeId', 'notes', 'tags', 'actualHandoverDate', 'defectsLiabilityMonths', 'revenueRecognition', 'revenueRecognitionEvidence', 'contractGrossMinor', 'contractVatPercent', 'contractType', 'quantityTolerancePercent'])
         if (!changes || Reflect.ownKeys(changes).some(key => typeof key !== 'string' || !projectKeys.has(key))) throw new Error('حقل تعديل مشروع غير مسموح')
         const hasExtracts = state.projectExtracts.some(row => row.projectId === id)
         if (changes.retentionPercent !== undefined && changes.retentionPercent !== project.retentionPercent && state.projectExtracts.some(row => row.projectId === id && row.isFinal)) throw new Error('صدر مستخلص ختامي — لا تتغير نسبة المحتجز قبل مراجعة إعادة الفتح')
@@ -17803,6 +17810,7 @@ export const useRawDataStore = create<DataState>()(
         const updated: Project = { ...project, ...changes, contractValueMinor: newValue, ...(nextGross !== undefined ? { contractGrossMinor: nextGross } : {}), boqSections: sections }
         const errors = validateProject(updated)
         errors.push(...validateContractRecognitionFields(updated))
+        errors.push(...validateContractTypeFields(updated))
         if (!Number.isFinite(updated.retentionPercent)) errors.push('نسبة المحتجز غير صالحة')
         if (updated.defectsLiabilityMonths != null && (!Number.isSafeInteger(updated.defectsLiabilityMonths) || updated.defectsLiabilityMonths < 0)) errors.push('فترة الضمان غير صالحة')
         if (errors.length) throw new Error(errors.join(' — '))
@@ -17817,7 +17825,7 @@ export const useRawDataStore = create<DataState>()(
       updateProject: (id, changes) => {
         const state = get()
         if (!changes || typeof changes !== 'object' || Object.prototype.hasOwnProperty.call(changes, 'customerContactHistory')) throw new Error('لا يمكن تعديل سجل تواصل المشروع التاريخي مباشرة')
-        const projectKeys = new Set(['nameAr', 'clientName', 'clientId', 'contractValueMinor', 'retentionPercent', 'startDate', 'contractNumber', 'location', 'expectedEndDate', 'managerEmployeeId', 'notes', 'tags', 'actualHandoverDate', 'defectsLiabilityMonths', 'revenueRecognition', 'revenueRecognitionEvidence', 'contractGrossMinor', 'contractVatPercent'])
+        const projectKeys = new Set(['nameAr', 'clientName', 'clientId', 'contractValueMinor', 'retentionPercent', 'startDate', 'contractNumber', 'location', 'expectedEndDate', 'managerEmployeeId', 'notes', 'tags', 'actualHandoverDate', 'defectsLiabilityMonths', 'revenueRecognition', 'revenueRecognitionEvidence', 'contractGrossMinor', 'contractVatPercent', 'contractType', 'quantityTolerancePercent'])
         if (Reflect.ownKeys(changes).some(key => typeof key !== 'string' || !projectKeys.has(key))) throw new Error('حقل تعديل مشروع غير مسموح')
         const project = state.projects.find((p2) => p2.id === id)
         if (!project) throw new Error('المشروع غير موجود')
@@ -17836,6 +17844,7 @@ export const useRawDataStore = create<DataState>()(
         const merged: Project = { ...project, ...changes }
         const errors = validateProject(merged)
         errors.push(...validateContractRecognitionFields(merged))
+        errors.push(...validateContractTypeFields(merged))
         if (errors.length) throw new Error(errors.join(' — '))
         if (merged.clientId != null && !state.customers.find((c) => c.id === merged.clientId)) throw new Error('العميل المربوط غير موجود')
         if ((merged.clientId ?? null) !== (project.clientId ?? null)) merged.customerContactHistory = appendCustomerContact(project.customerContactHistory, state.customers.find(row => row.id === merged.clientId), state)
@@ -19153,14 +19162,16 @@ export const useRawDataStore = create<DataState>()(
           const claimed = state.projectExtracts
             .filter((e) => e.projectId === project.id && e.id !== (excludeExtractId ?? -1))
             .reduce((a, e) => a + e.totals.grossMinor, 0)
-          if (claimed + newGross > effective) {
-            throw new Error(`المستخلصات (${fmtMinorPlain(claimed + newGross)}) ستتجاوز قيمة العقد الفعلية (${fmtMinorPlain(effective)}) — المتبقي ${fmtMinorPlain(effective - claimed)}؛ اعتمد أمر تغيير بالفارق أولاً أو خفّض قيمة المستخلص`)
+          // العقد القياسي بهامش إعادة قياس: سقف القيمة يتسع بنسبة الهامش نفسها (الكميات تقديرية)؛ المقطوعي بلا هامش
+          const { ceiling, tolerance } = contractExtractValueCeiling(project, effective)
+          if (claimed + newGross > ceiling) {
+            throw new Error(`المستخلصات (${fmtMinorPlain(claimed + newGross)}) ستتجاوز قيمة العقد الفعلية${tolerance > 0 ? ` مع هامش ${tolerance}٪` : ''} (${fmtMinorPlain(ceiling)}) — المتبقي ${fmtMinorPlain(ceiling - claimed)}؛ اعتمد أمر تغيير بالفارق أولاً أو خفّض قيمة المستخلص`)
           }
           const projectInvoices = state.sales.filter(invoice => invoice.projectId === project.id)
           const invoiceIds = new Set(projectInvoices.map(invoice => invoice.id))
           assertQuantityCreditBillingBasis(state, project.id)
           const billing = computeProjectBillingGuard({ contractValueMinor: project.contractValueMinor, changeOrders: state.changeOrders.filter(order => order.projectId === project.id), extracts: state.projectExtracts.filter(row => row.projectId === project.id), saleInvoices: projectInvoices, saleReturns: state.saleReturns.filter(row => invoiceIds.has(row.saleId)) })
-          if (!Number.isSafeInteger(billing.extraInvoicedNetMinor) || billing.extraInvoicedNetMinor < 0 || claimed + newGross + billing.extraInvoicedNetMinor > effective) throw new Error('المستخلص مع فواتير المشروع الإضافية يتجاوز قيمة العقد — راجع الفواتير أو اعتمد أمر تغيير أولاً')
+          if (!Number.isSafeInteger(billing.extraInvoicedNetMinor) || billing.extraInvoicedNetMinor < 0 || claimed + newGross + billing.extraInvoicedNetMinor > ceiling) throw new Error(`المستخلص مع فواتير المشروع الإضافية يتجاوز قيمة العقد${tolerance > 0 ? ` مع هامش ${tolerance}٪` : ''} — راجع الفواتير أو اعتمد أمر تغيير أولاً`)
           if (!Number.isSafeInteger(effective) || !Number.isSafeInteger(claimed + newGross)) throw new Error('قيمة العقد أو المستخلصات غير آمنة — راجع البيانات')
           if (args.isFinal && state.projectExtracts.some(e => e.projectId === project.id && (e.refundedMinor ?? 0) > 0)) throw new Error('يوجد مرتجع مستخلص سابق — راجع تسوية العقد قبل المستخلص الختامي')
           if (args.isFinal && claimed + newGross !== effective) throw new Error(`المستخلص الختامي يتطلب مساواة إجمالي المستخلصات لقيمة العقد الفعلية؛ الفرق ${fmtMinorPlain(effective - claimed - newGross)} — راجع كميات العقد وأوامر التغيير`)
@@ -19193,7 +19204,7 @@ export const useRawDataStore = create<DataState>()(
             }
           }
           assertProjectExtractRefundIntegrity(prior, journal)
-          const r = computeQuantityExtractLines(args.extractQtyLines, state.boqItems.filter(b => b.projectId === project.id), prior, args.acceptEstimatedPrior)
+          const r = computeQuantityExtractLines(args.extractQtyLines, state.boqItems.filter(b => b.projectId === project.id), prior, args.acceptEstimatedPrior, projectQuantityTolerance(project))
           extractLinesComputed = r.computed
           gross = r.grossMinor
         } else if (args.extractLines && args.extractLines.length > 0) {
@@ -19381,7 +19392,7 @@ export const useRawDataStore = create<DataState>()(
             assertProjectExtractRefundIntegrity(prior, journal)
           }
           const r = args.extractQtyLines?.length
-            ? computeQuantityExtractLines(args.extractQtyLines, boqAfterRevert.filter(b => b.projectId === project.id), state.projectExtracts.filter(e => e.projectId === project.id && e.id < extract.id), args.acceptEstimatedPrior)
+            ? computeQuantityExtractLines(args.extractQtyLines, boqAfterRevert.filter(b => b.projectId === project.id), state.projectExtracts.filter(e => e.projectId === project.id && e.id < extract.id), args.acceptEstimatedPrior, projectQuantityTolerance(project))
             : computeExtractLines(args.extractLines!, boqAfterRevert.filter((b) => b.projectId === project.id))
           extractLinesComputed = r.computed
           gross = r.grossMinor
@@ -19395,14 +19406,15 @@ export const useRawDataStore = create<DataState>()(
           const claimed = state.projectExtracts
             .filter((e) => e.projectId === project.id && e.id !== extract.id)
             .reduce((a, e) => a + e.totals.grossMinor, 0)
-          if (claimed + gross > effective) {
-            throw new Error(`بعد التعديل سيتجاوز المتراكم (${fmtMinorPlain(claimed + gross)}) قيمة العقد الفعلية (${fmtMinorPlain(effective)}) — المتبقي ${fmtMinorPlain(effective - claimed)}؛ اعتمد أمر تغيير أو خفّض القيمة`)
+          const { ceiling, tolerance } = contractExtractValueCeiling(project, effective)
+          if (claimed + gross > ceiling) {
+            throw new Error(`بعد التعديل سيتجاوز المتراكم (${fmtMinorPlain(claimed + gross)}) قيمة العقد الفعلية${tolerance > 0 ? ` مع هامش ${tolerance}٪` : ''} (${fmtMinorPlain(ceiling)}) — المتبقي ${fmtMinorPlain(ceiling - claimed)}؛ اعتمد أمر تغيير أو خفّض القيمة`)
           }
           const projectInvoices = state.sales.filter(invoice => invoice.projectId === project.id)
           const invoiceIds = new Set(projectInvoices.map(invoice => invoice.id))
           assertQuantityCreditBillingBasis(state, project.id)
           const billing = computeProjectBillingGuard({ contractValueMinor: project.contractValueMinor, changeOrders: state.changeOrders.filter(order => order.projectId === project.id), extracts: state.projectExtracts.filter(row => row.projectId === project.id), saleInvoices: projectInvoices, saleReturns: state.saleReturns.filter(row => invoiceIds.has(row.saleId)) })
-          if (!Number.isSafeInteger(billing.extraInvoicedNetMinor) || billing.extraInvoicedNetMinor < 0 || claimed + gross + billing.extraInvoicedNetMinor > effective) throw new Error('المستخلص مع فواتير المشروع الإضافية يتجاوز قيمة العقد — راجع الفواتير أو اعتمد أمر تغيير أولاً')
+          if (!Number.isSafeInteger(billing.extraInvoicedNetMinor) || billing.extraInvoicedNetMinor < 0 || claimed + gross + billing.extraInvoicedNetMinor > ceiling) throw new Error(`المستخلص مع فواتير المشروع الإضافية يتجاوز قيمة العقد${tolerance > 0 ? ` مع هامش ${tolerance}٪` : ''} — راجع الفواتير أو اعتمد أمر تغيير أولاً`)
           if (!Number.isSafeInteger(effective) || !Number.isSafeInteger(claimed + gross)) throw new Error('قيمة العقد أو المستخلصات غير آمنة — راجع البيانات')
           const hasFinal = isFinal || state.projectExtracts.some(e => e.projectId === project.id && e.id !== extract.id && e.isFinal)
           if (hasFinal && state.projectExtracts.some(e => e.projectId === project.id && (e.refundedMinor ?? 0) > 0)) throw new Error('يوجد مرتجع مستخلص سابق — راجع تسوية العقد قبل المستخلص الختامي')
@@ -20396,6 +20408,7 @@ export const useRawDataStore = create<DataState>()(
         if (!args.titleAr.trim()) throw new Error('عنوان أمر التغيير مطلوب')
         if (!Number.isSafeInteger(args.amountMinor) || args.amountMinor === 0) throw new Error('قيمة أمر التغيير لا تكون صفراً')
         let quantityChange: ChangeOrder['quantityChange']
+        if (args.quantityChange && project.contractType === 'lump_sum') throw new Error('العقد المقطوعي لا تُغيَّر كمياته — سجّل أمر التغيير بالقيمة لنطاق جديد')
         if (args.quantityChange) {
           const scoped = getBranchScopedDataState(state)
           if (!scoped.projects.some(p => p.id === project.id) || state.projects.filter(p => p.id === project.id).length !== 1) throw new Error('المشروع غير موجود أو غير فريد في الفرع الحالي')

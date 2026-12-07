@@ -83,6 +83,59 @@ export interface Project {
   contractGrossMinor?: number | null
   /** نسبة الضريبة التي فُكّت من القيمة الشاملة؛ contractValueMinor هو الصافي دائماً. */
   contractVatPercent?: number | null
+  /**
+   * نوع العقد (2026-12-07): كيف تُقاس الأعمال وتُفوَّط. غيابه = قياسي (السلوك التاريخي).
+   * انظر ContractType.
+   */
+  contractType?: ContractType | null
+  /**
+   * هامش تجاوز كميات العقد المسموح استخلاصه دون أمر تغيير (٪، 0–50) — للعقد القياسي
+   * فقط؛ الكميات في BOQ تقديرية ويُعاد قياسها. المقطوعية لا تُسعَّر بالكميات ⇒ 0.
+   */
+  quantityTolerancePercent?: number | null
+}
+
+/**
+ * نوع العقد — يحدد كيف تُقاس الأعمال وتُفوَّط (سد فجوة «أنواع العقود» 2026-12-07):
+ * • unit_rate  قياسي / إعادة قياس: كميات BOQ تقديرية؛ يُحصر المنفَّذ ويُفوَّط بسعر
+ *   الوحدة. يُسمح بتجاوز كمية العقد حتى quantityTolerancePercent دون أمر تغيير
+ *   (ممارسة FIDIC والعقود الحكومية: «الكميات تقديرية»)، وفوق الهامش يلزم أمر تغيير
+ *   معتمد. المستخلص بالكميات هو الطبيعي، وبالنسب متاح.
+ * • lump_sum  مقطوعية: القيمة ثابتة؛ يُقاس التقدم بنسبة الإنجاز ولا يُعاد تسعير
+ *   الكميات. المستخلص بالنسب فقط؛ أوامر تغيير الكمية غير متاحة (نطاق جديد بقيمة فقط).
+ * غياب الحقل = قياسي — لا يُخمَّن لنفسه نوع آخر.
+ */
+export type ContractType = 'unit_rate' | 'lump_sum'
+export const CONTRACT_TYPE_LABELS: Record<ContractType, string> = {
+  unit_rate: 'قياسي (إعادة قياس)',
+  lump_sum: 'مقطوعية',
+}
+export const QUANTITY_TOLERANCE_MAX_PERCENT = 50
+
+/** تحقق حقلي نوع العقد وهامش الكميات — يُستدعى من الإنشاء/التعديل/تعديل البنود. */
+export function validateContractTypeFields(p: Pick<Project, 'contractType' | 'quantityTolerancePercent'>): string[] {
+  const errors: string[] = []
+  if (p.contractType != null && p.contractType !== 'unit_rate' && p.contractType !== 'lump_sum') errors.push('نوع العقد غير معروف')
+  const tol = p.quantityTolerancePercent ?? 0
+  if (!Number.isInteger(tol) || tol < 0 || tol > QUANTITY_TOLERANCE_MAX_PERCENT) errors.push(`هامش تجاوز الكميات بين 0 و${QUANTITY_TOLERANCE_MAX_PERCENT}٪`)
+  if (p.contractType === 'lump_sum' && tol !== 0) errors.push('العقد المقطوعي لا يُسعَّر بالكميات — اترك هامش التجاوز صفراً')
+  return errors
+}
+
+/** نوع العقد الفعلي: الغياب يعني قياسياً (سلوك تاريخي) — دالة قراءة لا تخمين نوع آخر. */
+export function projectContractType(p: Pick<Project, 'contractType'>): ContractType {
+  return p.contractType ?? 'unit_rate'
+}
+
+/** هامش تجاوز الكميات الفعلي للمشروع: القياسي فقط؛ المقطوعي صفر دائماً (لا يُسعَّر بالكميات). */
+export function projectQuantityTolerancePercent(p: Pick<Project, 'contractType' | 'quantityTolerancePercent'>): number {
+  return projectContractType(p) === 'unit_rate' ? (p.quantityTolerancePercent ?? 0) : 0
+}
+
+/** سقف الكمية التراكمية (بالملّي) المسموح استخلاصه لبند دون أمر تغيير: كمية العقد × (1 + الهامش). */
+export function quantityCeilingMilli(contractQty: number, tolerancePercent: number | null | undefined): number {
+  const tol = tolerancePercent ?? 0
+  return Math.round(contractQty * 1000 * (100 + tol) / 100)
 }
 
 export function validateProject(p: Pick<Project, 'nameAr' | 'contractValueMinor' | 'retentionPercent'>): string[] {
@@ -218,6 +271,8 @@ export function assertProjectContractFieldsSafe(snapshot: Record<string, unknown
       if (netFromInclusiveVat(gross, percent) !== project.contractValueMinor) throw new Error('قيمة العقد (الصافي) لا تطابق القيمة الشاملة بعد فك الضريبة — لقطة غير متطابقة')
     }
     if (project.revenueRecognition != null && (project.revenueRecognition !== 'over_time' && project.revenueRecognition !== 'point_in_time')) throw new Error('أساس الاعتراف بالإيراد غير صالح — لقطة غير متطابقة')
+    const typeErrors = validateContractTypeFields(project as unknown as Pick<Project, 'contractType' | 'quantityTolerancePercent'>)
+    if (typeErrors.length) throw new Error(`${typeErrors[0]} — لقطة غير متطابقة`)
     if (project.revenueRecognition != null && (typeof project.revenueRecognitionEvidence !== 'string' || !project.revenueRecognitionEvidence.trim())) throw new Error('أساس الاعتراف بالإيراد بلا دليل من العقد — لقطة غير متطابقة')
   }
 }
@@ -509,6 +564,8 @@ export interface ProjectReportCard extends ProjectProfit {
   advancesRemainingMinor: Minor
   /** البند 5 (IFRS 15): مركز العقد وفق الأساس التعاقدي — عرض إفصاح لا يُرحّل. */
   contractPosition: ContractPosition
+  /** الحساب الختامي: العقد الفعلي × المنفَّذ × غير المنفَّذ/الزائد — قراءة لا تُرحّل. */
+  finalAccount: ProjectFinalAccount
 }
 
 export function projectReportCard(
@@ -541,6 +598,14 @@ export function projectReportCard(
       project: { ...project, contractEffectiveMinor: effectiveContractValue(project.contractValueMinor, orders) },
       billedNetMinor: base.extractedMinor,
       extractsCount: extracts.length,
+    }),
+    finalAccount: finalAccountStatement({
+      contractOriginalMinor: project.contractValueMinor,
+      contractEffectiveMinor: effectiveContractValue(project.contractValueMinor, orders),
+      executedNetMinor: base.extractedMinor,
+      retentionHeldMinor: base.retentionHeldMinor,
+      retentionReleasedMinor: releasedRetentionMinor,
+      advancesRemainingMinor: received - recovered,
     }),
   }
 }
@@ -1072,6 +1137,64 @@ export const CHANGE_ORDER_STATUS_LABELS: Record<ChangeOrderStatus, { nameAr: str
 export function effectiveContractValue(baseMinor: Minor, orders: readonly ChangeOrder[]): Minor {
   // «مُستخلَص» = معتمد سبق فوترته — يبقى ضمن قيمة العقد الفعلية
   return baseMinor + orders.filter((o) => o.status === 'approved' || o.status === 'invoiced').reduce((a, o) => a + o.amountMinor, 0)
+}
+
+/* ─── الحساب الختامي (Final Account) — سد فجوة «الحساب الختامي كوثيقة» 2026-12-07 ───
+   يجيب عمّا يسأله المقاول والعميل عند الإقفال: ما قيمة العقد النهائية بأوامر التغيير،
+   وما الذي نُفِّذ فعلًا، وما الذي لم يُنفَّذ (نقص الكميات) أو تجاوز العقد (زيادة
+   بلا أمر تغيير)، وكم المحتجز القائم، وكم بقي من الدفعات المقدمة. **قراءة فقط** —
+   لا قيد ولا تعديل؛ الأرقام من المستخلصات الصافية (بعد الإشعارات الدائنة). */
+export interface ProjectFinalAccount {
+  contractOriginalMinor: Minor
+  /** صافي أوامر التغيير المعتمدة/المستخلصة (قد يكون سالباً لتخفيض نطاق). */
+  changeOrdersMinor: Minor
+  contractEffectiveMinor: Minor
+  /** صافي الأعمال المستخلصة بعد الإشعارات الدائنة — كما في projectProfit. */
+  executedNetMinor: Minor
+  /** نسبة المنفَّذ من العقد الفعلي (منزلة عشرية واحدة، بلا سقف 100). */
+  executedPercent: number
+  /** max(0, الفعلي − المنفَّذ): أعمال في العقد لم تُنفَّذ — «نقص الكميات» في الحساب الختامي. */
+  unexecutedMinor: Minor
+  /** max(0, المنفَّذ − الفعلي): منفَّذ فوق العقد الفعلي — يتطلب أمر تغيير أو مراجعة. */
+  overExecutedMinor: Minor
+  retentionHeldMinor: Minor
+  retentionReleasedMinor: Minor
+  advancesRemainingMinor: Minor
+  /** balanced = المنفَّذ يطابق الفعلي · over_executed = فوق الفعلي · under_executed = دون الفعلي · not_started = لا مستخلصات */
+  status: 'not_started' | 'balanced' | 'over_executed' | 'under_executed'
+}
+
+export function finalAccountStatement(input: {
+  contractOriginalMinor: Minor
+  contractEffectiveMinor: Minor
+  executedNetMinor: Minor
+  retentionHeldMinor: Minor
+  retentionReleasedMinor: Minor
+  advancesRemainingMinor: Minor
+}): ProjectFinalAccount {
+  const { contractOriginalMinor: original, contractEffectiveMinor: effective, executedNetMinor: executed } = input
+  const unexecutedMinor = Math.max(0, effective - executed)
+  const overExecutedMinor = Math.max(0, executed - effective)
+  const status: ProjectFinalAccount['status'] =
+    executed === 0 && unexecutedMinor > 0 ? 'not_started'
+    : overExecutedMinor > 0 ? 'over_executed'
+    : unexecutedMinor === 0 ? 'balanced'
+    : 'under_executed'
+  return {
+    ...input,
+    changeOrdersMinor: effective - original,
+    executedPercent: effective > 0 ? Math.round((executed / effective) * 1000) / 10 : 0,
+    unexecutedMinor,
+    overExecutedMinor,
+    status,
+  }
+}
+
+export const FINAL_ACCOUNT_STATUS_LABELS: Record<ProjectFinalAccount['status'], string> = {
+  not_started: 'لم يُستخلص بعد',
+  balanced: 'مطابق للعقد الفعلي',
+  over_executed: 'منفَّذ فوق العقد الفعلي — يلزم أمر تغيير',
+  under_executed: 'منفَّذ دون العقد الفعلي (أعمال غير منفَّذة)',
 }
 
 /* ─── حارس فوترة المشاريع — النموذج (أ) المعتمد من المالك (2026-10-22) ───

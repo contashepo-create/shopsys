@@ -14,7 +14,7 @@ import { useDataStore } from '../../data/repo.ts'
 import { useAppStore } from '../../stores/app.store.ts'
 import { getCountry } from '../../core/countries.ts'
 import { addMinor, formatMinor } from '../../core/money.ts'
-import { COST_KIND_LABELS, REVENUE_RECOGNITION_LABELS, type CostKind, projectReportCard, type ProjectReportCard, clientContractingCard, type ClientProjectRow } from '../../core/contracting.ts'
+import { COST_KIND_LABELS, REVENUE_RECOGNITION_LABELS, FINAL_ACCOUNT_STATUS_LABELS, CONTRACT_TYPE_LABELS, projectContractType, type CostKind, type Project, projectReportCard, type ProjectReportCard, clientContractingCard, type ClientProjectRow } from '../../core/contracting.ts'
 import { netProjectExtractTotals } from '../../core/projectExtractRefundIntegrity.ts'
 import { creditedProjectRetention } from '../../core/projectExtractNet.ts'
 import { toCsv } from '../../core/security.ts'
@@ -281,6 +281,24 @@ function ReviewedContractingReportsPage() {
       ['ملاحظة الإفصاح', pos.note],
     ]
   }
+  /** الحساب الختامي: العقد الفعلي × المنفَّذ × غير المنفَّذ/الزائد — قراءة لا تُرحّل. */
+  const finalAccountRows = (c: ReturnType<typeof projectReportCard>, project: Project): (readonly (string | number)[])[] => {
+    const f = c.finalAccount
+    return [
+      ['نوع العقد', CONTRACT_TYPE_LABELS[projectContractType(project)]],
+      ['العقد الأصلي', fmt(f.contractOriginalMinor)],
+      ['أوامر التغيير المعتمدة (صافي)', fmt(f.changeOrdersMinor)],
+      ['العقد الفعلي', fmt(f.contractEffectiveMinor)],
+      ['المنفَّذ صافي (مستخلصات − إشعارات)', fmt(f.executedNetMinor)],
+      ['نسبة المنفَّذ ٪', f.executedPercent],
+      ['غير المنفَّذ (نقص كميات)', fmt(f.unexecutedMinor)],
+      ['منفَّذ فوق العقد الفعلي (يلزم أمر تغيير)', fmt(f.overExecutedMinor)],
+      ['محتجز قائم', fmt(f.retentionHeldMinor)],
+      ['محتجز مُفرج عنه', fmt(f.retentionReleasedMinor)],
+      ['دفعات مقدمة متبقية', fmt(f.advancesRemainingMinor)],
+      ['حالة الحساب الختامي', FINAL_ACCOUNT_STATUS_LABELS[f.status]],
+    ]
+  }
   const printProjectCard = () => {
     if (!selected) return
     const c = selected.card
@@ -309,6 +327,7 @@ function ReviewedContractingReportsPage() {
       ['دفعات مقدمة متبقية', fmt(c.advancesRemainingMinor)],
       ['ذمم مفتوحة (مستخلصات)', openProjectLabel(selected.project.id)],
       ...contractPositionRows(c),
+      ...finalAccountRows(c, selected.project),
     ]
     const body = [
       htmlTableHtml({ headers: ['مؤشرات البطاقة', 'القيمة'], numCols: [1], rows: kpiRows }),
@@ -534,7 +553,7 @@ function ReviewedContractingReportsPage() {
                       { 'البند': 'دفعات مقدمة مستردة', 'القيمة': fmt(selected.card.advancesRecoveredMinor) },
                       { 'البند': 'دفعات مقدمة متبقية', 'القيمة': fmt(selected.card.advancesRemainingMinor) },
                       { 'البند': 'ذمم مفتوحة (مستخلصات)', 'القيمة': openProjectLabel(selected.project.id) },
-                      ...contractPositionRows(selected.card).map(([k, v]) => ({ 'البند': String(k), 'القيمة': String(v) })),
+                      ...[...contractPositionRows(selected.card), ...finalAccountRows(selected.card, selected.project)].map(([k, v]) => ({ 'البند': String(k), 'القيمة': String(v) })),
                     ], `تقرير-${selected.project.code}.csv`)}
                       className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-emerald-600 text-white text-[12px] font-bold hover:bg-emerald-700 transition-all"><FileSpreadsheet size={14} /> تصدير بطاقة المشروع</button>
                     </div>
@@ -570,6 +589,17 @@ function ReviewedContractingReportsPage() {
                       <span className="text-amber-700">التزام العقد: {selected.card.contractPosition.contractLiabilityMinor == null ? 'محجوب' : fmt(selected.card.contractPosition.contractLiabilityMinor)}</span>
                     </div>
                     <p className="text-slate-500">{selected.card.contractPosition.note}</p>
+                  </div>
+                  {/* الحساب الختامي: ما يُسوَّى به المشروع مع الجهة — قراءة من المستخلصات الصافية؛ لا قيد */}
+                  <div className="rounded-xl border border-indigo-300/60 dark:border-indigo-700/60 bg-indigo-500/5 p-3 text-xs space-y-1" data-project-final-account data-status={selected.card.finalAccount.status}>
+                    <div className="flex flex-wrap gap-x-4 gap-y-1 font-bold">
+                      <span>الحساب الختامي: {FINAL_ACCOUNT_STATUS_LABELS[selected.card.finalAccount.status]}</span>
+                      <span>العقد الفعلي (بأوامر التغيير): {fmt(selected.card.finalAccount.contractEffectiveMinor)}</span>
+                      <span>المنفَّذ: {fmt(selected.card.finalAccount.executedNetMinor)} ({selected.card.finalAccount.executedPercent}٪)</span>
+                      <span className={selected.card.finalAccount.unexecutedMinor > 0 ? 'text-amber-700' : ''}>غير المنفَّذ: {fmt(selected.card.finalAccount.unexecutedMinor)}</span>
+                      <span className={selected.card.finalAccount.overExecutedMinor > 0 ? 'text-rose-700' : ''}>فوق العقد: {fmt(selected.card.finalAccount.overExecutedMinor)}</span>
+                    </div>
+                    <p className="text-slate-500">«غير المنفَّذ» = أعمال في العقد لم تُنفَّذ (نقص الكميات) — تُسقط من الحساب الختامي ولا تحتاج أمر تغيير · «فوق العقد» = منفَّذ بلا أمر تغيير معتمد — يُستبدل بأمر تغيير أو يُراجع · المحتجز القائم {fmt(selected.card.finalAccount.retentionHeldMinor)} · الدفعات المقدمة المتبقية {fmt(selected.card.finalAccount.advancesRemainingMinor)}</p>
                   </div>
 
                   <div className="grid grid-cols-5 gap-1.5 text-center">

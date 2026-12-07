@@ -166,6 +166,8 @@ useEffect(()=>{if(mode!=='advanced'&&fxOn){setFxOn(false);setFxAmount('');setFxR
   const prj=projects.find((p)=>p.id===salesPrefill!.projectId)
   const cid=salesPrefill.customerId??prj?.clientId??0
   if(cid>0){setPartyKind('customer');setCustomerId(cid)}
+  // من بطاقة المستخلص: فاتورة ضريبية توثيق للمستخلص نفسه — الطبيعة والمستخلص معبّآن مسبقاً (خطوة واحدة)
+  if(salesPrefill.projectBilling==='documentation'){setProjectBilling('documentation');setDocExtractIds(salesPrefill.docExtractIds??[])}
  },[editingInvoice?.id,salesPrefill]) // oxlint-disable-line react-hooks/exhaustive-deps
  // oxlint-disable-next-line react-hooks/exhaustive-deps -- تعبئة أحادية عند فتح النافذة (نمط أثر الترطيب أعلاه)؛ إعادة تشغيلها بتغير المخزن/المستودع تمسح سطور عدلها المستخدم
  useEffect(()=>{if(editingInvoice||!salesPrefill?.lines?.length)return;setLines(salesPrefill.lines.map(row=>{const item=items.find(i=>i.id===row.itemId);return{key:crypto.randomUUID(),itemId:row.itemId,nameAr:item?.nameAr??`صنف #${row.itemId}`,qty:row.qty,unitPriceMinor:row.unitPriceMinor??item?.priceMinor??0,unitCostMinor:item?.costMinor??0,discountPercent:0,soldByWeight:item?.soldByWeight??false,warehouseId,warehouseSource:'default' as const}}));if(salesPrefill.notes)setNotes(salesPrefill.notes);paidTouched.current=true;setPaid('')/* بيع منتهي الصلاحية غالباً آجل/متفاوض — لا يملأ النقدي تلقائياً */},[editingInvoice?.id,salesPrefill])

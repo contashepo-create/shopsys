@@ -1,5 +1,6 @@
 /** حصر كميات مستخلصات المشاريع. الكميات حتى أجزاء الألف والقيم بوحدة العملة الصغرى. */
 import type { BoqItem, ChangeOrder, ExtractLineComputed } from './contracting.ts'
+import { quantityCeilingMilli } from './contracting.ts'
 import { normalizeMovementQty } from './pos.ts'
 
 export interface QuantityExtractInput { boqItemId: number; cumulativeQty: number; expectedPreviousQty?: number; expectedPreviouslyBilledMinor?: number; expectedContractQty?: number; expectedUnitPriceMinor?: number; expectedUnit?: string }
@@ -77,7 +78,11 @@ export function quantityExtractBasis(item: QuantityBoq, extracts: readonly Quant
 }
 
 /** تحسب القيمة من الرصيد التراكمي ناقص ما قُيّد سابقاً لتجنب فروق التقريب المتكررة. */
-export function computeQuantityExtractLines(lines: readonly QuantityExtractInput[], items: readonly QuantityBoq[], history: readonly QuantityHistoryExtract[], acceptEstimatedPrior = false): { computed: ExtractLineComputed[]; grossMinor: number } {
+/**
+ * @param tolerancePercent هامش تجاوز كمية العقد المسموح دون أمر تغيير (العقد القياسي
+ *        بإعادة القياس؛ 0 = السقف الحرفي). يُمرَّر من المشروع لا يُخمَّن هنا.
+ */
+export function computeQuantityExtractLines(lines: readonly QuantityExtractInput[], items: readonly QuantityBoq[], history: readonly QuantityHistoryExtract[], acceptEstimatedPrior = false, tolerancePercent = 0): { computed: ExtractLineComputed[]; grossMinor: number } {
   if (!lines.length) throw new Error('أدخل كمية لبند واحد على الأقل')
   if (new Set(lines.map(line => line.boqItemId)).size !== lines.length) throw new Error('لا تكرر بند الحصر في المستخلص')
   const computed = lines.map(line => {
@@ -87,9 +92,9 @@ export function computeQuantityExtractLines(lines: readonly QuantityExtractInput
     if ((line.expectedPreviousQty != null && line.expectedPreviousQty !== basis.previousQty) || (line.expectedPreviouslyBilledMinor != null && line.expectedPreviouslyBilledMinor !== basis.previouslyBilledMinor) || (line.expectedContractQty != null && line.expectedContractQty !== item.qty) || (line.expectedUnitPriceMinor != null && line.expectedUnitPriceMinor !== item.unitPriceMinor) || (line.expectedUnit != null && line.expectedUnit !== item.unit)) throw new Error('تغير حصر البند أو العقد منذ المعاينة — أعد فتح المستخلص وراجع القيم')
     if (basis.estimated && !acceptEstimatedPrior) throw new Error(`الكمية السابقة للبند ${item.code} تقديرية من نسبة قديمة — راجعها وأكدها قبل المتابعة`)
     const cumulativeQty = normalizeMovementQty(line.cumulativeQty, true)
-    const currentMilli = Math.round(cumulativeQty * 1000), previousMilli = Math.round(basis.previousQty * 1000), contractMilli = Math.round(item.qty * 1000)
+    const currentMilli = Math.round(cumulativeQty * 1000), previousMilli = Math.round(basis.previousQty * 1000), contractMilli = quantityCeilingMilli(item.qty, tolerancePercent)
     if (currentMilli < previousMilli) throw new Error(`الكمية التراكمية للبند ${item.code} أقل من السابق — استخدم مسار تصحيح`)
-    if (currentMilli > contractMilli) throw new Error(`الكمية التراكمية للبند ${item.code} تتجاوز كمية العقد — أصدر واعتمد أمر تغيير للكمية، ثم أدخل الزيادة في شريحته المستقلة`)
+    if (currentMilli > contractMilli) throw new Error(`الكمية التراكمية للبند ${item.code} تتجاوز كمية العقد${tolerancePercent > 0 ? ` مع هامش ${tolerancePercent}٪` : ''} — أصدر واعتمد أمر تغيير للكمية، ثم أدخل الزيادة في شريحته المستقلة`)
     if (!Number.isSafeInteger(item.unitPriceMinor) || item.unitPriceMinor < 0) throw new Error('سعر وحدة البند غير صالح')
     const cumulativeMinorBig = (BigInt(currentMilli) * BigInt(item.unitPriceMinor) + 500n) / 1000n
     if (cumulativeMinorBig > BigInt(Number.MAX_SAFE_INTEGER)) throw new Error('قيمة البند غير آمنة')

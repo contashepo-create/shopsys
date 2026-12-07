@@ -15,12 +15,12 @@ import { getEffectiveActiveBranch, useDataStore, useRawDataStore } from '../../d
 import { withInvoiceCommitLock } from '../../data/invoiceCommitLock.ts'
 import { projectExtractFingerprint, ProjectCommitUnconfirmedError, withProjectExtractCommit } from '../../data/projectExtractCommit.ts'
 import { projectCreditFingerprint, withProjectCreditCommit } from '../../data/projectCreditCommit.ts'
-import type { Project, ProjectOperationalStatus, RevenueRecognitionBasis } from '../../core/contracting.ts'
+import type { Project, ProjectOperationalStatus, RevenueRecognitionBasis, ContractType } from '../../core/contracting.ts'
 import { effectivePermissionsFor, rolesWithOverrides } from '../../core/permissions.ts'
 import { useAppStore } from '../../stores/app.store.ts'
 import { getCountry } from '../../core/countries.ts'
 import { formatMinor, toMinor } from '../../core/money.ts'
-import { COST_KIND_LABELS, CHANGE_ORDER_STATUS_LABELS, boqItemTotal, effectiveContractValue, netFromInclusiveVat, REVENUE_RECOGNITION_LABELS, REVENUE_RECOGNITION_EVIDENCE_MAX, CONTRACT_VAT_PERCENTS, type CostKind } from '../../core/contracting.ts'
+import { COST_KIND_LABELS, CHANGE_ORDER_STATUS_LABELS, boqItemTotal, effectiveContractValue, netFromInclusiveVat, REVENUE_RECOGNITION_LABELS, REVENUE_RECOGNITION_EVIDENCE_MAX, CONTRACT_VAT_PERCENTS, CONTRACT_TYPE_LABELS, QUANTITY_TOLERANCE_MAX_PERCENT, quantityCeilingMilli, projectContractType, projectQuantityTolerancePercent, type CostKind } from '../../core/contracting.ts'
 import { ADVANCE_TAX_DOCUMENT_KIND_LABELS, planProjectAdvanceTax, type ProjectAdvanceTaxFact } from '../../core/projectAdvanceTax.ts'
 import { allocateProjectAdvance } from '../../core/projectAdvanceRecovery.ts'
 import { Btn, Field, inputCls, Modal, useToast, EmptyState } from '../components/ui.tsx'
@@ -37,12 +37,13 @@ import { type TerminalPaymentDraft } from '../components/TerminalPaymentPicker.t
 import { PaymentMethodPicker } from '../components/PaymentMethodPicker.tsx'
 import { ACCOUNT_NAMES } from './accountNames.ts'
 import { useSupervisorApproval } from '../components/SupervisorPinDialog.tsx'
-import { CreditLimitError } from '../../core/pos.ts'
+import { CreditLimitError, normalizeMovementQty } from '../../core/pos.ts'
 import { openSalesInvoiceWindow, openProjectExpenseWindow, openExtractWizardWindow } from '../windows/windowStore.ts'
 import { ProjectExpenseLedgerCard } from '../contracting/ProjectExpenseLedgerCard.tsx'
 import { ExtractQuantityEditor } from '../contracting/ExtractQuantityEditor.tsx'
+import { QuantityExcessPanel, type QuantityExcessRow } from '../contracting/QuantityExcessPanel.tsx'
 import { quantityDraftPreview, type QuantityDraft, type QuantityEntryMode } from '../contracting/extractQuantityDraft.ts'
-import { quantityChangeValue } from '../../core/projectExtractQuantity.ts'
+import { quantityChangeValue, quantityExtractBasis } from '../../core/projectExtractQuantity.ts'
 import { renderExtractHtml, renderExtractClientInvoiceHtml } from '../print/printExtract.ts'
 import { renderProjectHtml } from '../print/printProject.ts'
 import { renderReportShell, htmlTableHtml, escHtml } from '../../core/reportPrint.ts'
@@ -241,6 +242,8 @@ export function ProjectsPage() {
      بالإيراد (IFRS 15) يُختار صراحة بدليل من العقد — لا يُستنتج من القيود ولا يُخمَّن. */
   const [contractVatInclusive, setContractVatInclusive] = useState<string>('')
   const [recognition, setRecognition] = useState<'' | RevenueRecognitionBasis>('')
+  const [contractType, setContractType] = useState<'' | ContractType>('')
+  const [quantityTolerance, setQuantityTolerance] = useState('0')
   const [recognitionEvidence, setRecognitionEvidence] = useState('')
   const contractGrossMinor = valueMode === 'boq' ? boqTotalMinor : toMinor(contractValue, cur.decimals)
   const effectiveContractMinor = contractVatInclusive === ''
@@ -306,6 +309,7 @@ export function ProjectsPage() {
         contractValueMinor: effectiveContractMinor,
         ...(contractVatInclusive !== '' ? { contractGrossMinor: contractGrossMinor, contractVatPercent: Number(contractVatInclusive) } : {}),
         ...(recognition ? { revenueRecognition: recognition, revenueRecognitionEvidence: recognitionEvidence.trim() } : {}),
+        contractType: contractType || null, quantityTolerancePercent: contractType === 'unit_rate' ? (Number(quantityTolerance) || 0) : 0,
         retentionPercent: Number(retention) || 0, startDate, notes: notes.trim(),
         contractNumber: contractNumber.trim(), location: location.trim(),
         expectedEndDate: expectedEnd, managerEmployeeId: managerId ? Number(managerId) : null,
@@ -385,7 +389,8 @@ export function ProjectsPage() {
     return { rows, grossMinor: rows.reduce((sum, row) => sum + row.sliceMinor, 0) }
   }, [extractBoq, exLines, editingExtract, extractFor, projectExtracts])
   const exHistory = projectExtracts.filter(ex => ex.projectId === extractFor?.id && (!editingExtract || ex.id < editingExtract.id))
-  const exQtyPreview = quantityDraftPreview(extractBoq, exHistory, exQty, exQtyMode, exAcceptEstimate)
+  const exTolerance = extractFor ? projectQuantityTolerancePercent(extractFor) : 0
+  const exQtyPreview = quantityDraftPreview(extractBoq, exHistory, exQty, exQtyMode, exAcceptEstimate, exTolerance)
   const exEffectiveGross = exMode === 'lines' ? (exEntryKind === 'quantity' ? exQtyPreview.grossMinor : exLinesPreview.grossMinor) : toMinor(exGross, cur.decimals)
   const exFinalSignature = JSON.stringify({ basis: extractFor ? projectExtractFingerprint({ activeBranchId, projects, boqItems, projectExtracts, projectSurveys, projectCloseouts, projectExtractDrafts, clientAdvances, changeOrders }, extractFor.id) : null, exMode, exEntryKind, exQtyMode, exQty, exAcceptEstimate, exLines, exGross, exDate, exVat, vatPercent: setup.vatPercent, exPayment, exTreasury, exTerminal, exRecovery, exFinal })
   const applyPartialSlicePercent = (slicePct: number) => {
@@ -664,6 +669,7 @@ export function ProjectsPage() {
   const [epHandover, setEpHandover] = useState(''); const [epDlpMonths, setEpDlpMonths] = useState('')
   /* البند 5: الضريبة الشاملة وأساس الاعتراف — تُقرأ من المشروع ولا تُستنتج */
   const [epVatInclusive, setEpVatInclusive] = useState(''); const [epRecognition, setEpRecognition] = useState<'' | RevenueRecognitionBasis>(''); const [epRecognitionEvidence, setEpRecognitionEvidence] = useState('')
+  const [epContractType, setEpContractType] = useState<'' | ContractType>(''); const [epQuantityTolerance, setEpQuantityTolerance] = useState('0')
   const openProjectEdit = (p: Project) => {
     if (epPending.current) return
     try { setEpFingerprint(useRawDataStore.getState().previewProjectEditFingerprint(p.id)) }
@@ -674,6 +680,7 @@ export function ProjectsPage() {
     setEpName(p.nameAr); setEpClient(p.clientName); setEpClientId(p.clientId != null ? String(p.clientId) : '')
     setEpValue(String((p.contractGrossMinor ?? p.contractValueMinor) / 10 ** cur.decimals)); setEpRetention(String(p.retentionPercent))
     setEpVatInclusive(p.contractVatPercent != null ? String(p.contractVatPercent) : ''); setEpRecognition(p.revenueRecognition ?? ''); setEpRecognitionEvidence(p.revenueRecognitionEvidence ?? '')
+    setEpContractType(p.contractType ?? ''); setEpQuantityTolerance(String(p.quantityTolerancePercent ?? 0))
     setEpStart(p.startDate); setEpEnd(p.expectedEndDate ?? ''); setEpLocation(p.location ?? '')
     setEpContractNo(p.contractNumber ?? ''); setEpNotes(p.notes ?? '')
     setEpManager(p.managerEmployeeId != null ? String(p.managerEmployeeId) : ''); setEpTags((p.tags ?? []).join('، '))
@@ -691,6 +698,7 @@ export function ProjectsPage() {
         ...(epValue ? { contractValueMinor: epVatInclusive === '' ? toMinor(epValue, cur.decimals) : netFromInclusiveVat(toMinor(epValue, cur.decimals), Number(epVatInclusive)) } : {}),
         ...(epVatInclusive === '' ? { contractGrossMinor: null, contractVatPercent: null } : { contractGrossMinor: toMinor(epValue, cur.decimals), contractVatPercent: Number(epVatInclusive) }),
         revenueRecognition: epRecognition || null, revenueRecognitionEvidence: epRecognition ? epRecognitionEvidence.trim() : '',
+        contractType: epContractType || null, quantityTolerancePercent: epContractType === 'unit_rate' ? (Number(epQuantityTolerance) || 0) : 0,
         retentionPercent: Number(epRetention) || 0, startDate: epStart, expectedEndDate: epEnd || undefined,
         location: epLocation.trim() || undefined, contractNumber: epContractNo.trim() || undefined, notes: epNotes.trim(),
         actualHandoverDate: epHandover || null, defectsLiabilityMonths: epDlpMonths ? Number(epDlpMonths) : null,
@@ -1017,6 +1025,15 @@ export function ProjectsPage() {
                 <Field label="دليل الأساس من العقد" hint="بند/طبيعة الأعمال — مطلوب عند اختيار الأساس">
                   <input aria-label="دليل أساس الاعتراف" data-project-revenue-recognition-evidence className={inputCls} maxLength={REVENUE_RECOGNITION_EVIDENCE_MAX} value={recognitionEvidence} onChange={(e) => setRecognitionEvidence(e.target.value)} placeholder={recognition ? 'مثال: البند 4 — إنشاء على أرض العميل' : 'اختر الأساس أولاً'} />
                 </Field>
+                <Field label="نوع العقد" hint="قياسي: الكميات تُعاد قياسها وتُفوَّت بسعر الوحدة · مقطوعية: نسبة إنجاز فقط">
+                  <select aria-label="نوع العقد" data-project-contract-type className={inputCls} value={contractType} onChange={(e) => setContractType(e.target.value as '' | ContractType)}>
+                    <option value="">قياسي (إعادة قياس) — الافتراضي</option>
+                    {(Object.keys(CONTRACT_TYPE_LABELS) as ContractType[]).map((key) => <option key={key} value={key}>{CONTRACT_TYPE_LABELS[key]}</option>)}
+                  </select>
+                </Field>
+                <Field label="هامش تجاوز الكميات ٪ (قياسي)" hint={`كميات العقد تقديرية؛ يُستخلص الزائد حتى هذا الهامش دون أمر تغيير (0–${QUANTITY_TOLERANCE_MAX_PERCENT}٪)`}>
+                  <input aria-label="هامش تجاوز الكميات" data-project-quantity-tolerance className={inputCls} type="number" min={0} max={QUANTITY_TOLERANCE_MAX_PERCENT} disabled={contractType === 'lump_sum'} value={contractType === 'lump_sum' ? '0' : quantityTolerance} onChange={(e) => setQuantityTolerance(e.target.value)} />
+                </Field>
               </div>
               {valueMode === 'manual' ? (
                 <div className="p-4">
@@ -1240,7 +1257,7 @@ export function ProjectsPage() {
               </div>
               {exMode === 'lines' && extractBoq.length > 0 && <div className="flex gap-2 p-2"><button type="button" aria-pressed={exEntryKind === 'quantity'} onClick={() => setExEntryKind('quantity')} className="rounded border p-2 text-xs">إدخال بالكميات</button><button type="button" aria-pressed={exEntryKind === 'percent'} disabled={!!editingExtract?.lines?.some(line => line.newExecutedQty != null)} onClick={() => setExEntryKind('percent')} className="rounded border p-2 text-xs">إدخال بالنسبة</button></div>}
               {exMode === 'lines' && extractBoq.length > 0 && exEntryKind === 'quantity' ? (
-                <div className="p-3"><ExtractQuantityEditor project={extractFor} items={extractBoq} history={exHistory} values={exQty} setValues={setExQty} mode={exQtyMode} setMode={setExQtyMode} acceptEstimatedPrior={exAcceptEstimate} setAcceptEstimatedPrior={setExAcceptEstimate} fmt={fmt} currency={cur.symbol} /></div>
+                <div className="p-3"><ExtractQuantityEditor project={extractFor} items={extractBoq} history={exHistory} values={exQty} setValues={setExQty} mode={exQtyMode} setMode={setExQtyMode} acceptEstimatedPrior={exAcceptEstimate} setAcceptEstimatedPrior={setExAcceptEstimate} fmt={fmt} currency={cur.symbol} tolerancePercent={exTolerance} /></div>
               ) : exMode === 'lines' && extractBoq.length > 0 ? (
                 <div className="overflow-x-auto">
                   <table className="w-full text-[12px]">
@@ -1743,6 +1760,15 @@ export function ProjectsPage() {
               </Field>
               <Field label="دليل الأساس من العقد" hint="بند/طبيعة الأعمال — مطلوب عند اختيار الأساس">
                 <input aria-label="دليل أساس الاعتراف" data-project-edit-revenue-recognition-evidence className={inputCls} maxLength={REVENUE_RECOGNITION_EVIDENCE_MAX} value={epRecognitionEvidence} onChange={(e) => setEpRecognitionEvidence(e.target.value)} />
+              </Field>
+              <Field label="نوع العقد" hint="قياسي: إعادة قياس الكميات · مقطوعية: نسبة إنجاز فقط (لا أوامر تغيير كمية)">
+                <select aria-label="نوع العقد" data-project-edit-contract-type className={inputCls} value={epContractType} onChange={(e) => setEpContractType(e.target.value as '' | ContractType)}>
+                  <option value="">قياسي (إعادة قياس) — الافتراضي</option>
+                  {(Object.keys(CONTRACT_TYPE_LABELS) as ContractType[]).map((key) => <option key={key} value={key}>{CONTRACT_TYPE_LABELS[key]}</option>)}
+                </select>
+              </Field>
+              <Field label="هامش تجاوز الكميات ٪ (قياسي)" hint="يُستخلص الزائد عن كميات العقد حتى هذا الهامش دون أمر تغيير">
+                <input aria-label="هامش تجاوز الكميات" data-project-edit-quantity-tolerance className={inputCls} type="number" min={0} max={QUANTITY_TOLERANCE_MAX_PERCENT} disabled={epContractType === 'lump_sum'} value={epContractType === 'lump_sum' ? '0' : epQuantityTolerance} onChange={(e) => setEpQuantityTolerance(e.target.value)} />
               </Field>
               <Field label="محتجز ضمان الأعمال ٪" hint="يؤثر على المستخلصات القادمة فقط"><input className={inputCls} type="number" value={epRetention} onChange={(e) => setEpRetention(e.target.value)} aria-label="نسبة المحتجز" /></Field>
               <Field label="مدير المشروع"><PartyQuickPicker parties={employees.filter(employee => employee.active || employee.id === Number(epManager))} value={epManager ? Number(epManager) : 0} onChange={id => setEpManager(id ? String(id) : '')} cashLabel="لاحقاً" label="بحث مدير المشروع" cashValue={0} /></Field>
@@ -2519,11 +2545,31 @@ export function ProjectExtractsPage() {
   const selectProjectForNewExtract = (projIdStr: string) => {
     setFromSurveyDraft(false)
     setSelectedProjectId(projIdStr)
-    setLineEntryKind('quantity'); setQuantityMode('cumulative'); setQuantityValues({}); setAcceptEstimatedPrior(false); setConfirmedFinalSignature('')
+    setAcceptEstimatedPrior(false); setConfirmedFinalSignature('')
     const projId = Number(projIdStr)
+    const project = projects.find((p) => p.id === projId) ?? null
+    // المسار العملي: المقطوعي بالنسب، والقياسي بالكميات التراكمية — والمستخلص الآجل لعميل مرتبط وإلا نقدي
+    const kind: 'quantity' | 'percent' = project && projectContractType(project) === 'lump_sum' ? 'percent' : 'quantity'
+    setLineEntryKind(kind); setQuantityMode('cumulative'); setQuantityValues({})
+    setExPayment(project?.clientId != null ? 'credit' : 'cash')
     const pBoq = boqItems.filter((b) => b.projectId === projId)
     const pExtracts = projectExtracts.filter((e) => e.projectId === projId)
     setExMode(pBoq.length > 0 ? 'lines' : 'gross')
+    // من الحصر مباشرة: كميات الحصر المحفوظة الزائدة عن المستخلَص تُحمَّل جاهزة للمراجعة — بلا مسودة ولا تبديل
+    const survey = projectSurveys.find((row) => row.projectId === projId)
+    if (survey && kind === 'quantity') {
+      const qInit: QuantityDraft = {}
+      for (const line of survey.lines) {
+        const item = pBoq.find((b) => b.id === line.boqItemId)
+        if (!item) continue
+        let previousQty = 0
+        try { previousQty = quantityExtractBasis(item, pExtracts).previousQty } catch { continue }
+        if (line.cumulativeQty > previousQty) qInit[item.id] = String(line.cumulativeQty)
+      }
+      setQuantityValues(qInit)
+    }
+    setExFinal(!!survey?.isFinal)
+    setExDesc(`مستخلص رقم #${pExtracts.length + 1} — ${project?.nameAr ?? ''}`)
     // جميع النسب الافتراضية = 0% في المستخلص الأول، أو تساوي النسبة السابقة في المستخلص الثاني وما بعده (بحيث تكون شريحة الفاتورة 0% إلا للبنود التي يعدلها المستخدم)
     const initMap: Record<number, string> = {}
     for (const b of pBoq) {
@@ -2544,7 +2590,6 @@ export function ProjectExtractsPage() {
     setExDesc('')
     setExRecovery('')
     setExVat(vatEnabled)
-    setExPayment('credit')
     setExTreasury(getEffectiveActiveBranch(useRawDataStore.getState())?.treasuryCode ?? '1101')
     const active = projects.filter((p) => p.status === 'active')
     const initialProjId = preselectProjectId ?? (filterProjectId ? Number(filterProjectId) : active[0]?.id ?? 0)
@@ -2631,7 +2676,27 @@ export function ProjectExtractsPage() {
     return { rows, grossMinor }
   }, [projectBoqWithPrev, exLines])
 
-  const qtyPreview = quantityDraftPreview(projectBoqWithPrev, priorExtracts, quantityValues, quantityMode, acceptEstimatedPrior)
+  const exTolerance = selectedProject ? projectQuantityTolerancePercent(selectedProject) : 0
+  const qtyPreview = quantityDraftPreview(projectBoqWithPrev, priorExtracts, quantityValues, quantityMode, acceptEstimatedPrior, exTolerance)
+  /** البنود التي تجاوزت سقف الكمية (كمية العقد × (1 + الهامش)) — تُعرض مع أمر تغيير جاهز بخطوة واحدة. */
+  const quantityExcessRows = useMemo((): QuantityExcessRow[] => {
+    if (!selectedProject || exMode !== 'lines' || lineEntryKind !== 'quantity') return []
+    const rows: QuantityExcessRow[] = []
+    for (const item of projectBoqWithPrev) {
+      const raw = quantityValues[item.id]?.trim()
+      if (!raw || !Number.isFinite(Number(raw))) continue
+      let previousQty = 0
+      try { previousQty = quantityExtractBasis(item, priorExtracts).previousQty } catch { continue }
+      const entered = normalizeMovementQty(Number(raw), true)
+      const cumulativeMilli = Math.round(entered * 1000) + (quantityMode === 'current' ? Math.round(previousQty * 1000) : 0)
+      const ceilingMilli = quantityCeilingMilli(item.qty, exTolerance)
+      if (cumulativeMilli > ceilingMilli) {
+        const excessQty = (cumulativeMilli - ceilingMilli) / 1000
+        rows.push({ item, excessQty, excessMinor: quantityChangeValue(excessQty, item.unitPriceMinor) })
+      }
+    }
+    return rows
+  }, [selectedProject, exMode, lineEntryKind, projectBoqWithPrev, priorExtracts, quantityValues, quantityMode, exTolerance])
   const effectiveGrossMinor = exMode === 'lines' ? (lineEntryKind === 'quantity' ? qtyPreview.grossMinor : linesPreview.grossMinor) : toMinor(exGross || '0', cur.decimals)
   const finalSignature = JSON.stringify({ basis: selectedProject ? projectExtractFingerprint({ activeBranchId, projects, boqItems, projectExtracts, projectSurveys, projectCloseouts, projectExtractDrafts, clientAdvances, changeOrders }, selectedProject.id) : null, selectedProjectId, exMode, lineEntryKind, quantityMode, quantityValues, acceptEstimatedPrior, exLines, exGross, exDate, exVat, vatPercent: setup.vatPercent, exPayment, exTreasury, exTerminal, exRecovery, exFinal })
   const retentionMinor = selectedProject ? Math.round((effectiveGrossMinor * selectedProject.retentionPercent) / 100) : 0
@@ -3000,7 +3065,19 @@ export function ProjectExtractsPage() {
 
               {projectBoqWithPrev.length > 0 && exMode === 'lines' && <div className="flex gap-2"><button type="button" aria-pressed={lineEntryKind === 'quantity'} onClick={() => setLineEntryKind('quantity')} className="rounded border p-2 text-xs">إدخال بالكميات</button><button type="button" aria-pressed={lineEntryKind === 'percent'} disabled={!!editingExtract?.lines?.some(line => line.newExecutedQty != null)} onClick={() => setLineEntryKind('percent')} className="rounded border p-2 text-xs">إدخال بالنسبة</button></div>}
               {projectBoqWithPrev.length > 0 && exMode === 'lines' && lineEntryKind === 'quantity' ? (
-                <ExtractQuantityEditor project={selectedProject} items={projectBoqWithPrev} history={priorExtracts} values={quantityValues} setValues={setQuantityValues} mode={quantityMode} setMode={setQuantityMode} acceptEstimatedPrior={acceptEstimatedPrior} setAcceptEstimatedPrior={setAcceptEstimatedPrior} fmt={fmt} currency={cur.symbol} />
+                <>
+                <ExtractQuantityEditor project={selectedProject} items={projectBoqWithPrev} history={priorExtracts} values={quantityValues} setValues={setQuantityValues} mode={quantityMode} setMode={setQuantityMode} acceptEstimatedPrior={acceptEstimatedPrior} setAcceptEstimatedPrior={setAcceptEstimatedPrior} fmt={fmt} currency={cur.symbol} tolerancePercent={exTolerance} />
+                <QuantityExcessPanel projectId={selectedProject.id} rows={quantityExcessRows} tolerancePercent={exTolerance} date={exDate} fmt={fmt} notify={toast.show} onCreated={(_, slice, row) => {
+                  // البند الأصلي يُستكمل إلى كمية عقده والشريحة الجديدة تأخذ الزائد — بصيغة نمط الإدخال الحالي
+                  setQuantityValues((prev) => {
+                    let previousQty = 0
+                    try { previousQty = quantityExtractBasis(row.item, priorExtracts).previousQty } catch { previousQty = 0 }
+                    const next: QuantityDraft = { ...prev, [row.item.id]: quantityMode === 'current' ? String(Math.max(0, Math.round((row.item.qty - previousQty) * 1000) / 1000)) : String(row.item.qty) }
+                    if (slice) next[slice.id] = String(row.excessQty)
+                    return next
+                  })
+                }} />
+                </>
               ) : projectBoqWithPrev.length > 0 && exMode === 'lines' ? (
                 <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-700">
                   <table className="w-full text-[12px]" data-extract-boq-table>
@@ -3224,6 +3301,9 @@ export function ProjectExtractsPage() {
               <div className="flex flex-wrap justify-end gap-2">
                 <Btn onClick={() => printClientInvoice(viewingExtract)} data-extract-client-invoice-print>
                   <FileText size={14} /> طباعة فاتورة للعميل
+                </Btn>
+                <Btn variant="ghost" onClick={() => { openSalesInvoiceWindow(undefined, { projectId: viewingExtract.projectId, projectBilling: 'documentation', docExtractIds: [viewingExtract.id], notes: `أعمال مستخلص ${viewingExtract.extractNumber}` }); toast.show('فُتحت فاتورة ضريبية (توثيق) مرتبطة بالمستخلص — أضف سطراً بالمبلغ واحفظ') }} data-extract-tax-invoice title="فاتورة ضريبية (توثيق) للمستخلص: مستند ضريبي لمبالغ سبق ترحيلها — بلا تكرار إيراد">
+                  <FilePlus2 size={14} /> فاتورة ضريبية (توثيق)
                 </Btn>
                 <Btn variant="ghost" onClick={() => printExtractDoc(viewingExtract)}>
                   <Printer size={14} /> طباعة المستخلص الهندسي

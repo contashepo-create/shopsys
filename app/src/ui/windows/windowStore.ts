@@ -707,6 +707,10 @@ export interface SalesInvoicePrefill {
   projectId?: number
   /** عميل الفاتورة (يُشتق من عميل المشروع إن لم يُحدد) */
   customerId?: number
+  /** طبيعة فوترة المشروع: توثيق مستخلصات محددة (فاتورة ضريبية لمبالغ سبق ترحيلها) أو إضافية */
+  projectBilling?: 'documentation' | 'extra'
+  /** مستخلصات التوثيق المختارة مسبقاً عند projectBilling='documentation' */
+  docExtractIds?: number[]
 }
 
 export function openSalesInvoiceWindow(editId?: number, prefill?: SalesInvoicePrefill) {
