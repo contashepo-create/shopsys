@@ -1077,12 +1077,88 @@ export interface BudgetVarianceRow {
    * تبقى التكلفة ظاهرة في التقرير بلا حكم تجاوز، ولا تُرفع إلى جرس التنبيهات إطلاقاً.
    */
   status: 'ok' | 'warning' | 'over' | 'no-budget'
+  /** التزامات المتعهدَين (2026-12-07): أوامر شراء مؤكدة غير مستلمة + عقود باطن معتمدة لم تُعتمد شهاداتها — 0 إن لم تُمرَّر. */
+  committedMinor: Minor
+  /** المتاح للالتزام بعد الفعلي والملتزم = الموازنة − الفعلي − الملتزم (قد يكون سالباً عند التجاوز). */
+  availableMinor: Minor
+}
+
+/* ─── التزامات المتعهدَين (Committed costs) — 2026-12-07، قرار المالك: الالتزام ينشأ بالاعتماد ───
+   • أمر شراء مرتبط بمشروع، حالته sent/partial: المفتوح لكل سطر = (الكمية − المستلم) × السعر ⇒ فئة «مواد».
+     المسودة ليست التزامًا (لم تُعتمد)، والمكتمل/الملغى صفر. الجزء المستلم يخرج من الالتزام ويصبح فعليًا
+     بالمسار الطبيعي (إضافة للمخزون ثم صرف للمشروع أو فوترة مباشرة على 5110).
+   • عقد مقاول باطن نشط: المفتوح = قيمة العقد − مجموع شهادات الاعتماد ⇒ فئة «مقاولون». الشهادة تحوّل
+     الالتزام إلى فعلي بقيد 5110 عند اعتمادها.
+   القراءة فقط — لا قيد؛ تُعرض في الموازنة كأعمدة «ملتزم» و«المتاح» وتحرس الاعتمادات الجديدة. */
+/** اعتماد التزام (أمر شراء/عقد باطن) يستهلك فوق موازنة فئته — يُطلب تأكيد صريح، لا قصّّ ولا تجاهل. */
+export class CommitmentOverBudgetError extends Error {
+  label: string
+  kind: CostKind
+  consumedMinor: Minor
+  budgetMinor: Minor
+  constructor(label: string, kind: CostKind, consumedMinor: Minor, budgetMinor: Minor) {
+    super(`اعتماد ${label} يرفع استهلاك فئة «${COST_KIND_LABELS[kind].nameAr}» فوق موازنتها — الفعلي والملتزم بعد الاعتماد ${consumedMinor} والموازنة ${budgetMinor}؛ أكد الالتزام فوق الموازنة أو عاين الموازنة`)
+    this.name = 'CommitmentOverBudgetError'
+    this.label = label; this.kind = kind; this.consumedMinor = consumedMinor; this.budgetMinor = budgetMinor
+  }
+}
+
+export interface CommitmentSource {
+  id: number
+  number: string
+  label: string
+  kind: CostKind
+  openMinor: Minor
+  totalMinor: Minor
+}
+export interface ProjectCommitments {
+  rows: Record<CostKind, Minor>
+  totalMinor: Minor
+  purchaseOrdersMinor: Minor
+  subcontractsMinor: Minor
+  sources: CommitmentSource[]
+}
+const COMMITMENT_KINDS: CostKind[] = ['materials', 'labor', 'equipment', 'subcontract', 'other']
+
+export function projectCommitments(input: {
+  purchaseOrders: readonly { id: number; orderNumber: string; status: string; projectId?: number | null; supplierName?: string; lines: readonly { nameAr: string; qty: number; receivedQty?: number; unitPriceMinor: Minor }[] }[]
+  subcontracts: readonly { id: number; contractNumber: string; status: string; projectId: number; contractorName: string; scopeAr: string; contractValueMinor: Minor }[]
+  certificates: readonly { contractId: number; amountMinor: Minor }[]
+  projectId: number
+}): ProjectCommitments {
+  const rows = Object.fromEntries(COMMITMENT_KINDS.map((kind) => [kind, 0])) as Record<CostKind, Minor>
+  const sources: CommitmentSource[] = []
+  for (const order of input.purchaseOrders) {
+    if (order.projectId !== input.projectId || (order.status !== 'sent' && order.status !== 'partial')) continue
+    let open = 0, total = 0
+    for (const line of order.lines) {
+      const lineTotal = addMinor(0, Math.round(line.qty * line.unitPriceMinor))
+      const openQty = Math.max(0, Math.round((line.qty - (line.receivedQty ?? 0)) * 1000) / 1000)
+      open = addMinor(open, Math.round(openQty * line.unitPriceMinor)); total = addMinor(total, lineTotal)
+    }
+    if (open <= 0) continue
+    rows.materials = addMinor(rows.materials, open)
+    sources.push({ id: order.id, number: order.orderNumber, label: `أمر شراء — ${order.supplierName ?? ''}`.trim(), kind: 'materials', openMinor: open, totalMinor: total })
+  }
+  const certifiedByContract = new Map<number, Minor>()
+  for (const cert of input.certificates) certifiedByContract.set(cert.contractId, addMinor(certifiedByContract.get(cert.contractId) ?? 0, cert.amountMinor))
+  for (const sc of input.subcontracts) {
+    if (sc.projectId !== input.projectId || sc.status !== 'active') continue
+    const open = Math.max(0, addMinor(sc.contractValueMinor, -(certifiedByContract.get(sc.id) ?? 0)))
+    if (open <= 0) continue
+    rows.subcontract = addMinor(rows.subcontract, open)
+    sources.push({ id: sc.id, number: sc.contractNumber, label: `مقاول باطن — ${sc.contractorName}${sc.scopeAr ? ` (${sc.scopeAr})` : ''}`, kind: 'subcontract', openMinor: open, totalMinor: sc.contractValueMinor })
+  }
+  const purchaseOrdersMinor = rows.materials, subcontractsMinor = rows.subcontract
+  const totalMinor = COMMITMENT_KINDS.reduce((a, kind) => addMinor(a, rows[kind]), 0)
+  return { rows, totalMinor, purchaseOrdersMinor, subcontractsMinor, sources: sources.sort((a, b) => a.number.localeCompare(b.number, 'en')) }
 }
 
 export function budgetVarianceReport(
   budgets: readonly ProjectBudgetLine[],
   costs: readonly { kind: CostKind; amountMinor: Minor }[],
-): { rows: BudgetVarianceRow[]; totalBudgetMinor: Minor; totalActualMinor: Minor } {
+  commitments?: readonly { kind: CostKind; amountMinor: Minor }[],
+): { rows: BudgetVarianceRow[]; totalBudgetMinor: Minor; totalActualMinor: Minor; totalCommittedMinor: Minor } {
   const kinds: CostKind[] = ['materials', 'labor', 'equipment', 'subcontract', 'other']
   const rows: BudgetVarianceRow[] = []
   try {
@@ -1090,20 +1166,26 @@ export function budgetVarianceReport(
     for (const kind of kinds) {
       const budget = budgets.filter((b) => b.kind === kind).reduce((a, b) => addMinor(a, b.amountMinor), 0)
       const actual = costs.filter((c) => c.kind === kind).reduce((a, c) => addMinor(a, c.amountMinor), 0)
-      if (budget === 0 && actual === 0) continue
-      const usage = budget > 0 ? Math.round((actual / budget) * 100) : 0
+      const committed = (commitments ?? []).filter((c) => c.kind === kind).reduce((a, c) => addMinor(a, c.amountMinor), 0)
+      if (budget === 0 && actual === 0 && committed === 0) continue
+      // الاستهلاك والحالة يحسبان على الفعلي + الملتزم: الالتزام يستهلك من الموازنة لحظة اعتماده
+      const consumed = addMinor(actual, committed)
+      const usage = budget > 0 ? Math.round((consumed / budget) * 100) : 0
       rows.push({
         kind, budgetMinor: budget, actualMinor: actual,
         varianceMinor: addMinor(budget, -actual),
         usagePercent: usage,
         // بلا موازنة موجبة لا مقارنة ولا إشعار، وفق قرار المالك.
-        status: budget <= 0 ? 'no-budget' : actual > budget ? 'over' : usage >= 85 ? 'warning' : 'ok',
+        status: budget <= 0 ? 'no-budget' : consumed > budget ? 'over' : usage >= 85 ? 'warning' : 'ok',
+        committedMinor: committed,
+        availableMinor: addMinor(addMinor(budget, -actual), -committed),
       })
     }
     const totalBudgetMinor = rows.reduce((a, r) => addMinor(a, r.budgetMinor), 0)
     const totalActualMinor = rows.reduce((a, r) => addMinor(a, r.actualMinor), 0)
+    const totalCommittedMinor = rows.reduce((a, r) => addMinor(a, r.committedMinor), 0)
     addMinor(totalBudgetMinor, -totalActualMinor) // يستخدم الإجمالي في الواجهة لحساب الانحراف.
-    return { rows, totalBudgetMinor, totalActualMinor }
+    return { rows, totalBudgetMinor, totalActualMinor, totalCommittedMinor }
   } catch { throw new FinancialDataReviewError('موازنة المشروع', 'المبالغ أو المجاميع غير صالحة') }
 }
 

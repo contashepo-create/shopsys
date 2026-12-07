@@ -144,7 +144,7 @@ import {
   type CustodyFile, type CustodyTx, type CustodySummary,
 } from '../core/custody.ts'
 import { isQuotationLostReason, normalizeDiscountPercent, quotationLineAllocations, quotationSnapshot, QUOTATION_LOST_REASON_LABELS, QUOTATION_STATUS_LABELS, QUOTATION_ACCEPTANCE_CHANNEL_LABELS, QUOTATION_SEND_CHANNEL_LABELS, type QuotationEvent, type QuotationSendChannel, type QuotationAcceptanceChannel, type QuotationLostReason } from '../core/contracting.ts'
-import { computeExtractLines, budgetVarianceReport, validateProject, validateRevenueRecognition, netFromInclusiveVat, validateContractTypeFields, projectQuantityTolerancePercent as projectQuantityTolerance, computeExtractTotals, type ContractType, buildExtractEntry, buildProjectCostEntry, buildRetentionReleaseEntry, projectProfit, validateQuotation, quotationTotals, quotationLineNetMinor, QUOTATION_TRANSITIONS, type Project, type ProjectOperationalStatus, type RevenueRecognitionBasis, type LegacyCustomerReviewDocument, type LegacyCustomerReviewEvidence, type CostKind, type ExtractTotals, type ProjectProfit, type Quotation, type QuotationLine, type QuotationStatus,
+import { computeExtractLines, budgetVarianceReport, validateProject, validateRevenueRecognition, netFromInclusiveVat, validateContractTypeFields, projectQuantityTolerancePercent as projectQuantityTolerance, computeExtractTotals, type ContractType, projectCommitments, type ProjectCommitments, CommitmentOverBudgetError, buildExtractEntry, buildProjectCostEntry, buildRetentionReleaseEntry, projectProfit, validateQuotation, quotationTotals, quotationLineNetMinor, QUOTATION_TRANSITIONS, type Project, type ProjectOperationalStatus, type RevenueRecognitionBasis, type LegacyCustomerReviewDocument, type LegacyCustomerReviewEvidence, type CostKind, type ExtractTotals, type ProjectProfit, type Quotation, type QuotationLine, type QuotationStatus,
   validateBoqItem, boqItemTotal, effectiveContractValue,
   validateSubContract, buildSubCertificateEntry, buildSubPaymentEntry, buildSubRetentionReleaseEntry, buildSubAdvanceEntry,
   validateBond, buildBondIssueEntry, buildBondReleaseEntry, buildBondForfeitEntry, buildDailyWorkSettlementEntry, computeWip, type ExtractLineComputed, type ExtractLineInput, type ProjectBudgetLine, type BudgetVarianceRow,
@@ -1978,8 +1978,8 @@ interface DataState {
   purchaseOrders: PurchaseOrder[]
   /** سندات التسليم (طلب المالك 2026-12-06) — مستند توثيقي بلا قيد محاسبي أو مخزني */
   deliveryNotes: DeliveryNote[]
-  addPurchaseOrder: (input: { supplierId: number | null; supplierName: string; date: string; expectedDate: string; warehouseId: number | null; lines: PurchaseOrderLine[]; notes: string; linkedTicketId?: number | null }) => PurchaseOrder
-  setPurchaseOrderStatus: (id: number, status: PurchaseOrderStatus) => void
+  addPurchaseOrder: (input: { supplierId: number | null; supplierName: string; date: string; expectedDate: string; warehouseId: number | null; lines: PurchaseOrderLine[]; notes: string; linkedTicketId?: number | null; projectId?: number | null }) => PurchaseOrder
+  setPurchaseOrderStatus: (id: number, status: PurchaseOrderStatus, options?: { confirmCommitmentOverBudget?: boolean }) => void
   /** تسجيل ما استُلم من أمر شراء عند تعبئة فاتورة منه */
   receivePurchaseOrder: (id: number, received: { itemId: number; qty: number }[], invoiceId?: number) => void
   deletePurchaseOrder: (id: number) => void
@@ -3259,7 +3259,9 @@ interface DataState {
   /** بيع عقار مملوك بالكامل: إيراد 4115 وتكلفة 5116 وإقفال السجل */
   sellProperty: (args: { propertyId: number; salePriceMinor: number; payment: 'cash' | 'credit' | 'mixed'; paidMinor?: number; buyerCustomerId?: number | null; buyerName?: string; vatPercent?: number; treasury?: string }) => void
   /** تقرير انحرافات الموازنة عن الفعلي لكل فئة */
-  getProjectBudgetVariance: (projectId: number) => { rows: BudgetVarianceRow[]; totalBudgetMinor: number; totalActualMinor: number }
+  getProjectBudgetVariance: (projectId: number) => { rows: BudgetVarianceRow[]; totalBudgetMinor: number; totalActualMinor: number; totalCommittedMinor: number }
+  /** التزامات المتعهدَين للمشروع: أوامر شراء مرتبطة مُرسلة/جزئية + عقود باطن نشطة بعد شهاداتها — قراءة فقط. */
+  getProjectCommitments: (projectId: number) => ProjectCommitments
   /** الإفراج عن كل المحتجزات المتبقية عند التسليم: 1101 ← 1105 + إقفال المشروع */
   releaseRetention: (projectId: number, treasury?: string, terminalPayment?: { terminalId: string; providerReference: string; cardLast4?: string }, date?: string) => { amount: number }
   /** المحتجز المتبقي (غير المُفرَج عنه) لمشروع — سد فجوة تقرير النشاط #11: تذكير استحقاق الإفراج */
@@ -3295,12 +3297,12 @@ interface DataState {
   refundClientAdvance: (args: { advanceId: number; amountMinor: number; treasury: string; date?: string; evidenceReference: string; taxNoticeReference?: string | null; reason: string; confirmed: boolean }) => { id: number; number: string; journalEntryId: number; amountMinor: number; netMinor: number; vatMinor: number }
   /** رصيد الدفعات المقدمة غير المستردة لمشروع */
   getAdvanceBalance: (projectId: number) => number
-  addSubContract: (args: Omit<SubContract, 'id' | 'contractNumber' | 'status' | 'supplierId' | 'taxWithholdPercent' | 'boqItemIds' | 'advanceRecoveryPercent' | 'progressPercent'> & { supplierId?: number | null; taxWithholdPercent?: number; boqItemIds?: number[]; advanceRecoveryPercent?: number }) => SubContract
+  addSubContract: (args: Omit<SubContract, 'id' | 'contractNumber' | 'status' | 'supplierId' | 'taxWithholdPercent' | 'boqItemIds' | 'advanceRecoveryPercent' | 'progressPercent'> & { supplierId?: number | null; taxWithholdPercent?: number; boqItemIds?: number[]; advanceRecoveryPercent?: number; confirmCommitmentOverBudget?: boolean }) => SubContract
   /** شهادة أعمال باطن: 5110 ← 2101 صافي + 2108 محتجز */
   /** شهادة أعمال باطن: مبلغ مباشر أو نسبة إنجاز تراكمية من قيمة العقد (نمط AccFlex)؛ خصم المقدمة تلقائي بنسبة العقد ما لم يُمرَّر يدوياً */
   addSubCertificate: (args: { contractId: number; amountMinor?: number; newProgressPercent?: number; description: string; advanceRecoveryMinor?: number }) => SubCertificate
   /** §94-مراجعة-2: تعديل عقد باطن — القيمة مقفولة بعد أول شهادة (النِّسَب محسوبة عليها)، والنِّسَب تسري على الشهادات القادمة فقط */
-  updateSubContract: (id: number, changes: { contractorName?: string; scopeAr?: string; supplierId?: number | null; contractValueMinor?: number; retentionPercent?: number; taxWithholdPercent?: number; advanceRecoveryPercent?: number; boqItemIds?: number[] }) => SubContract
+  updateSubContract: (id: number, changes: { contractorName?: string; scopeAr?: string; supplierId?: number | null; contractValueMinor?: number; retentionPercent?: number; taxWithholdPercent?: number; advanceRecoveryPercent?: number; boqItemIds?: number[] }, options?: { confirmCommitmentOverBudget?: boolean }) => SubContract
   /** دفعة لمقاول الباطن من مستحقاته */
   paySubContractor: (args: { contractId: number; amountMinor: number; treasury: string }) => void
   /** إفراج محتجزات الباطن وإقفال عقده */
@@ -7012,6 +7014,22 @@ function assertProjectOperationalRunning(project: Project): void {
  * للضريبة تُفكّ مرة واحدة عند الإدخال — contractValueMinor هو الصافي دائماً، وكل
  * ما يخالف ذلك (إجمالي لا يطابق الصافي×النسبة، أو نسبة بلا إجمالي) يُرفض لا يُصحَّح.
  */
+/**
+ * حارس الالتزام (قرار المالك 2026-12-07): اعتماد أمر شراء مرتبط بمشروع أو عقد باطن يُحتسب التزامًا
+ * يستهلك من موازنة فئته؛ إن رفع (الفعلي + الملتزم) فوق الموازنة يُرفض ويُطلب تأكيد صريح.
+ * فئة بلا موازنة (صفر) لا مقارنة فيها — قرار 2026-10-21.
+ */
+function assertCommitmentWithinBudget(state: DataState, projectId: number, kind: CostKind, addedMinor: number, confirm: boolean | undefined, label: string): void {
+  if (confirm) return
+  const scoped = getBranchScopedDataState(state)
+  if (!scoped.projects.some((row) => row.id === projectId)) throw new Error('المشروع غير موجود في الفرع الحالي')
+  const budget = scoped.projectBudgets.filter((b) => b.projectId === projectId && b.kind === kind).reduce((a, b) => a + b.amountMinor, 0)
+  if (budget <= 0 || addedMinor <= 0) return
+  const row = state.getProjectBudgetVariance(projectId).rows.find((r) => r.kind === kind)
+  const consumed = (row?.actualMinor ?? 0) + (row?.committedMinor ?? 0) + addedMinor
+  if (consumed > budget) throw new CommitmentOverBudgetError(label, kind, consumed, budget)
+}
+
 /** سقف قيمة المستخلصات المتراكمة: العقد الفعلي، ويتسع بنسبة هامش إعادة القياس للعقد القياسي (الكميات تقديرية). */
 function contractExtractValueCeiling(project: Pick<Project, 'contractType' | 'quantityTolerancePercent'>, effective: number): { ceiling: number; tolerance: number } {
   const tolerance = projectQuantityTolerance(project)
@@ -8416,10 +8434,16 @@ export const useRawDataStore = create<DataState>()(
         const errors = validatePurchaseOrder({ supplierName: input.supplierName, date: input.date, lines })
         if (errors.length) throw new Error(errors.join(' — '))
         if (input.supplierId != null && !state.suppliers.find((row) => row.id === input.supplierId)) throw new Error('المورد غير موجود')
+        if (input.projectId != null) {
+          const linked = state.projects.filter((row) => row.id === input.projectId)
+          if (linked.length !== 1) throw new Error('المشروع المرتبط بأمر الشراء غير موجود أو غير فريد')
+          assertProjectOperationalRunning(linked[0])
+        }
         const id = nextId(state.purchaseOrders)
         const order: PurchaseOrder = {
           id,
           orderNumber: `PO-${String(id).padStart(4, '0')}`,
+          projectId: input.projectId ?? null,
           supplierId: input.supplierId ?? null,
           supplierName: input.supplierName.trim(),
           date: input.date,
@@ -8435,9 +8459,14 @@ export const useRawDataStore = create<DataState>()(
         set({ purchaseOrders: [...state.purchaseOrders, order] })
         return order
       },
-      setPurchaseOrderStatus: (id, status) => set((state) => {
+      setPurchaseOrderStatus: (id, status, options) => set((state) => {
         const order = state.purchaseOrders.find((o) => o.id === id)
         if (!order) throw new Error('أمر الشراء غير موجود')
+        // الإرسال للمورد = اعتماد الالتزام: يُحرس على موازنة فئة المواد للمشروع المرتبط (قرار المالك 2026-12-07)
+        if (status === 'sent' && order.status === 'draft' && order.projectId != null) {
+          const open = order.lines.reduce((sum, line) => sum + Math.round(Math.max(0, line.qty - (line.receivedQty ?? 0)) * line.unitPriceMinor), 0)
+          assertCommitmentWithinBudget(state, order.projectId, 'materials', open, options?.confirmCommitmentOverBudget, `أمر الشراء ${order.orderNumber}`)
+        }
         /* حرس سلامة دورة الأمر: الحالات المستلمة (partial/closed) تُشتق من الاستلام
            لا تُضبط يدوياً، والأمر المكتمل أو المرتبط بفواتير لا يُلغى */
         if ((status === 'partial' || status === 'closed') && status !== order.status) throw new Error('حالة الاستلام تُحدَّث تلقائياً من فواتير الشراء — لا تُضبط يدوياً')
@@ -19482,6 +19511,7 @@ export const useRawDataStore = create<DataState>()(
         const state = getBranchScopedDataState(get())
         get().getProjectCostBreakdown(projectId) // تحقق من مبالغ وبنود تكلفة المشروع قبل المقارنة.
         const payroll = get().getProjectPayrollCosts(projectId)
+        const commitments = get().getProjectCommitments(projectId)
         return budgetVarianceReport(
           state.projectBudgets.filter((b) => b.projectId === projectId),
           [
@@ -19491,7 +19521,20 @@ export const useRawDataStore = create<DataState>()(
                 : [{ kind: c.kind, amountMinor: c.amountMinor }]),
             ...payroll.map((row) => ({ kind: 'labor' as CostKind, amountMinor: row.amountMinor })),
           ],
+          (Object.keys(commitments.rows) as CostKind[]).map((kind) => ({ kind, amountMinor: commitments.rows[kind] })),
         )
+      },
+      getProjectCommitments: (projectId) => {
+        const raw = get()
+        // المشروع نفسه يجب أن يكون في الفرع الحالي؛ أوامر الشراء والعقود تُقرأ خامًا مفلترة بمعرّف المشروع
+        // حتى لا يُخفى التزام لأن مخزن الأمر/مورده خارج نطاق الفرع (الالتزام يتبع المشروع لا المورد).
+        if (!getBranchScopedDataState(raw).projects.some((row) => row.id === projectId)) throw new Error('المشروع غير موجود في الفرع الحالي')
+        return projectCommitments({
+          projectId,
+          purchaseOrders: raw.purchaseOrders.filter((o) => o.projectId === projectId).map((o) => ({ id: o.id, orderNumber: o.orderNumber, status: o.status, projectId: o.projectId ?? null, supplierName: o.supplierName, lines: o.lines.map((l) => ({ nameAr: l.nameAr, qty: l.qty, receivedQty: l.receivedQty, unitPriceMinor: l.unitPriceMinor })) })),
+          subcontracts: raw.subContracts.filter((sc) => sc.projectId === projectId).map((sc) => ({ id: sc.id, contractNumber: sc.contractNumber, status: sc.status, projectId: sc.projectId, contractorName: sc.contractorName, scopeAr: sc.scopeAr, contractValueMinor: sc.contractValueMinor })),
+          certificates: raw.subCertificates.filter((c) => raw.subContracts.some((sc) => sc.id === c.contractId && sc.projectId === projectId)).map((c) => ({ contractId: c.contractId, amountMinor: c.amountMinor })),
+        })
       },
       addProjectTask: (args) => {
         const state = get()
@@ -20598,6 +20641,8 @@ export const useRawDataStore = create<DataState>()(
         if (!project) throw new Error('المشروع غير موجود')
         assertProjectOperationalRunning(project)
         const errors = validateSubContract(args)
+        // عقد الباطن التزام من اعتماده (قرار المالك 2026-12-07): يُحرس على موازنة فئة «مقاولون»
+        assertCommitmentWithinBudget(state, project.id, 'subcontract', args.contractValueMinor, args.confirmCommitmentOverBudget, 'عقد مقاول الباطن')
         const withhold = args.taxWithholdPercent ?? 0
         if (withhold < 0 || withhold > 20) errors.push('نسبة ضريبة الاستقطاع بين 0 و20٪')
         const advPct = args.advanceRecoveryPercent ?? 0
@@ -20620,11 +20665,14 @@ export const useRawDataStore = create<DataState>()(
         return contract
       },
       /* ─── §94-مراجعة-2: تعديل عقد باطن (استكمال مراجعة «راجع كل شئ») ─── */
-      updateSubContract: (id, changes) => {
+      updateSubContract: (id, changes, options) => {
         const state = get()
         const c = state.subContracts.find((x) => x.id === id)
         if (!c) throw new Error('عقد الباطن غير موجود')
         if (c.status !== 'active') throw new Error('العقد مقفل — لا يُعدَّل')
+        // رفع قيمة عقد نشط بلا شهادات = التزام إضافي ⇒ نفس حارس الاعتماد (قرار المالك 2026-12-07)
+        const valueIncrease = changes.contractValueMinor !== undefined ? changes.contractValueMinor - c.contractValueMinor : 0
+        if (valueIncrease > 0) assertCommitmentWithinBudget(state, c.projectId, 'subcontract', valueIncrease, options?.confirmCommitmentOverBudget, `تعديل عقد الباطن ${c.contractNumber}`)
         const changesContractBasis = (changes.contractValueMinor !== undefined && changes.contractValueMinor !== c.contractValueMinor) || (changes.retentionPercent !== undefined && changes.retentionPercent !== c.retentionPercent) || (changes.taxWithholdPercent !== undefined && changes.taxWithholdPercent !== c.taxWithholdPercent) || (changes.advanceRecoveryPercent !== undefined && changes.advanceRecoveryPercent !== c.advanceRecoveryPercent) || (changes.boqItemIds !== undefined && JSON.stringify(changes.boqItemIds) !== JSON.stringify(c.boqItemIds))
         if (changesContractBasis) { const project = state.projects.find(row => row.id === c.projectId); if (!project) throw new Error('المشروع غير موجود'); assertProjectOperationalRunning(project) }
         const hasCerts = state.subCertificates.some((x) => x.contractId === id)
@@ -21156,7 +21204,7 @@ export const useRawDataStore = create<DataState>()(
         }
         catch { throw new FinancialDataReviewError('التكلفة الفعلية للمشروع', 'المجموع خارج النطاق الآمن') }
         if (evmLines.some(line => !Number.isFinite(line.qty) || line.qty < 0 || !Number.isSafeInteger(line.unitPriceMinor) || line.unitPriceMinor < 0 || !Number.isSafeInteger(line.estCostMinor) || line.estCostMinor < 0 || !Number.isFinite(line.progressPercent) || line.progressPercent < 0 || line.progressPercent > 100)) throw new FinancialDataReviewError('جدول كميات المشروع', 'بيانات القيمة المكتسبة غير صالحة')
-        const result = computeProjectEvm(evmLines, actual)
+        const result = computeProjectEvm(evmLines, actual, get().getProjectCommitments(projectId).totalMinor)
         if ([result.budgetAtCompletionMinor, result.contractLinesTotalMinor, result.earnedValueMinor, result.earnedBudgetMinor, result.overrunMinor, ...result.lines.flatMap(line => [line.budgetCostMinor, line.earnedValueMinor, line.earnedBudgetMinor])].some(value => !Number.isSafeInteger(value)) || !Number.isFinite(result.progressPercent) || (result.cpi != null && !Number.isFinite(result.cpi))) throw new FinancialDataReviewError('جدول كميات المشروع', 'مجاميع القيمة المكتسبة خارج النطاق الآمن')
         return result
       },

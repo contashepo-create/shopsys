@@ -383,18 +383,18 @@ export function ClientCollectionsPage() {
 /* ═══════════════ لوحة القيمة المكتسبة EVM ═══════════════ */
 
 export function EvmDashboardPage() {
-  const { projects, boqItems, projectCosts, purchases, purchaseReturns, payrollSlips, payrollRuns, journal, getProjectEvm } = useDataStore()
+  const { projects, boqItems, projectCosts, purchases, purchaseReturns, payrollSlips, payrollRuns, journal, purchaseOrders, subContracts, subCertificates, getProjectEvm } = useDataStore()
   const cur = useCur()
   const fmt = (m: number) => formatMinor(m, cur, false)
   const [projectId, setProjectId] = useState('')
 
   const review = useMemo(() => {
-    void boqItems; void projectCosts; void purchases; void purchaseReturns; void payrollSlips; void payrollRuns; void journal
+    void boqItems; void projectCosts; void purchases; void purchaseReturns; void payrollSlips; void payrollRuns; void journal; void purchaseOrders; void subContracts; void subCertificates
     if (!projectId) return { evm: null, failed: false }
     if (!projects.some(project => project.id === Number(projectId))) return { evm: null, failed: true }
     try { return { evm: getProjectEvm(Number(projectId)), failed: false } }
     catch (error) { if (error instanceof FinancialDataReviewError) return { evm: null, failed: true }; throw error }
-  }, [projectId, getProjectEvm, projects, boqItems, projectCosts, purchases, purchaseReturns, payrollSlips, payrollRuns, journal])
+  }, [projectId, getProjectEvm, projects, boqItems, projectCosts, purchases, purchaseReturns, payrollSlips, payrollRuns, journal, purchaseOrders, subContracts, subCertificates])
   const evm = review.evm
 
   const hasBoq = projectId ? boqItems.some((b) => b.projectId === Number(projectId)) : false
@@ -429,12 +429,14 @@ export function EvmDashboardPage() {
               </div>
             </div>
           )}
-          <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
+          <div className="grid grid-cols-2 lg:grid-cols-7 gap-3" data-evm-kpis>
             {[
               { label: 'موازنة الإتمام BAC', value: fmt(evm.budgetAtCompletionMinor), color: 'text-slate-700 dark:text-slate-200' },
               { label: 'القيمة المكتسبة EV', value: fmt(evm.earnedValueMinor), color: 'text-emerald-600' },
               { label: 'الموازنة المكتسبة', value: fmt(evm.earnedBudgetMinor), color: 'text-sky-600' },
               { label: 'التكلفة الفعلية AC', value: fmt(evm.actualCostMinor), color: evm.costOverrun ? 'text-rose-500' : 'text-slate-700 dark:text-slate-200' },
+              { label: 'ملتزم — أوامر شراء/عقود باطن مفتوحة', value: fmt(evm.committedCostMinor), color: 'text-indigo-600 dark:text-indigo-300' },
+              { label: 'الفعلي + الملتزم', value: fmt(evm.actualPlusCommittedMinor), color: 'text-slate-700 dark:text-slate-200' },
               { label: 'كفاءة التكلفة CPI', value: evm.cpi == null ? '—' : String(evm.cpi), color: evm.cpi != null && evm.cpi < 1 ? 'text-rose-500' : 'text-emerald-600' },
             ].map((kpi, i) => (
               <div key={i} style={{ animationDelay: `${i * 40}ms` }} className={`anim-up ${card} p-4`}>

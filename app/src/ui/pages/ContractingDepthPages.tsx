@@ -24,6 +24,8 @@ import { openPrintPreview } from '../components/printPreviewStore.ts'
 import { usePrintSwitches } from '../hooks/usePrintSwitches.ts'
 import { todayLocalIso } from '../../core/time.ts'
 import { FinancialDataReviewError } from '../../core/financialDataReview.ts'
+import { CommitmentOverBudgetError } from '../../core/contracting.ts'
+import { confirmDialog } from '../components/confirmStore.ts'
 
 const useCur = () => {
   const { setup } = useAppStore()
@@ -290,18 +292,26 @@ export function SubcontractorsPage() {
   }
 
   const saveContract = () => {
-    try {
-      if (projectId === '') throw new Error('اختر المشروع')
-      const c = addSubContract({
-        projectId: projectId as number, contractorName: name.trim(), scopeAr: scope.trim(),
-        supplierId: supplierId ? Number(supplierId) : null,
-        contractValueMinor: toMinor(value, cur.decimals), retentionPercent: Number(retention) || 0,
-        taxWithholdPercent: Number(withhold) || 0, boqItemIds: assignedBoq, advanceRecoveryPercent: Number(advPct) || 0,
-        startDate: todayLocalIso(),
-      })
-      toast.show(`أُنشئ عقد الباطن ${c.contractNumber} ✅`)
-      setOpen(false); setName(''); setScope(''); setValue(''); setSupplierId(''); setWithhold('0'); setAdvPct('0'); setAssignedBoq([])
-    } catch (e) { toast.show((e as Error).message, 'error') }
+    const payload = (confirmCommitmentOverBudget?: boolean) => ({
+      projectId: projectId as number, contractorName: name.trim(), scopeAr: scope.trim(),
+      supplierId: supplierId ? Number(supplierId) : null,
+      contractValueMinor: toMinor(value, cur.decimals), retentionPercent: Number(retention) || 0,
+      taxWithholdPercent: Number(withhold) || 0, boqItemIds: assignedBoq, advanceRecoveryPercent: Number(advPct) || 0,
+      startDate: todayLocalIso(),
+      ...(confirmCommitmentOverBudget ? { confirmCommitmentOverBudget: true } : {}),
+    })
+    const done = (c: SubContract) => { toast.show(`أُنشئ عقد الباطن ${c.contractNumber} ✅`); setOpen(false); setName(''); setScope(''); setValue(''); setSupplierId(''); setWithhold('0'); setAdvPct('0'); setAssignedBoq([]) }
+    if (projectId === '') { toast.show('اختر المشروع', 'error'); return }
+    void (async () => {
+      try { done(addSubContract(payload())) }
+      catch (e) {
+        // عقد الباطن التزام من اعتماده: تجاوز موازنة «مقاولون» يحتاج تأكيدًا صريحًا (قرار المالك 2026-12-07)
+        if (!(e instanceof CommitmentOverBudgetError)) { toast.show((e as Error).message, 'error'); return }
+        const ok = await confirmDialog({ title: 'التزام فوق الموازنة', message: `${e.message}\n\nمتابعة اعتماد العقد؟`, confirmLabel: 'اعتماد رغم التجاوز', cancelLabel: 'تراجع', testId: 'commitment-over-budget' })
+        if (!ok) return
+        try { done(addSubContract(payload(true))); toast.show('اعتُمد العقد كالتزام فوق الموازنة بموافقتك ⚠') } catch (e2) { toast.show((e2 as Error).message, 'error') }
+      }
+    })()
   }
 
   const saveCert = () => {

@@ -31,7 +31,7 @@ function useCur() {
 
 /* ─────────────────────────── موازنة المشروع والانحرافات ─────────────────────────── */
 export function ProjectBudgetPage() {
-  const { projects, projectBudgets, projectCosts, purchases, purchaseReturns, payrollSlips, payrollRuns, journal, setProjectBudget, getProjectBudgetVariance } = useDataStore()
+  const { projects, projectBudgets, projectCosts, purchases, purchaseReturns, payrollSlips, payrollRuns, journal, purchaseOrders, subContracts, subCertificates, setProjectBudget, getProjectBudgetVariance, getProjectCommitments } = useDataStore()
   const { cur, fmt } = useCur()
   const toast = useToast()
   const open = projects.filter((p) => p.status === 'active')
@@ -46,10 +46,12 @@ export function ProjectBudgetPage() {
   const review = useMemo(() => {
     void projectBudgets; void projectCosts; void purchases; void purchaseReturns
     void payrollSlips; void payrollRuns; void journal
-    try { return { report: project ? getProjectBudgetVariance(project.id) : null, failed: false } }
-    catch (error) { if (error instanceof FinancialDataReviewError) return { report: null, failed: true }; throw error }
-  }, [project, getProjectBudgetVariance, projectBudgets, projectCosts, purchases, purchaseReturns, payrollSlips, payrollRuns, journal])
+    void purchaseOrders; void subContracts; void subCertificates // الالتزامات تُعاد قراءتها مع كل تغيّر في مصادرها
+    try { return { report: project ? getProjectBudgetVariance(project.id) : null, commitments: project ? getProjectCommitments(project.id) : null, failed: false } }
+    catch (error) { if (error instanceof FinancialDataReviewError) return { report: null, commitments: null, failed: true }; throw error }
+  }, [project, getProjectBudgetVariance, getProjectCommitments, projectBudgets, projectCosts, purchases, purchaseReturns, payrollSlips, payrollRuns, journal, purchaseOrders, subContracts, subCertificates])
   const report = review.report
+  const commitments = review.commitments
 
   const startEdit = () => {
     if (!project) return
@@ -80,7 +82,7 @@ export function ProjectBudgetPage() {
       <div className="flex items-center justify-between flex-wrap gap-3">
         <div>
           <h1 className="text-xl font-black text-slate-800 dark:text-white flex items-center gap-2"><Scale className="w-5 h-5 text-orange-500" /> موازنة المشروع والانحرافات</h1>
-          <p className="text-[12px] text-slate-500 mt-1">موازنة تقديرية لكل فئة تكلفة تُقارن بالفعلي أولاً بأول — تحذير عند 85٪ وتجاوز فوق 100٪. الفئة التي تتركها صفراً لا تُقارن ولا تُصدر أي تنبيه في الجرس.</p>
+          <p className="text-[12px] text-slate-500 mt-1">موازنة تقديرية لكل فئة تكلفة تُقارن بالفعلي والالتزامات أولاً بأول — الملتزم (أوامر شراء مُرسلة لموردها + عقود باطن بعد شهاداتها) يستهلك من الموازنة منذ اعتماده؛ تحذير عند 85٪ وتجاوز فوق 100٪. الفئة التي تتركها صفراً لا تُقارن ولا تُصدر أي تنبيه في الجرس.</p>
         </div>
         <div className="flex items-center gap-2">
           <QuickSelect value={pid ?? ''} onChange={(e) => setProjectId(Number(e.target.value))} className={inputCls + ' !w-56'}>
@@ -103,6 +105,8 @@ export function ProjectBudgetPage() {
                 <th className="p-3 text-right font-bold">الفئة</th>
                 <th className="p-3 text-left font-bold">الموازنة</th>
                 <th className="p-3 text-left font-bold">الفعلي</th>
+                <th className="p-3 text-left font-bold" title="أوامر شراء مُرسلة لم تُستلم + عقود باطن نشطة بعد شهاداتها">ملتزم</th>
+                <th className="p-3 text-left font-bold" title="الموازنة − الفعلي − الملتزم">المتاح</th>
                 <th className="p-3 text-left font-bold">الانحراف</th>
                 <th className="p-3 text-center font-bold">الاستهلاك</th>
                 <th className="p-3 text-center font-bold">الحالة</th>
@@ -116,6 +120,8 @@ export function ProjectBudgetPage() {
                     <td className="p-3 font-bold text-slate-700 dark:text-slate-200">{COST_KIND_LABELS[r.kind].icon} {COST_KIND_LABELS[r.kind].nameAr}</td>
                     <td className="p-3 text-left tabular-nums">{fmt(r.budgetMinor)}</td>
                     <td className="p-3 text-left tabular-nums font-bold">{fmt(r.actualMinor)}</td>
+                    <td className="p-3 text-left tabular-nums text-indigo-600 dark:text-indigo-300" data-budget-committed={r.kind}>{r.committedMinor > 0 ? fmt(r.committedMinor) : '—'}</td>
+                    <td className={`p-3 text-left tabular-nums font-bold ${r.status === 'no-budget' ? 'text-slate-400' : r.availableMinor < 0 ? 'text-rose-600' : 'text-emerald-600'}`} data-budget-available={r.kind}>{r.status === 'no-budget' ? '—' : fmt(r.availableMinor)}</td>
                     {/* بلا موازنة (صفر) ⇒ لا انحراف: «—» رمادية بدل «عجز» حمراء تُشعر المستخدم بتجاوز لم يطلبه */}
                     <td className={`p-3 text-left tabular-nums font-bold ${r.status === 'no-budget' ? 'text-slate-400' : r.varianceMinor >= 0 ? 'text-emerald-600' : 'text-rose-600'}`}>
                       {r.status === 'no-budget' ? '—' : r.varianceMinor >= 0 ? `وفر ${fmt(r.varianceMinor)}` : `عجز ${fmt(-r.varianceMinor)}`}
@@ -138,11 +144,40 @@ export function ProjectBudgetPage() {
                 <td className="p-3">الإجمالي</td>
                 <td className="p-3 text-left tabular-nums">{fmt(report.totalBudgetMinor)}</td>
                 <td className="p-3 text-left tabular-nums">{fmt(report.totalActualMinor)}</td>
+                <td className="p-3 text-left tabular-nums" data-budget-committed="total">{report.totalCommittedMinor > 0 ? fmt(report.totalCommittedMinor) : '—'}</td>
+                <td className={`p-3 text-left tabular-nums ${report.totalBudgetMinor - report.totalActualMinor - report.totalCommittedMinor >= 0 ? 'text-emerald-600' : 'text-rose-600'}`} data-budget-available="total">{fmt(Math.abs(report.totalBudgetMinor - report.totalActualMinor - report.totalCommittedMinor))}</td>
                 <td className={`p-3 text-left tabular-nums ${report.totalBudgetMinor - report.totalActualMinor >= 0 ? 'text-emerald-600' : 'text-rose-600'}`}>{fmt(Math.abs(report.totalBudgetMinor - report.totalActualMinor))}</td>
                 <td colSpan={2} />
               </tr>
             </tfoot>
           </table>
+        </div>
+      )}
+
+      {/* تفصيل الالتزامات: أمر شراء مشروعي مُرسل (المتبقي غير المستلم) وعقد باطن نشط (بعد شهاداته) — قراءة فقط بلا قيد */}
+      {project && commitments && (
+        <div className={card + ' p-3'} data-project-commitments={project.id}>
+          <div className="flex items-center justify-between flex-wrap gap-2">
+            <div className="text-[13px] font-black text-slate-700 dark:text-slate-200">🔗 التزامات المتعهدَين <span className="text-[11px] font-normal text-slate-400">— أوامر شراء مُرسلة لموردها لم تُستلم، وعقود باطن نشطة بعد خصم شهاداتها؛ تتحول إلى فعلي بالاستلام/الشهادة</span></div>
+            <div className="text-[12px] font-bold text-indigo-600 dark:text-indigo-300" data-project-commitments-total={commitments.totalMinor}>الإجمالي المفتوح {fmt(commitments.totalMinor)} {cur.symbol}</div>
+          </div>
+          {commitments.sources.length === 0 ? (
+            <p className="text-[12px] text-slate-400 mt-2">لا التزامات مفتوحة — اربط أمر الشراء بالمشروع عند إنشائه ثم أرسله للمورد، أو اعتمد عقد مقاول باطن.</p>
+          ) : (
+            <table className="w-full text-[12px] mt-2">
+              <thead className="text-slate-400 text-[11px]"><tr><th className="p-2 text-right font-bold">المستند</th><th className="p-2 text-right font-bold">الفئة</th><th className="p-2 text-left font-bold">قيمة المستند</th><th className="p-2 text-left font-bold">المفتوح (ملتزم)</th></tr></thead>
+              <tbody>
+                {commitments.sources.map((src) => (
+                  <tr key={`${src.kind}-${src.id}`} className="border-t border-slate-100 dark:border-slate-800" data-project-commitment={src.number}>
+                    <td className="p-2"><span className="font-mono text-[11px] text-slate-500">{src.number}</span> <span className="text-slate-700 dark:text-slate-200">{src.label}</span></td>
+                    <td className="p-2">{COST_KIND_LABELS[src.kind].icon} {COST_KIND_LABELS[src.kind].nameAr}</td>
+                    <td className="p-2 text-left tabular-nums">{fmt(src.totalMinor)}</td>
+                    <td className="p-2 text-left tabular-nums font-bold text-indigo-600 dark:text-indigo-300">{fmt(src.openMinor)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
         </div>
       )}
 
