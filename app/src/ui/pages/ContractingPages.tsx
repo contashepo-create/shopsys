@@ -15,12 +15,12 @@ import { getEffectiveActiveBranch, useDataStore, useRawDataStore } from '../../d
 import { withInvoiceCommitLock } from '../../data/invoiceCommitLock.ts'
 import { projectExtractFingerprint, ProjectCommitUnconfirmedError, withProjectExtractCommit } from '../../data/projectExtractCommit.ts'
 import { projectCreditFingerprint, withProjectCreditCommit } from '../../data/projectCreditCommit.ts'
-import type { Project, ProjectOperationalStatus } from '../../core/contracting.ts'
+import type { Project, ProjectOperationalStatus, RevenueRecognitionBasis } from '../../core/contracting.ts'
 import { effectivePermissionsFor, rolesWithOverrides } from '../../core/permissions.ts'
 import { useAppStore } from '../../stores/app.store.ts'
 import { getCountry } from '../../core/countries.ts'
 import { formatMinor, toMinor } from '../../core/money.ts'
-import { COST_KIND_LABELS, CHANGE_ORDER_STATUS_LABELS, boqItemTotal, effectiveContractValue, type CostKind } from '../../core/contracting.ts'
+import { COST_KIND_LABELS, CHANGE_ORDER_STATUS_LABELS, boqItemTotal, effectiveContractValue, netFromInclusiveVat, REVENUE_RECOGNITION_LABELS, REVENUE_RECOGNITION_EVIDENCE_MAX, CONTRACT_VAT_PERCENTS, type CostKind } from '../../core/contracting.ts'
 import { ADVANCE_TAX_DOCUMENT_KIND_LABELS, planProjectAdvanceTax, type ProjectAdvanceTaxFact } from '../../core/projectAdvanceTax.ts'
 import { allocateProjectAdvance } from '../../core/projectAdvanceRecovery.ts'
 import { Btn, Field, inputCls, Modal, useToast, EmptyState } from '../components/ui.tsx'
@@ -237,7 +237,15 @@ export function ProjectsPage() {
   const boqTotalMinor = validBoqLines.reduce((a, l) => a + Math.round(Number(l.qty) * toMinor(l.unitPrice, cur.decimals)), 0)
   // نمط الإدخال: بنود (الافتراضي العالمي) أو قيمة إجمالية (عقود المقطوعية بلا جدول)
   const [valueMode, setValueMode] = useState<'boq' | 'manual'>('boq')
-  const effectiveContractMinor = valueMode === 'boq' ? boqTotalMinor : toMinor(contractValue, cur.decimals)
+  /* البند 5: العقد الشامل للضريبة يُفكّ عند الإدخال (المخزَّن هو الصافي دائماً)، وأساس الاعتراف
+     بالإيراد (IFRS 15) يُختار صراحة بدليل من العقد — لا يُستنتج من القيود ولا يُخمَّن. */
+  const [contractVatInclusive, setContractVatInclusive] = useState<string>('')
+  const [recognition, setRecognition] = useState<'' | RevenueRecognitionBasis>('')
+  const [recognitionEvidence, setRecognitionEvidence] = useState('')
+  const contractGrossMinor = valueMode === 'boq' ? boqTotalMinor : toMinor(contractValue, cur.decimals)
+  const effectiveContractMinor = contractVatInclusive === ''
+    ? contractGrossMinor
+    : (contractGrossMinor > 0 && CONTRACT_VAT_PERCENTS.includes(Number(contractVatInclusive) as 0 | 5 | 15) ? netFromInclusiveVat(contractGrossMinor, Number(contractVatInclusive)) : 0)
 
   /* §92: أخطاء مانعة وتحذيرات قبل إنشاء المشروع — لوحة مثل فاتورة الأعلاف */
   const projectIssues: PrePostIssue[] = [
@@ -268,7 +276,7 @@ export function ProjectsPage() {
     const draft = upsertAdvancedInvoiceDraft({
       id: projDraftId, kind: 'project',
       name: `مسودة مشروع — ${nameAr.trim() || 'بلا اسم'}`,
-      payload: JSON.stringify({ nameAr, clientName, clientId, contractValue, retention, startDate, notes, contractNumber, location, expectedEnd, managerId, tags, valueMode, boqDraft, boqSections }),
+      payload: JSON.stringify({ nameAr, clientName, clientId, contractValue, retention, startDate, notes, contractNumber, location, expectedEnd, managerId, tags, valueMode, boqDraft, boqSections, contractVatInclusive, recognition, recognitionEvidence }),
     })
     toast.show(`حُفظت مسودة المشروع ${new Date(draft.updatedAt).toLocaleTimeString('ar-EG')} ✓`)
   }
@@ -279,6 +287,7 @@ export function ProjectsPage() {
       setNameAr(d.nameAr ?? ''); setClientName(d.clientName ?? ''); setClientId(d.clientId ?? ''); setContractValue(d.contractValue ?? '')
       setRetention(d.retention ?? '5'); setStartDate(d.startDate ?? todayLocalIso()); setNotes(d.notes ?? '')
       setContractNumber(d.contractNumber ?? ''); setLocation(d.location ?? ''); setExpectedEnd(d.expectedEnd ?? ''); setManagerId(d.managerId ?? ''); setTags(d.tags ?? '')
+      setContractVatInclusive(typeof d.contractVatInclusive === 'string' ? d.contractVatInclusive : ''); setRecognition(d.recognition === 'over_time' || d.recognition === 'point_in_time' ? d.recognition : ''); setRecognitionEvidence(typeof d.recognitionEvidence === 'string' ? d.recognitionEvidence : '')
       setValueMode(d.valueMode ?? 'boq'); setBoqDraft(d.boqDraft?.length ? d.boqDraft : [emptyBoqLine()]); setBoqSections(Array.isArray(d.boqSections) ? d.boqSections : []); setCollapsedSections([]); setDeletingSection(null)
       setOpen(true)
       toast.show('استُعيدت مسودة المشروع — أكمل وأنشئه ✓')
@@ -295,6 +304,8 @@ export function ProjectsPage() {
         nameAr: nameAr.trim(), clientName: clientName.trim(),
         clientId: clientId ? Number(clientId) : null,
         contractValueMinor: effectiveContractMinor,
+        ...(contractVatInclusive !== '' ? { contractGrossMinor: contractGrossMinor, contractVatPercent: Number(contractVatInclusive) } : {}),
+        ...(recognition ? { revenueRecognition: recognition, revenueRecognitionEvidence: recognitionEvidence.trim() } : {}),
         retentionPercent: Number(retention) || 0, startDate, notes: notes.trim(),
         contractNumber: contractNumber.trim(), location: location.trim(),
         expectedEndDate: expectedEnd, managerEmployeeId: managerId ? Number(managerId) : null,
@@ -314,7 +325,7 @@ export function ProjectsPage() {
       setProjDraftId(crypto.randomUUID())
       toast.show(`أُنشئ المشروع ${p.code}${valueMode === 'boq' ? ` بجدول كميات من ${validBoqLines.length} بند — قيمة العقد ${fmt(effectiveContractMinor)}` : ''} ✅`)
       setOpen(false); setNameAr(''); setClientName(''); setClientId(''); setContractValue(''); setRetention('5'); setNotes('')
-      setContractNumber(''); setLocation(''); setExpectedEnd(''); setManagerId(''); setTags(''); setBoqDraft([emptyBoqLine()]); setBoqSections([]); setCollapsedSections([]); setDeletingSection(null); setValueMode('boq')
+      setContractNumber(''); setLocation(''); setExpectedEnd(''); setManagerId(''); setTags(''); setBoqDraft([emptyBoqLine()]); setBoqSections([]); setCollapsedSections([]); setDeletingSection(null); setValueMode('boq'); setContractVatInclusive(''); setRecognition(''); setRecognitionEvidence('')
     } catch (e) { toast.show((e as Error).message, 'error') }
   }
 
@@ -651,6 +662,8 @@ export function ProjectsPage() {
   const epPending = useRef(false)
   /* سد فجوة تقرير النشاط #11: لا مرجعية زمنية لاستحقاق الإفراج عن المحتجز بعد التسليم */
   const [epHandover, setEpHandover] = useState(''); const [epDlpMonths, setEpDlpMonths] = useState('')
+  /* البند 5: الضريبة الشاملة وأساس الاعتراف — تُقرأ من المشروع ولا تُستنتج */
+  const [epVatInclusive, setEpVatInclusive] = useState(''); const [epRecognition, setEpRecognition] = useState<'' | RevenueRecognitionBasis>(''); const [epRecognitionEvidence, setEpRecognitionEvidence] = useState('')
   const openProjectEdit = (p: Project) => {
     if (epPending.current) return
     try { setEpFingerprint(useRawDataStore.getState().previewProjectEditFingerprint(p.id)) }
@@ -659,7 +672,8 @@ export function ProjectsPage() {
     setEpSections((p.boqSections ?? []).map(section => ({ ...section })))
     setEpLines(boqItems.filter(item => item.projectId === p.id).map(item => ({ id: item.id, code: item.code, descriptionAr: item.descriptionAr, unit: item.unit, qty: String(item.qty), unitPrice: String(item.unitPriceMinor / 10 ** cur.decimals), estCost: String((item.estCostMinor ?? 0) / 10 ** cur.decimals), sectionId: item.sectionId ?? null })))
     setEpName(p.nameAr); setEpClient(p.clientName); setEpClientId(p.clientId != null ? String(p.clientId) : '')
-    setEpValue(String(p.contractValueMinor / 10 ** cur.decimals)); setEpRetention(String(p.retentionPercent))
+    setEpValue(String((p.contractGrossMinor ?? p.contractValueMinor) / 10 ** cur.decimals)); setEpRetention(String(p.retentionPercent))
+    setEpVatInclusive(p.contractVatPercent != null ? String(p.contractVatPercent) : ''); setEpRecognition(p.revenueRecognition ?? ''); setEpRecognitionEvidence(p.revenueRecognitionEvidence ?? '')
     setEpStart(p.startDate); setEpEnd(p.expectedEndDate ?? ''); setEpLocation(p.location ?? '')
     setEpContractNo(p.contractNumber ?? ''); setEpNotes(p.notes ?? '')
     setEpManager(p.managerEmployeeId != null ? String(p.managerEmployeeId) : ''); setEpTags((p.tags ?? []).join('، '))
@@ -674,7 +688,9 @@ export function ProjectsPage() {
       const lines = epLines.map(line => ({ ...(line.id == null ? {} : { id: line.id }), code: line.code, descriptionAr: line.descriptionAr, unit: line.unit, qty: Number(line.qty), unitPriceMinor: toMinor(line.unitPrice, cur.decimals), estCostMinor: toMinor(line.estCost || '0', cur.decimals), sectionId: line.sectionId ?? null }))
       const changes = {
         nameAr: epName.trim(), clientName: epClient.trim(), clientId: epClientId ? Number(epClientId) : null,
-        ...(epValue ? { contractValueMinor: toMinor(epValue, cur.decimals) } : {}),
+        ...(epValue ? { contractValueMinor: epVatInclusive === '' ? toMinor(epValue, cur.decimals) : netFromInclusiveVat(toMinor(epValue, cur.decimals), Number(epVatInclusive)) } : {}),
+        ...(epVatInclusive === '' ? { contractGrossMinor: null, contractVatPercent: null } : { contractGrossMinor: toMinor(epValue, cur.decimals), contractVatPercent: Number(epVatInclusive) }),
+        revenueRecognition: epRecognition || null, revenueRecognitionEvidence: epRecognition ? epRecognitionEvidence.trim() : '',
         retentionPercent: Number(epRetention) || 0, startDate: epStart, expectedEndDate: epEnd || undefined,
         location: epLocation.trim() || undefined, contractNumber: epContractNo.trim() || undefined, notes: epNotes.trim(),
         actualHandoverDate: epHandover || null, defectsLiabilityMonths: epDlpMonths ? Number(epDlpMonths) : null,
@@ -984,9 +1000,27 @@ export function ProjectsPage() {
                   </button>
                 ))}
               </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 p-3 border-b border-slate-200 dark:border-slate-700" data-project-contract-tax-recognition>
+                <Field label="قيمة العقد والضريبة" hint="القيمة الصافية هي ما يُخزَّن ويُحتسب به الإنجاز والسقف؛ الشاملة تُحفظ للتوثيق فقط">
+                  <select aria-label="ضريبة قيمة العقد" data-project-contract-vat className={inputCls} value={contractVatInclusive} onChange={(e) => setContractVatInclusive(e.target.value)}>
+                    <option value="">صافية — قبل الضريبة</option>
+                    {CONTRACT_VAT_PERCENTS.map((pct) => <option key={pct} value={String(pct)}>شاملة للضريبة {pct}٪</option>)}
+                  </select>
+                  {contractVatInclusive !== '' && <small className="block text-[11px] text-emerald-700" data-project-contract-net-preview>الصافي المخزَّن بعد فك {contractVatInclusive}٪: {fmt(effectiveContractMinor)} {cur.symbol}</small>}
+                </Field>
+                <Field label="أساس الاعتراف بالإيراد (IFRS 15)" hint="يُحدد من العقد — يُحجب مركز العقد إن تُرك بلا تحديد">
+                  <select aria-label="أساس الاعتراف بالإيراد" data-project-revenue-recognition className={inputCls} value={recognition} onChange={(e) => setRecognition(e.target.value as '' | RevenueRecognitionBasis)}>
+                    <option value="">غير محدد — راجع العقد</option>
+                    {(Object.keys(REVENUE_RECOGNITION_LABELS) as RevenueRecognitionBasis[]).map((key) => <option key={key} value={key}>{REVENUE_RECOGNITION_LABELS[key]}</option>)}
+                  </select>
+                </Field>
+                <Field label="دليل الأساس من العقد" hint="بند/طبيعة الأعمال — مطلوب عند اختيار الأساس">
+                  <input aria-label="دليل أساس الاعتراف" data-project-revenue-recognition-evidence className={inputCls} maxLength={REVENUE_RECOGNITION_EVIDENCE_MAX} value={recognitionEvidence} onChange={(e) => setRecognitionEvidence(e.target.value)} placeholder={recognition ? 'مثال: البند 4 — إنشاء على أرض العميل' : 'اختر الأساس أولاً'} />
+                </Field>
+              </div>
               {valueMode === 'manual' ? (
                 <div className="p-4">
-                  <Field label={`قيمة العقد الإجمالية — بدون ضريبة (${cur.symbol}) *`} hint="§95: العقد صافٍ بلا ض.ق.م (تظهر في العرض والمستخلص فقط) — لعقود المقطوعية بلا جدول كميات">
+                  <Field label={contractVatInclusive === '' ? `قيمة العقد الإجمالية — بدون ضريبة (${cur.symbol}) *` : `قيمة العقد كما وردت — شاملة الضريبة ${contractVatInclusive}٪ (${cur.symbol}) *`} hint="§95: العقد صافٍ بلا ض.ق.م (تظهر في العرض والمستخلص فقط) — لعقود المقطوعية بلا جدول كميات">
                     <input id="project-contract-value" value={contractValue} onChange={(e) => setContractValue(e.target.value)} inputMode="decimal" className={inputCls} />
                   </Field>
                 </div>
@@ -1694,6 +1728,21 @@ export function ProjectsPage() {
               <div className="col-span-2 text-xs text-slate-500"><CustomerProfileSummary profile={customers.find(customer => customer.id === Number(epClientId))} /><br />{(editPrj.clientId ?? null) === (epClientId ? Number(epClientId) : null) ? <DocumentContactSummary history={editPrj.customerContactHistory} customerId={editPrj.clientId} /> : <span>تُسجل بيانات التواصل عند حفظ الربط الجديد.</span>}</div>
               <Field label={`قيمة العقد — بدون ضريبة (${cur.code})`} hint={locked ? '🔒 صدرت مستخلصات — تعديل القيمة بأمر تغيير فقط' : epLines.length ? 'تُحسب من بنود جدول الكميات عند تغييرها' : 'صافية بلا ض.ق.م · قبل أول مستخلص فقط'}>
                 <input className={inputCls} type="number" disabled={locked || epLines.length > 0} value={locked || epLines.length ? String(editPrj.contractValueMinor / 10 ** cur.decimals) : epValue} onChange={(e) => setEpValue(e.target.value)} aria-label="قيمة العقد" />
+              </Field>
+              <Field label="ضريبة قيمة العقد" hint={epVatInclusive === '' ? 'القيمة صافية قبل الضريبة' : `شاملة ${epVatInclusive}٪ — الصافي المخزَّن: ${fmt(epValue ? netFromInclusiveVat(toMinor(epValue, cur.decimals), Number(epVatInclusive)) : 0)} ${cur.symbol}`}>
+                <select aria-label="ضريبة قيمة العقد" data-project-edit-contract-vat className={inputCls} value={epVatInclusive} onChange={(e) => setEpVatInclusive(e.target.value)} disabled={locked}>
+                  <option value="">صافية — قبل الضريبة</option>
+                  {CONTRACT_VAT_PERCENTS.map((pct) => <option key={pct} value={String(pct)}>شاملة للضريبة {pct}٪</option>)}
+                </select>
+              </Field>
+              <Field label="أساس الاعتراف بالإيراد (IFRS 15)" hint="من العقد — يُحجب مركز العقد إن تُرك بلا تحديد">
+                <select aria-label="أساس الاعتراف بالإيراد" data-project-edit-revenue-recognition className={inputCls} value={epRecognition} onChange={(e) => setEpRecognition(e.target.value as '' | RevenueRecognitionBasis)}>
+                  <option value="">غير محدد — راجع العقد</option>
+                  {(Object.keys(REVENUE_RECOGNITION_LABELS) as RevenueRecognitionBasis[]).map((key) => <option key={key} value={key}>{REVENUE_RECOGNITION_LABELS[key]}</option>)}
+                </select>
+              </Field>
+              <Field label="دليل الأساس من العقد" hint="بند/طبيعة الأعمال — مطلوب عند اختيار الأساس">
+                <input aria-label="دليل أساس الاعتراف" data-project-edit-revenue-recognition-evidence className={inputCls} maxLength={REVENUE_RECOGNITION_EVIDENCE_MAX} value={epRecognitionEvidence} onChange={(e) => setEpRecognitionEvidence(e.target.value)} />
               </Field>
               <Field label="محتجز ضمان الأعمال ٪" hint="يؤثر على المستخلصات القادمة فقط"><input className={inputCls} type="number" value={epRetention} onChange={(e) => setEpRetention(e.target.value)} aria-label="نسبة المحتجز" /></Field>
               <Field label="مدير المشروع"><PartyQuickPicker parties={employees.filter(employee => employee.active || employee.id === Number(epManager))} value={epManager ? Number(epManager) : 0} onChange={id => setEpManager(id ? String(id) : '')} cashLabel="لاحقاً" label="بحث مدير المشروع" cashValue={0} /></Field>

@@ -14,7 +14,7 @@ import { useDataStore } from '../../data/repo.ts'
 import { useAppStore } from '../../stores/app.store.ts'
 import { getCountry } from '../../core/countries.ts'
 import { addMinor, formatMinor } from '../../core/money.ts'
-import { COST_KIND_LABELS, type CostKind, projectReportCard, type ProjectReportCard, clientContractingCard, type ClientProjectRow } from '../../core/contracting.ts'
+import { COST_KIND_LABELS, REVENUE_RECOGNITION_LABELS, type CostKind, projectReportCard, type ProjectReportCard, clientContractingCard, type ClientProjectRow } from '../../core/contracting.ts'
 import { netProjectExtractTotals } from '../../core/projectExtractRefundIntegrity.ts'
 import { creditedProjectRetention } from '../../core/projectExtractNet.ts'
 import { toCsv } from '../../core/security.ts'
@@ -268,6 +268,19 @@ function ReviewedContractingReportsPage() {
     totalRow: ['الإجمالي', '', fmt(totals.contract), '', fmt(totals.extracted), fmt(totals.costs), fmt(totals.profit), fmt(totals.retention), fmt(totals.advances), totalOpenLabel, ''],
   }))
 
+  /** البند 5 (IFRS 15): صفوف مركز العقد — تُحجب الأرقام حين لا أساس معلن؛ لا تُخمَّن. */
+  const contractPositionRows = (c: ReturnType<typeof projectReportCard>): (readonly (string | number)[])[] => {
+    const pos = c.contractPosition
+    const money = (v: number | null) => (v == null ? '— محجوب' : fmt(v))
+    return [
+      ['أساس الاعتراف بالإيراد (IFRS 15)', pos.basis ? REVENUE_RECOGNITION_LABELS[pos.basis] : 'غير محدد — راجع العقد'],
+      ['الأعمال المفوترة صافية الإشعارات (قبل الضريبة)', money(pos.billedNetMinor)],
+      ['الإيراد المعترف به وفق الأساس', money(pos.recognizedRevenueMinor)],
+      ['أصل العقد (إيراد معترف به غير مفوتر)', money(pos.contractAssetMinor)],
+      ['التزام العقد (مفوتر غير معترف به)', money(pos.contractLiabilityMinor)],
+      ['ملاحظة الإفصاح', pos.note],
+    ]
+  }
   const printProjectCard = () => {
     if (!selected) return
     const c = selected.card
@@ -295,6 +308,7 @@ function ReviewedContractingReportsPage() {
       ['دفعات مقدمة مستردة', fmt(c.advancesRecoveredMinor)],
       ['دفعات مقدمة متبقية', fmt(c.advancesRemainingMinor)],
       ['ذمم مفتوحة (مستخلصات)', openProjectLabel(selected.project.id)],
+      ...contractPositionRows(c),
     ]
     const body = [
       htmlTableHtml({ headers: ['مؤشرات البطاقة', 'القيمة'], numCols: [1], rows: kpiRows }),
@@ -441,6 +455,9 @@ function ReviewedContractingReportsPage() {
                   'فواتير إضافية (عدد)': r.card.additionalSalesCount, 'مرتجعاتها (عدد)': r.card.additionalReturnsCount, 'إيراد الإضافيات': fmt(r.card.additionalRevenueMinor), 'تكلفة الإضافيات': fmt(r.card.additionalCostMinor),
                   'التكاليف': fmt(r.card.costsMinor), 'الربح': fmt(r.card.profitMinor), 'الهامش ٪': r.card.marginPercent,
                   'محتجز قائم': fmt(r.card.retentionHeldMinor), 'دفعات مقدمة متبقية': fmt(r.card.advancesRemainingMinor),
+                  'أساس الاعتراف (IFRS 15)': r.card.contractPosition.basis ? REVENUE_RECOGNITION_LABELS[r.card.contractPosition.basis] : 'غير محدد',
+                  'أصل العقد': r.card.contractPosition.contractAssetMinor == null ? 'محجوب' : fmt(r.card.contractPosition.contractAssetMinor),
+                  'التزام العقد': r.card.contractPosition.contractLiabilityMinor == null ? 'محجوب' : fmt(r.card.contractPosition.contractLiabilityMinor),
                   'ذمم مفتوحة': openProjectLabel(r.project.id), 'الحالة': projectSystemStatusLabel(r.project.status),
                 })), `تقرير-مشاريع-المقاولات-${todayLocalIso()}.csv`)}
                   className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 text-white text-[12px] font-bold hover:bg-emerald-700 transition-all"><FileSpreadsheet size={14} /> تصدير اللوحة CSV</button>
@@ -517,6 +534,7 @@ function ReviewedContractingReportsPage() {
                       { 'البند': 'دفعات مقدمة مستردة', 'القيمة': fmt(selected.card.advancesRecoveredMinor) },
                       { 'البند': 'دفعات مقدمة متبقية', 'القيمة': fmt(selected.card.advancesRemainingMinor) },
                       { 'البند': 'ذمم مفتوحة (مستخلصات)', 'القيمة': openProjectLabel(selected.project.id) },
+                      ...contractPositionRows(selected.card).map(([k, v]) => ({ 'البند': String(k), 'القيمة': String(v) })),
                     ], `تقرير-${selected.project.code}.csv`)}
                       className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-emerald-600 text-white text-[12px] font-bold hover:bg-emerald-700 transition-all"><FileSpreadsheet size={14} /> تصدير بطاقة المشروع</button>
                     </div>
@@ -541,6 +559,17 @@ function ReviewedContractingReportsPage() {
                     {kpi('مقدمة مستلمة', fmt(selected.card.advancesReceivedMinor), 'text-sky-600')}
                     {kpi('مقدمة متبقية', fmt(selected.card.advancesRemainingMinor), 'text-sky-600')}
                     {kpi('ذمم مفتوحة', openProjectLabel(selected.project.id), 'text-rose-600')}
+                  </div>
+                  {/* البند 5: مركز العقد وفق الأساس التعاقدي — عرض إفصاح لا يُرحّل؛ الأرقام تُحجب بلا أساس معلن */}
+                  <div className="rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-500/5 p-3 text-xs space-y-1" data-project-contract-position data-basis={selected.card.contractPosition.basis ?? ''} data-status={selected.card.contractPosition.status}>
+                    <div className="flex flex-wrap gap-x-4 gap-y-1 font-bold">
+                      <span>مركز العقد (IFRS 15): {selected.card.contractPosition.basis ? REVENUE_RECOGNITION_LABELS[selected.card.contractPosition.basis] : 'الأساس غير محدد — راجع العقد'}</span>
+                      <span>المفوتر الصافي: {fmt(selected.card.contractPosition.billedNetMinor)}</span>
+                      <span>المعترف به: {selected.card.contractPosition.recognizedRevenueMinor == null ? 'محجوب' : fmt(selected.card.contractPosition.recognizedRevenueMinor)}</span>
+                      <span className="text-emerald-700">أصل العقد: {selected.card.contractPosition.contractAssetMinor == null ? 'محجوب' : fmt(selected.card.contractPosition.contractAssetMinor)}</span>
+                      <span className="text-amber-700">التزام العقد: {selected.card.contractPosition.contractLiabilityMinor == null ? 'محجوب' : fmt(selected.card.contractPosition.contractLiabilityMinor)}</span>
+                    </div>
+                    <p className="text-slate-500">{selected.card.contractPosition.note}</p>
                   </div>
 
                   <div className="grid grid-cols-5 gap-1.5 text-center">

@@ -72,6 +72,17 @@ export interface Project {
   actualHandoverDate?: string | null
   /** مدة فترة الضمان/الصيانة بالشهور بعد التسليم — بعدها يستحق الإفراج عن المحتجز المتبقي */
   defectsLiabilityMonths?: number | null
+  /**
+   * البند 5 (IFRS 15): أساس الاعتراف بالإيراد كما يحدده العقد — يُختار صراحة ولا
+   * يُستنتج من القيود. غيابه = «غير محدد» فتُحجب أرقام مركز العقد ولا تُخمَّن.
+   */
+  revenueRecognition?: RevenueRecognitionBasis | null
+  /** دليل الأساس من العقد (بند/صفحة/طبيعة الأعمال) — مطلوب عند تحديد الأساس. */
+  revenueRecognitionEvidence?: string
+  /** قيمة العقد كما وردت في العقد شاملة الضريبة (إن كان العقد شاملاً) — للتوثيق فقط. */
+  contractGrossMinor?: number | null
+  /** نسبة الضريبة التي فُكّت من القيمة الشاملة؛ contractValueMinor هو الصافي دائماً. */
+  contractVatPercent?: number | null
 }
 
 export function validateProject(p: Pick<Project, 'nameAr' | 'contractValueMinor' | 'retentionPercent'>): string[] {
@@ -80,6 +91,135 @@ export function validateProject(p: Pick<Project, 'nameAr' | 'contractValueMinor'
   if (!Number.isInteger(p.contractValueMinor) || p.contractValueMinor <= 0) errors.push('قيمة العقد يجب أن تكون موجبة')
   if (p.retentionPercent < 0 || p.retentionPercent > 20) errors.push('نسبة المحتجز بين 0 و20٪')
   return errors
+}
+
+/* ─── البند 5 — IFRS 15: أساس الاعتراف بالإيراد ومركز العقد (عرض إفصاح لا يُرحّل) ───
+   القيود المعتمدة تبقى قيود المستخلصات (4107/1104/1105/2102)؛ ما هنا **قراءة** تجيب:
+   ماذا يجب أن يُظهر المركز المالي وفق الأساس التعاقدي المختار؟ إن خالف ما رُحّل،
+   يظهر الفرق صراحة للتسوية اليدوية — لا تُنشأ قيود تلقائية ولا تُعدَّل مستندات. */
+
+export type RevenueRecognitionBasis = 'over_time' | 'point_in_time'
+
+export const REVENUE_RECOGNITION_LABELS: Record<RevenueRecognitionBasis, string> = {
+  over_time: 'على مدى الزمن',
+  point_in_time: 'عند نقطة زمنية (التسليم)',
+}
+
+export const REVENUE_RECOGNITION_EVIDENCE_MAX = 300
+
+export type ContractPositionStatus = 'unspecified' | 'aligned' | 'before_handover' | 'after_handover'
+
+export interface ContractPosition {
+  basis: RevenueRecognitionBasis | null
+  status: ContractPositionStatus
+  /** الأعمال المفوترة صافية الإشعارات الدائنة، قبل الضريبة — من المستخلصات المثبتة. */
+  billedNetMinor: Minor
+  /** الإيراد الذي يقتضيه الأساس حتى تاريخه؛ null حين لا أساس. */
+  recognizedRevenueMinor: Minor | null
+  /** أصل العقد = إيراد معترف به لم يُفوتر (recognized − billed) موجباً. */
+  contractAssetMinor: Minor | null
+  /** التزام العقد = مفوتر لم يُعترف به (billed − recognized) موجباً. */
+  contractLiabilityMinor: Minor | null
+  handoverDate: string | null
+  /** ملاحظة حدود بالعربية تُعرض كما هي في الشاشة والطباعة. */
+  note: string
+}
+
+export function validateRevenueRecognition(input: {
+  basis: RevenueRecognitionBasis | null | undefined
+  evidence: string | undefined
+}): string[] {
+  const errors: string[] = []
+  const basis = input.basis ?? null
+  if (basis != null && basis !== 'over_time' && basis !== 'point_in_time') errors.push('أساس الاعتراف بالإيراد غير صالح')
+  const evidence = (input.evidence ?? '').trim()
+  if (basis != null && !evidence) errors.push('دليل أساس الاعتراف من العقد مطلوب (بند/طبيعة الأعمال)')
+  if (evidence.length > REVENUE_RECOGNITION_EVIDENCE_MAX) errors.push(`دليل أساس الاعتراف بحد أقصى ${REVENUE_RECOGNITION_EVIDENCE_MAX} حرف`)
+  if (basis == null && evidence) errors.push('اختر أساس الاعتراف أولاً أو احذف دليله')
+  return errors
+}
+
+export interface ContractPositionInput {
+  project: Pick<Project, 'revenueRecognition' | 'actualHandoverDate'> & { contractEffectiveMinor: Minor }
+  billedNetMinor: Minor
+  extractsCount: number
+}
+
+export function contractPosition(input: ContractPositionInput): ContractPosition {
+  const { project, billedNetMinor, extractsCount } = input
+  const basis = project.revenueRecognition ?? null
+  const handover = project.actualHandoverDate ?? null
+  if (basis == null) {
+    return {
+      basis: null, status: 'unspecified', billedNetMinor, recognizedRevenueMinor: null, contractAssetMinor: null, contractLiabilityMinor: null,
+      handoverDate: handover,
+      note: 'أساس الاعتراف بالإيراد غير محدد في العقد — تُحجب أرقام أصل/التزام العقد ولا تُخمَّن. حدّده من بيانات المشروع مع دليل العقد.',
+    }
+  }
+  if (basis === 'over_time') {
+    // النظام يعترف بالإيراد بالمستخلصات المعتمدة (4107) — أي الإيراد المعترف به = المفوتر الصافي.
+    // الأعمال المنفذة غير المستخلصة (WIP) لا تُقاس هنا بنسبة إنجاز مستقلة؛ يُذكر صراحة.
+    return {
+      basis, status: 'aligned', billedNetMinor, recognizedRevenueMinor: billedNetMinor, contractAssetMinor: 0, contractLiabilityMinor: 0,
+      handoverDate: handover,
+      note: 'على مدى الزمن: الإيراد المعترف به = المستخلصات المعتمدة صافية الإشعارات (4107)، فلا أصل ولا التزام عقد من الفوترة. الأعمال المنفذة غير المستخلصة (WIP) لا تُقاس بنسبة إنجاز مستقلة هنا — سجّلها بتسوية يدوية موثقة إن لزم.',
+    }
+  }
+  // point_in_time: لا إيراد قبل التسليم؛ المفوتر قبله التزام عقد (إيراد غير مكتسب)، وبعده يُعترف بالعقد الفعلي كاملاً.
+  if (!handover) {
+    return {
+      basis, status: 'before_handover', billedNetMinor, recognizedRevenueMinor: 0, contractAssetMinor: 0, contractLiabilityMinor: billedNetMinor,
+      handoverDate: null,
+      note: extractsCount > 0
+        ? 'نقطة زمنية قبل التسليم: الإيراد المعترف به صفر وفق الأساس التعاقدي، وكل المفوتر التزام عقد (إيراد غير مكتسب) — بينما قيود المستخلصات رحّلته إيراداً (4107). تسوية الفرق يدوية موثقة عند إعداد القوائم.'
+        : 'نقطة زمنية قبل التسليم: لا فوترة بعد — لا أصل ولا التزام عقد.',
+    }
+  }
+  const recognized = project.contractEffectiveMinor
+  const diff = recognized - billedNetMinor
+  return {
+    basis, status: 'after_handover', billedNetMinor, recognizedRevenueMinor: recognized,
+    contractAssetMinor: diff > 0 ? diff : 0, contractLiabilityMinor: diff < 0 ? -diff : 0, handoverDate: handover,
+    note: diff > 0
+      ? 'بعد التسليم: الإيراد المعترف به = قيمة العقد الفعلية؛ ما لم يُفوتر بعد أصل عقد (مستحق غير مفوتر) حتى إصدار مستخلصه.'
+      : diff < 0
+        ? 'بعد التسليم: المفوتر يزيد على قيمة العقد الفعلية — الفائق التزام عقد (أو مستخلص زائد) يحتاج مراجعة/أمر تغيير.'
+        : 'بعد التسليم: المفوتر = قيمة العقد الفعلية — لا أصل ولا التزام عقد.',
+  }
+}
+
+/**
+ * فكّ ضريبة شاملة من قيمة عقد: الصافي = الإجمالي × 100 ÷ (100 + النسبة)، بأقرب وحدة صغرى.
+ * الإجمالي سالب أو نسبة خارج [0, 100] تُرفض — لا تُخمَّن قيمة عقد.
+ */
+export function netFromInclusiveVat(grossMinor: Minor, vatPercent: number): Minor {
+  if (!Number.isSafeInteger(grossMinor) || grossMinor < 0) throw new FinancialDataReviewError('قيمة العقد الشاملة', 'قيمة غير صحيحة')
+  if (!Number.isFinite(vatPercent) || vatPercent < 0 || vatPercent > 100) throw new FinancialDataReviewError('نسبة الضريبة', 'نسبة غير صالحة')
+  return Math.round((grossMinor * 100) / (100 + vatPercent))
+}
+
+export const CONTRACT_VAT_PERCENTS = [0, 5, 15] as const
+
+/**
+ * حارس اللقطة (الدمج/الاستعادة/المزامنة): القيمة الشاملة لا تنفصل عن صافيها ونسبتها،
+ * وأساس الاعتراف لا ينفصل عن دليله. السجلات القديمة بلا هذه الحقول تمرّ كما هي — لا
+ * يُختلق لها شيء؛ والمتناقض يُرفض كاملاً لا يُصحَّح جزئياً.
+ */
+export function assertProjectContractFieldsSafe(snapshot: Record<string, unknown>): void {
+  const projects = snapshot.projects
+  if (!Array.isArray(projects)) return
+  for (const row of projects as unknown[]) {
+    if (!row || typeof row !== 'object') continue
+    const project = row as Record<string, unknown>
+    const gross = project.contractGrossMinor ?? null
+    const percent = project.contractVatPercent ?? null
+    if (gross != null || percent != null) {
+      if (typeof gross !== 'number' || !Number.isSafeInteger(gross) || typeof percent !== 'number' || !Number.isInteger(percent)) throw new Error('قيمة العقد الشاملة ونسبة ضريبتها يُحفظان معاً — لقطة غير متطابقة')
+      if (netFromInclusiveVat(gross, percent) !== project.contractValueMinor) throw new Error('قيمة العقد (الصافي) لا تطابق القيمة الشاملة بعد فك الضريبة — لقطة غير متطابقة')
+    }
+    if (project.revenueRecognition != null && (project.revenueRecognition !== 'over_time' && project.revenueRecognition !== 'point_in_time')) throw new Error('أساس الاعتراف بالإيراد غير صالح — لقطة غير متطابقة')
+    if (project.revenueRecognition != null && (typeof project.revenueRecognitionEvidence !== 'string' || !project.revenueRecognitionEvidence.trim())) throw new Error('أساس الاعتراف بالإيراد بلا دليل من العقد — لقطة غير متطابقة')
+  }
 }
 
 /** نهاية تقويمية استرشادية فقط: لا تثبت التسليم أو حق التحصيل التعاقدي. */
@@ -367,10 +507,12 @@ export interface ProjectReportCard extends ProjectProfit {
   advancesReceivedMinor: Minor
   advancesRecoveredMinor: Minor
   advancesRemainingMinor: Minor
+  /** البند 5 (IFRS 15): مركز العقد وفق الأساس التعاقدي — عرض إفصاح لا يُرحّل. */
+  contractPosition: ContractPosition
 }
 
 export function projectReportCard(
-  project: Pick<Project, 'contractValueMinor'>,
+  project: Pick<Project, 'contractValueMinor' | 'revenueRecognition' | 'actualHandoverDate'>,
   extracts: readonly { grossMinor: Minor; vatMinor: Minor; retentionMinor: Minor; date: string }[],
   costs: readonly { kind: CostKind; amountMinor: Minor }[],
   releasedRetentionMinor: Minor,
@@ -395,6 +537,11 @@ export function projectReportCard(
     advancesReceivedMinor: received,
     advancesRecoveredMinor: recovered,
     advancesRemainingMinor: received - recovered,
+    contractPosition: contractPosition({
+      project: { ...project, contractEffectiveMinor: effectiveContractValue(project.contractValueMinor, orders) },
+      billedNetMinor: base.extractedMinor,
+      extractsCount: extracts.length,
+    }),
   }
 }
 

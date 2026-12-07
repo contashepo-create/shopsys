@@ -13,6 +13,7 @@ import { assertPayrollProjectHistoryPreserved } from '../core/payrollProjectHist
 import { assertJournalHistoryPreserved } from '../core/ledgerHistoryGuard.ts'
 import { assertPurchaseExpenseCancellationsSafe } from '../core/purchaseExpenseCancellationGuard.ts'
 import { assertPurchaseExpenseReversalsSafe } from '../core/purchaseExpenseReversal.ts'
+import { assertProjectContractFieldsSafe } from '../core/contracting.ts'
 import type { JournalEntry } from '../core/ledger.ts'
 import type { BoqItem, ChangeOrder } from '../core/contracting.ts'
 
@@ -181,6 +182,7 @@ export function mergeConcurrentSnapshots(base: string | null, local: string, rem
   if (state) {
     assertPurchaseExpenseCancellationsSafe(state)
     assertPurchaseExpenseReversalsSafe(state)
+    assertProjectContractFieldsSafe(state as unknown as Record<string, unknown>)
     for (const payload of [base, local, remote]) {
       const previous = persistedState(payload)
       if (previous) {
@@ -501,6 +503,7 @@ export function newJournalEntries(nextPayloadJson: string, previousPayloadJson: 
   const previous = persistedState(previousPayloadJson)
   if (next) assertPurchaseExpenseCancellationsSafe(next)
   if (next) assertPurchaseExpenseReversalsSafe(next)
+  if (next) assertProjectContractFieldsSafe(next as unknown as Record<string, unknown>)
   // حماية ختامي محفوظ عند كتابة لقطة غير متعارضة أيضاً، لا عند الدمج فقط.
   // لا نختلق أساساً للسجلات القديمة، ونراجع أيضاً تغيّر جدول الكميات.
   if (previous && Array.isArray(previous.projectExtracts) && previous.projectExtracts.some(row => row && typeof row === 'object' && row.isFinal === true)) {

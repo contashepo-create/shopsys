@@ -5,6 +5,7 @@ import { fullCoa } from './treasury.ts'
 import { SOURCE_REFERENCE_COLLECTIONS, SOURCE_REFERENCE_COLLECTION_OPTIONS } from './sourceTypes.ts'
 import { assertPurchaseExpenseCancellationsSafe } from './purchaseExpenseCancellationGuard.ts'
 import { assertPurchaseExpenseReversalsSafe } from './purchaseExpenseReversal.ts'
+import { assertProjectContractFieldsSafe } from './contracting.ts'
 
 type Snapshot = Record<string, unknown>
 type BranchYear = { id: number; branchId?: number | null; status: 'open' | 'closed'; nameAr: string; startDate: string; endDate: string }
@@ -30,6 +31,7 @@ export function assertJournalSnapshotSafe(
 ): void {
   assertPurchaseExpenseCancellationsSafe(snapshot)
   assertPurchaseExpenseReversalsSafe(snapshot)
+  assertProjectContractFieldsSafe(snapshot as unknown as Record<string, unknown>)
   const incoming = snapshot.journal
   if (incoming == null) return
   if (!Array.isArray(incoming)) throw new Error('دفتر اليومية في اللقطة ليس قائمة صالحة')

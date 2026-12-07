@@ -36,6 +36,7 @@ import { expensesSummary, expenseDetails, expenseSourceTypes, invoiceExpensesByC
 import { accountName } from './accountNames.ts'
 import { inputCls, useToast } from '../components/ui.tsx'
 import { FinancialReportsTab } from './FinancialReportsTab.tsx'
+import { LegacyDataAuditSection } from './LegacyDataAuditSection.tsx'
 import { RepresentativeSalesTab } from './RepresentativeSalesTab.tsx'
 import { FxTreasuryTab } from './FxTreasuryTab.tsx'
 import { PurchasesInvoicesReportTab, SalesInvoicesReportTab } from './InvoiceReportsTabs.tsx'
@@ -1718,7 +1719,11 @@ export function ReportsPage() {
 
       {tab === 'representatives' && <RepresentativeSalesTab period={period} cur={cur} />}
       {tab === 'financial' && (
-        <FinancialReportsTab period={period} cur={cur} companyName={setup.shopName || 'المنشأة'} />
+        <>
+          <FinancialReportsTab period={period} cur={cur} companyName={setup.shopName || 'المنشأة'} />
+          {/* البند 10: جرد البيانات التاريخية — قراءة فقط، مستقل عن فترة التقرير */}
+          <LegacyDataAuditSection companyName={setup.shopName || 'المنشأة'} />
+        </>
       )}
       {tab === 'currencies' && (
         <FxTreasuryTab cur={cur} companyName={setup.shopName || 'المنشأة'} />
