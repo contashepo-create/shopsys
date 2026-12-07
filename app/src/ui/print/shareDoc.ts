@@ -22,6 +22,8 @@ interface ShareDocPdfArgs {
   settings: ReceiptSettings
   /** قالب الطباعة للـ PDF — الافتراضي A4 (الأنسب للإرسال) */
   template?: InvoiceTemplate
+  /** مستند كميات فقط (سند التسليم بلا أسعار) — نفس طبقة الإخفاء في الطباعة */
+  hidePrices?: boolean
   docLabel: string
   docNumber: string
   /** رقم الطرف (عميل/مورد) — فارغ = يفتح واتساب لاختيار الجهة */
@@ -44,7 +46,7 @@ export function shareDocPdfViaWhatsapp(args: ShareDocPdfArgs): void {
     toast.show((error as Error).message, 'error')
     return
   }
-  const html = buildModelHtml(model, cur, settings, template)
+  const html = buildModelHtml(model, cur, settings, template, { hidePrices: args.hidePrices })
   const fileName = safePdfFileName(docLabelToPrefix(docLabel), docNumber)
   const link = waChatLink(phone ? '+' + phone : '', docShareMessage(docLabel, docNumber, shopName))
   toast.show(`جارٍ توليد PDF لـ ${docLabel} ${docNumber}…`)

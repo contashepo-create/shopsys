@@ -210,11 +210,15 @@ function signatures(m: ReceiptModel, s: ReceiptSettings): string {
   if (!s.showSignatures) return ''
   // خانات توقيع خاصة بالمستند (سند التسليم: المستلم باسمه وهويته وتوقيعه المرسوم)
   if (m.signatureBlocks?.length) {
+    /* خانات التوقيع الخاصة (سند التسليم) — صف واحد، خليتا ارتفاع واحد: التسمية فوق صندوق
+       التوقيع ثابت الارتفاع (يُرسَم فيه التوقيع أو يُوقَّع يدويًا)، والاسم/الهوية تحته.
+       بلاغ المالك 2026-12-07: «التوقيعات أسفل بعضها ومكان التوقيع غير متناسق» — كان كل div
+       داخل .sig يرث خطًا متقطعًا علويًا فتتكدس الخطوط وتختلف ارتفاعات الخانة المرسومة عن الفارغة. */
     const cells = m.signatureBlocks.map((block) => {
       const image = safeLogoUrl(block.dataUrl)
-      return `<div class="sig-block"><div class="sig-role">${esc(block.role)}</div>${image ? `<img class="sig-img" src="${image}" alt="توقيع" />` : '<div class="sig-line"></div>'}${block.caption ? `<div class="sig-caption">${esc(block.caption)}</div>` : ''}</div>`
+      return `<div class="sigcell"><div class="sigrole">${esc(block.role)}</div><div class="sigbox" data-signature-box>${image ? `<img class="sigimg" src="${image}" alt="توقيع" />` : ''}</div><div class="sigcap">${block.caption ? esc(block.caption) : '&nbsp;'}</div></div>`
     }).join('')
-    return `<div class="sig custom" data-signature-blocks style="grid-template-columns:repeat(${m.signatureBlocks.length},1fr)">${cells}</div>`
+    return `<div class="siggrid" data-signature-blocks style="grid-template-columns:repeat(${m.signatureBlocks.length},minmax(0,1fr))">${cells}</div>`
   }
   return `<div class="sig"><div>توقيع البائع</div><div>توقيع المستلم</div></div>`
 }
@@ -308,7 +312,7 @@ function renderElegant(m: ReceiptModel, cur: CurrencyConfig, s: ReceiptSettings,
     </div>` : ''}
     <div class="tbl-wrap" style="border:1px solid ${accent}26;">${itemsTable(m, cur, s, { elegant: true })}</div>
     <div class="bottom dark" style="background:${accent};">
-      ${s.showWords ? `<div class="words dark"><div class="wt">المبلغ كتابةً</div><div class="wv">${esc(amountInWords(m.totalMinor, cur))}</div></div>` : '<div></div>'}
+      ${s.showWords && !s.hidePrices && !m.documentary ? `<div class="words dark"><div class="wt">المبلغ كتابةً</div><div class="wv">${esc(amountInWords(m.totalMinor, cur))}</div></div>` : '<div></div>'}
       ${totalsBlock(m, cur, s, true)}
     </div>
     ${signatures(m, s)}${footer(m, s)}
@@ -335,7 +339,7 @@ function renderRoyal(m: ReceiptModel, cur: CurrencyConfig, s: ReceiptSettings, a
     </div>` : ''}
     <div class="tbl-wrap" style="border:1.5px solid ${accent}44;border-radius:10px;overflow:hidden;margin-top:10px">${itemsTable(m, cur, s, { elegant: true })}</div>
     <div class="bottom dark" style="background:linear-gradient(135deg, ${night}, #292524);border-radius:10px;border-inline-start:4px solid ${accent}">
-      ${s.showWords ? `<div class="words dark"><div class="wt" style="color:${accent}">المبلغ كتابةً</div><div class="wv">${esc(amountInWords(m.totalMinor, cur))}</div></div>` : '<div></div>'}
+      ${s.showWords && !s.hidePrices && !m.documentary ? `<div class="words dark"><div class="wt" style="color:${accent}">المبلغ كتابةً</div><div class="wv">${esc(amountInWords(m.totalMinor, cur))}</div></div>` : '<div></div>'}
       ${totalsBlock(m, cur, s, true)}
     </div>
     ${signatures(m, s)}${footer(m, s)}
@@ -441,6 +445,10 @@ export function renderInvoiceA4Html(model: ReceiptModel, cur: CurrencyConfig, se
   .totals .grand { font-size: 12.5px !important; }
   .words .wv { font-size: 10px !important; }
   .sig { gap: 40px !important; margin-top: 18px !important; font-size: 9.5px !important; }
+  .siggrid { gap: 6mm !important; margin-top: 5mm !important; font-size: 9.5px !important; }
+  .siggrid .sigbox { height: 18mm !important; }
+  .siggrid .sigrole { font-size: 10px !important; }
+  .siggrid .sigcap { font-size: 9px !important; }
   .head { padding-bottom: 8px !important; margin-bottom: 8px !important; }
   .bottom { margin-top: 8px !important; }
   .foot { margin-top: 9px !important; }` : ''}
@@ -452,12 +460,13 @@ export function renderInvoiceA4Html(model: ReceiptModel, cur: CurrencyConfig, se
   .phead img { max-width: 100%; object-fit: contain; }
   .pfoot { position: relative; z-index: 1; text-align: center; margin-top: 6mm; }
   .pfoot img { max-width: 100%; object-fit: contain; }
-  .sig.custom { gap: 24px; }
-  .sig-block { display: flex; flex-direction: column; align-items: center; gap: 6px; }
-  .sig-role { font-weight: 800; }
-  .sig-img { max-height: 22mm; max-width: 100%; object-fit: contain; }
-  .sig-line { width: 100%; border-top: 1px dashed #94a3b8; padding-top: 6px; min-height: 14mm; }
-  .sig-caption { font-size: 10px; color: #64748b; border-top: 1px dashed #94a3b8; padding-top: 4px; width: 100%; }
+  /* خانات التوقيع الخاصة (سند التسليم): صف واحد، صندوق ثابت الارتفاع لكل خانة — لا خطوط متقطعة متداخلة */
+  .siggrid { display: grid; gap: 10mm; margin-top: 8mm; text-align: center; color: #334155; font-size: 11px; break-inside: avoid; page-break-inside: avoid; }
+  .sigcell { display: flex; flex-direction: column; gap: 2mm; min-width: 0; }
+  .siggrid .sigrole { font-weight: 800; font-size: 11.5px; }
+  .siggrid .sigbox { height: 24mm; border: 1px solid #94a3b8; border-radius: 3mm; background: #f8fafc; display: flex; align-items: center; justify-content: center; overflow: hidden; }
+  .siggrid .sigimg { max-width: 92%; max-height: 88%; object-fit: contain; }
+  .siggrid .sigcap { font-size: 10.5px; color: #475569; min-height: 1.5em; }
   /* العلامة المائية فوق كل المحتوى (z-index:5) — الشفافية المنخفضة تمنعها من إعاقة القراءة
      (إصلاح: كانت z-index:0 فتختفي خلف خلفيات جدول الأصناف) */
   .wm { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center;

@@ -248,7 +248,7 @@ describe('الطباعة — خانات التوقيع وقالب «إذن تس�
     rows: [{ nameAr: 'TEA-1 — شاي معتّق', qty: 3, unit: 'علبة', unitPriceMinor: 6000, totalMinor: 18000 }],
     totalMinor: 18000, paidMinor: 0, operatorName: 'المالك', settings: settings(),
     meta: [{ label: 'المصدر', value: 'فاتورة SAL-1' }],
-    signatureBlocks: [{ role: 'المُسلِّم', caption: 'اختبار التسليم' }, { role: 'المستلم', caption: 'سالم', dataUrl: PNG }],
+    signatureBlocks: [{ role: 'توقيع المُسلِّم', caption: 'اختبار التسليم' }, { role: 'توقيع المستلم', caption: 'سالم', dataUrl: PNG }],
     documentary: true,
   })
   const model = () => buildSimpleDocModel(modelArgs())
@@ -306,6 +306,80 @@ describe('الطباعة — خانات التوقيع وقالب «إذن تس�
     expect(hidden).not.toContain('<div class="sigblocks">')
     expect(hidden).not.toContain(PNG)
     expect(DEFAULT_RECEIPT_SETTINGS.showSignatures, 'الافتراضي: تُطبع خانات التوقيع').toBe(true)
+  })
+
+  /* ─── بلاغ المالك 2026-12-07: القوالب المتاحة · بلا طريقة دفع · توقيعات عملية ─── */
+  const pageModel = () => buildSimpleDocModel({ ...modelArgs(), paymentLabel: '', refCode: '' })
+  const ALL_TEMPLATES = ['thermal', 'a4', 'a5', 'tax', 'compact'] as const
+
+  it('«كميات فقط» طبقة فوق كل قالب: الأسعار والإجماليات مخفية في الحراري وA4 وA5 والضريبي والمختصر', () => {
+    for (const template of ALL_TEMPLATES) {
+      const html = buildModelHtml(pageModel(), cur, { ...settings(), showWords: true }, template, { hidePrices: true })
+      expect(html, `${template}: سعر الوحدة`).not.toContain('سعر الوحدة')
+      expect(html, `${template}: × السعر`).not.toContain('× السعر')
+      expect(html, `${template}: قيمة البضاعة`).not.toContain('قيمة البضاعة المُسلَّمة')
+      expect(html, `${template}: الإجمالي المستحق`).not.toContain('الإجمالي المستحق')
+      expect(html, `${template}: المبلغ كتابةً`).not.toContain('المبلغ كتابةً')
+      expect(html, `${template}: عمود الإجمالي`).not.toContain('class="amt"')
+      expect(html, `${template}: الكمية بالوحدة`).toContain('3 علبة')
+      expect(html, `${template}: خانات التوقيع`).toMatch(/data-signature-blocks|class="sigblocks"/)
+    }
+    /* الطبقة لا تمس القالب ولا النمط: الملكي يبقى ملكيًا، والحراري يبقى حراريًا */
+    expect(buildModelHtml(pageModel(), cur, { ...settings(), a4Style: 'royal' }, 'a4', { hidePrices: true })).toContain('sheet royal')
+    expect(buildModelHtml(pageModel(), cur, { ...settings(), a4Style: 'ledger' }, 'a4', { hidePrices: true })).toContain('sheet ledger')
+    expect(buildModelHtml(pageModel(), cur, settings(), 'thermal', { hidePrices: true })).toContain('الصنف — الكمية')
+    expect(buildModelHtml(pageModel(), cur, settings(), 'thermal', { hidePrices: true })).not.toContain('الإجمالي')
+    /* بلا الطبقة (أسعار ظاهرة) يبقى القالب كما هو */
+    const priced = buildModelHtml(pageModel(), cur, settings(), 'a4')
+    expect(priced).toContain('سعر الوحدة')
+    expect(priced).toContain('قيمة البضاعة المُسلَّمة')
+    /* الفواتير الأخرى لا تتأثر: الطبقة اختيارية */
+    const invoice = buildSimpleDocModel({ ...modelArgs(), documentary: false, signatureBlocks: undefined, paymentLabel: 'نقدي', refCode: 'INV-1' })
+    const invoiceHtml = buildModelHtml(invoice, cur, settings(), 'a4')
+    expect(invoiceHtml).toContain('طريقة الدفع')
+    expect(invoiceHtml).toContain('مرجع التتبع')
+    expect(invoiceHtml).toContain('سعر الوحدة')
+  })
+
+  it('سند التسليم بلا «طريقة دفع» ولا «مرجع تتبع» مكرر في كل القوالب', () => {
+    for (const template of [...ALL_TEMPLATES, 'delivery'] as const) {
+      const html = buildModelHtml(pageModel(), cur, settings(), template, template === 'delivery' ? undefined : { hidePrices: true })
+      expect(html, `${template}: طريقة الدفع`).not.toContain('طريقة الدفع')
+      expect(html, `${template}: مرجع التتبع`).not.toContain('مرجع التتبع')
+      expect(html, `${template}: الرقم`).toContain('DN-0001')
+      expect(html, `${template}: رقم المستند`).not.toContain('رقم الفاتورة')
+    }
+  })
+
+  it('التوقيعات: صف واحد بصندوق ثابت الارتفاع لكل خانة — الموقّعة والفارغة متساويتان، بلا خطوط متقطعة متكدسة', () => {
+    const a4 = buildModelHtml(pageModel(), cur, settings(), 'a4', { hidePrices: true })
+    expect(a4).toContain('class="siggrid" data-signature-blocks style="grid-template-columns:repeat(2,minmax(0,1fr))"')
+    expect(a4.match(/data-signature-box/g)).toHaveLength(2)
+    expect(a4).toContain('class="sigrole">توقيع المُسلِّم')
+    expect(a4).toContain('class="sigrole">توقيع المستلم')
+    expect(a4, 'الصورة المرسومة داخل الصندوق').toContain(`<div class="sigbox" data-signature-box><img class="sigimg" src="${PNG}"`)
+    expect(a4, 'خانة المُسلِّم الفارغة صندوق فارغ لا خط').toMatch(/<div class="sigbox" data-signature-box><\/div>/)
+    expect(a4, 'لا خطوط متقطعة على العناصر الداخلية').not.toContain('sig-line')
+    expect(a4).not.toContain('sig-block')
+    expect(a4).toMatch(/\.siggrid \.sigbox \{ height: 24mm;/)
+    expect(a4).toMatch(/\.siggrid \{ display: grid; gap: 10mm;/)
+    const thermal = buildModelHtml(pageModel(), cur, settings(), 'thermal', { hidePrices: true })
+    expect(thermal).toContain('<div class="sigblocks">')
+    expect(thermal.match(/data-signature-box/g)).toHaveLength(2)
+    expect(thermal).not.toContain('sigline')
+    expect(thermal).toMatch(/\.sigbox \{ height: (16|13)mm; margin-top: 2mm; border: 1\.5px solid #000;/)
+    /* إخفاء التوقيعات من الإعدادات يخفي الصندوقين معًا */
+    expect(buildModelHtml(pageModel(), cur, { ...settings(), showSignatures: false }, 'a4', { hidePrices: true })).not.toContain('data-signature-blocks')
+  })
+
+  it('الأنماط البطاقية (فاخر/ملكي) لا تطبع «المبلغ كتابةً» للمستند التوثيقي حتى مع إظهار الأسعار', () => {
+    for (const a4Style of ['elegant', 'royal', 'modern', 'classic', 'ledger', 'split', 'letter', 'register', 'project', 'compact'] as const) {
+      const html = buildModelHtml(pageModel(), cur, { ...settings(), a4Style, showWords: true }, 'a4')
+      expect(html, `${a4Style}: المبلغ كتابةً`).not.toContain('المبلغ كتابةً')
+      expect(html).toContain('قيمة البضاعة المُسلَّمة')
+    }
+    const invoice = buildSimpleDocModel({ ...modelArgs(), documentary: false, signatureBlocks: undefined })
+    expect(buildModelHtml(invoice, cur, { ...settings(), a4Style: 'royal', showWords: true }, 'a4')).toContain('المبلغ كتابةً')
   })
 
   it('بادئة ملف PDF لسند التسليم «DN» لا «INV» — والملف يُسمّى برقم السند', () => {

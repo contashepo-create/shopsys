@@ -205,7 +205,10 @@ describe('دورة الحياة من الواجهة — حفظ ثم توقيع �
     view.unmount()
   })
 
-  it('الطباعة من القائمة: سند بلا أسعار (قالب إذن تسليم) يحمل خانتي التوقيع والتوقيع المرسوم', () => {
+  it('الطباعة من القائمة: السند يتبع قالب الطباعة الدائم (A4 بالنمط المختار) ويخفي الأسعار كطبقة، وبرّد ما لا يخص التسليم', () => {
+    /* بلاغ المالك 2026-12-07: «لا تتبع القوالب المتاحة للفاتورة وثابتة عند قالب واحد» — كان ثابتًا على A4 كلاسيكي/قالب إذن التسليم */
+    const originalReceipt = useAppStore.getState().receipt
+    act(() => { useAppStore.setState({ receipt: { ...originalReceipt, defaultTemplate: 'a4', a4Style: 'royal', showWords: true } }) })
     const view = renderPage()
     const printButton = document.querySelector('[data-dn-row="DN-0001"] button[title="معاينة وطباعة السند"]') as HTMLButtonElement
     expect(printButton, 'زر الطباعة غائب').toBeTruthy()
@@ -215,19 +218,49 @@ describe('دورة الحياة من الواجهة — حفظ ثم توقيع �
     const html = preview.handle?.html ?? ''
     expect(html).toContain('سند تسليم')
     expect(html).toContain('DN-0001')
+    expect(html, 'نمط A4 الدائم (ملكي) لم يُتبع').toContain('sheet royal')
     expect(html).toContain('data-signature-blocks')
+    expect(html, 'خانتا التوقيع بصندوق ثابت الارتفاع').toMatch(/data-signature-box[\s\S]*data-signature-box/)
     expect(html).toContain(PNG)
     expect(html).toContain('سالم العتيبي')
     expect(html, 'سند كميات فقط يعرض الأسعار').not.toContain('سعر الوحدة')
+    expect(html, 'سند كميات فقط يعرض قيمة البضاعة').not.toContain('قيمة البضاعة المُسلَّمة')
+    expect(html, 'لا «مبلغ كتابةً» في مستند توثيقي').not.toContain('المبلغ كتابةً')
+    expect(html, 'سند تسليم بلا «طريقة دفع»').not.toContain('طريقة الدفع')
+    expect(html, 'لا «مرجع تتبع» مكررًا مع رقم المستند').not.toContain('مرجع التتبع')
     expect(html).toContain('فاتورة ')
     expect(html, 'المرجع يُطبع في بيانات السند').toContain('LPO-4417')
     usePrintPreview.getState().closePreview()
     view.unmount()
+    act(() => { useAppStore.setState({ receipt: originalReceipt }) })
+  })
+
+  it('الطباعة من القائمة بالقالب الحراري الدائم: نفس المحتوى بلا أسعار وخانتا توقيع متساويتان', () => {
+    const originalReceipt = useAppStore.getState().receipt
+    act(() => { useAppStore.setState({ receipt: { ...originalReceipt, defaultTemplate: 'thermal', showWords: true } }) })
+    const view = renderPage()
+    fireEvent.click(document.querySelector('[data-dn-row="DN-0001"] button[title="معاينة وطباعة السند"]')!)
+    const html = usePrintPreview.getState().handle?.html ?? ''
+    expect(html).toContain('<div class="sigblocks">')
+    expect(html.match(/data-signature-box/g)).toHaveLength(2)
+    expect(html).toContain(PNG)
+    expect(html, 'رأس الجدول بلا «السعر» في مستند كميات فقط').toContain('الصنف — الكمية')
+    expect(html).not.toContain('× السعر')
+    expect(html).not.toContain('الإجمالي')
+    expect(html).not.toContain('طريقة الدفع')
+    expect(html).not.toContain('مرجع التتبع')
+    usePrintPreview.getState().closePreview()
+    view.unmount()
+    act(() => { useAppStore.setState({ receipt: originalReceipt }) })
   })
 
   it('الطباعة مع إظهار الأسعار تعرض الأسعار وقيمة البضاعة، والإلغاء ثم إعادة الفتح من القائمة', () => {
     const note = S().deliveryNotes[0]
-    act(() => { useDataStore.setState({ deliveryNotes: S().deliveryNotes.map((n) => (n.id === note.id ? { ...n, showPrices: true } : n)) }) })
+    const originalReceipt = useAppStore.getState().receipt
+    act(() => {
+      useDataStore.setState({ deliveryNotes: S().deliveryNotes.map((n) => (n.id === note.id ? { ...n, showPrices: true } : n)) })
+      useAppStore.setState({ receipt: { ...originalReceipt, defaultTemplate: 'a4' } })
+    })
     const view = renderPage()
     fireEvent.click(document.querySelector('[data-dn-row="DN-0001"] button[title="معاينة وطباعة السند"]')!)
     const html = usePrintPreview.getState().handle?.html ?? ''
@@ -243,6 +276,7 @@ describe('دورة الحياة من الواجهة — حفظ ثم توقيع �
     fireEvent.click([...document.querySelectorAll('[data-dn-row="DN-0001"] button')].find((b) => /إعادة فتح/.test(b.textContent ?? ''))!)
     expect(S().deliveryNotes[0].status).toBe('open')
     view.unmount()
+    act(() => { useAppStore.setState({ receipt: originalReceipt }) })
   })
 
   it('المسودات: حفظ مسودة بنوع مستقل تستعاد من زر «المسودات»', () => {

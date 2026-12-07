@@ -5,6 +5,10 @@
  * المستلم فيصير «مُسلَّماً» فتستجد بنوده. البوابة تفحص النواة فعلياً (تشغيل لا نص)
  * ثم تحرص نصياً على أن المخزن لا يقيّد شيئاً، وأن القسم موصولاً بالتنقل والصلاحيات
  * والإعدادات، وأن الطباعة تحمل خانات التوقيع ولا تعرض ألفاظ التحصيل.
+ *
+ * بلاغ المالك 2026-12-07: السند **يتبع قوالب الفاتورة المتاحة** (القالب الدائم من
+ * إعدادات الطباعة ونمط A4 المختار) وإخفاء الأسعار **طبقة** فوقها لا قالبًا بديلًا ·
+ * لا «طريقة دفع» ولا «مرجع تتبع» مكرر · التوقيعات صف واحد بصندوق ثابت الارتفاع.
  */
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
@@ -126,7 +130,13 @@ const line = (over = {}) => ({ itemId: 7, code: 'TEA-1', nameAr: 'شاي معت�
   assert.ok(/useUnsavedChangesGuard\(signature\)/.test(page), 'حارس التغييرات غير المحفوظة غائب')
   assert.ok(/documentary: true/.test(page), 'نموذج الطباعة لا يُعلن أنه مستند توثيقي')
   assert.ok(/signatureBlocks: \[/.test(page), 'خانات التوقيع غير ممرَّرة للطباعة')
-  assert.ok(/withPrices \? template : 'delivery'/.test(page), 'إخفاء الأسعار لا يفرض قالب «إذن تسليم»')
+  assert.ok(/printOptions = \(withPrices: boolean\) => \(\{ hidePrices: !withPrices \}\)/.test(page), 'إخفاء الأسعار ليس طبقة فوق القالب')
+  assert.ok(!/withPrices \? template : 'delivery'/.test(page), 'إخفاء الأسعار ما زال يفرض قالبًا بديلًا (السند ثابت على قالب واحد)')
+  assert.ok(/defaultTemplate=\{printSettings\.receipt\.defaultTemplate\}/.test(page), 'مودال القوالب لا يبدأ من القالب الدائم')
+  assert.ok(/const template = printSettingsFor\(note\)\.defaultTemplate/.test(page), 'طباعة السند المحفوظ لا تتبع القالب الدائم')
+  assert.ok((page.match(/paymentLabel: ''/g) ?? []).length >= 2, 'سند التسليم يحمل «طريقة دفع» (مستند توثيقي بلا دفع)')
+  assert.ok((page.match(/refCode: ''/g) ?? []).length >= 2, 'سند التسليم يطبع «مرجع تتبع» مكررًا مع رقم المستند')
+  assert.ok(/role: 'توقيع المُسلِّم'/.test(page) && /role: 'توقيع المستلم'/.test(page), 'تسمية خانتي التوقيع غير واضحة')
   assert.ok(/docLabel: 'سند تسليم'/.test(page), 'تسمية المستند في مشاركة PDF غير صحيحة')
   assert.ok(/docKind\?: /.test(frame) && /delivery_note/.test(frame), 'الإطار لا يعرف docKind=delivery_note')
   assert.ok(/ledgerLabel\?: string/.test(frame), 'الإطار لا يقبل تسمية الدفتر')
@@ -165,6 +175,38 @@ const line = (over = {}) => ({ itemId: 7, code: 'TEA-1', nameAr: 'شاي معت�
   /* المستندات الأخرى لا تتأثر */
   const invoice = buildModelHtml({ ...model, documentary: false, signatureBlocks: undefined }, cur, settings, 'a4')
   assert.ok(invoice.includes('رقم الفاتورة') && invoice.includes('الإجمالي المستحق') && invoice.includes('المتبقي (آجل)'), 'الفاتورة العادية تغيّرت بغير قصد')
+  /* ─── بلاغ المالك 2026-12-07: القوالب المتاحة كطبقة · بلا طريقة دفع/مرجع تتبع · توقيعات عملية ─── */
+  const pageModel = buildSimpleDocModel({ ...modelArgsForPage(), settings })
+  for (const template of ['thermal', 'a4', 'a5', 'tax', 'compact']) {
+    const html = buildModelHtml(pageModel, cur, { ...settings, a4Style: 'royal', showWords: true }, template, { hidePrices: true })
+    for (const bad of ['سعر الوحدة', '× السعر', 'قيمة البضاعة المُسلَّمة', 'الإجمالي المستحق', 'المبلغ كتابةً', 'class="amt"', 'طريقة الدفع', 'مرجع التتبع']) assert.ok(!html.includes(bad), `قالب ${template} بكميات فقط يعرض «${bad}»`)
+    assert.ok(html.includes('3 علبة') && html.includes('DN-0001') && !html.includes('رقم الفاتورة'), `قالب ${template}: بيانات التسليم ناقصة`)
+    assert.ok(html.includes('data-signature-blocks') || html.includes('<div class="sigblocks">'), `قالب ${template} بلا خانات توقيع`)
+    assert.ok((html.match(/data-signature-box/g) ?? []).length === 2 && html.includes(PNG), `قالب ${template}: صندوقا التوقيع ثابتا الارتفاع غير موجودان أو التوقيع المرسوم غير مطبوع`)
+  }
+  assert.ok(buildModelHtml(pageModel, cur, { ...settings, a4Style: 'royal' }, 'a4', { hidePrices: true }).includes('sheet royal'), 'طبقة «كميات فقط» تُسقط نمط A4 المختار')
+  assert.ok(buildModelHtml(pageModel, cur, { ...settings, a4Style: 'ledger' }, 'a4', { hidePrices: true }).includes('sheet ledger'), 'طبقة «كميات فقط» تُسقط نمط «الدفتر الرسمي»')
+  assert.ok(buildModelHtml(pageModel, cur, settings, 'thermal', { hidePrices: true }).includes('الصنف — الكمية'), 'الحراري بكميات فقط يذكر «السعر» في رأس الجدول')
+  const a4Sig = buildModelHtml(pageModel, cur, settings, 'a4', { hidePrices: true })
+  assert.ok(a4Sig.includes('class="siggrid" data-signature-blocks style="grid-template-columns:repeat(2,minmax(0,1fr))"'), 'خانتا التوقيع ليستا في صف واحد متساوي الأعمدة')
+  assert.ok(/<div class="sigbox" data-signature-box><\/div>/.test(a4Sig), 'خانة المُسلِّم الفارغة ليست صندوقًا فارغًا (خط متقطع قديم)')
+  assert.ok(!a4Sig.includes('sig-line') && !a4Sig.includes('sig-block') && /\.siggrid \.sigbox \{ height: 24mm;/.test(a4Sig), 'خطوط التوقيع المتقطعة المتكدسة ما زالت / الصندوق غير ثابت الارتفاع')
+  const thermalSig = buildModelHtml(pageModel, cur, settings, 'thermal', { hidePrices: true })
+  assert.ok(/\.sigbox \{ height: (16|13)mm; margin-top: 2mm; border: 1\.5px solid #000;/.test(thermalSig) && !thermalSig.includes('sigline'), 'الحراري: صندوق التوقيع غير ثابت الارتفاع')
+  for (const a4Style of ['elegant', 'royal', 'modern', 'classic', 'ledger', 'split', 'letter', 'register', 'project', 'compact']) {
+    assert.ok(!buildModelHtml(pageModel, cur, { ...settings, a4Style, showWords: true }, 'a4').includes('المبلغ كتابةً'), `النمط ${a4Style} يطبع «المبلغ كتابةً» لمستند توثيقي`)
+  }
+  /* الفواتير الأخرى لا تتأثر بالطبقة الاختيارية */
+  const plainInvoice = buildSimpleDocModel({ ...modelArgsForPage(), settings, documentary: false, signatureBlocks: undefined, paymentLabel: 'نقدي', refCode: 'INV-1' })
+  const plainHtml = buildModelHtml(plainInvoice, cur, settings, 'a4')
+  assert.ok(plainHtml.includes('طريقة الدفع') && plainHtml.includes('مرجع التتبع') && plainHtml.includes('سعر الوحدة') && plainHtml.includes('الإجمالي المستحق'), 'الفاتورة العادية فقدت بياناتها بغير قصد')
+  function modelArgsForPage() {
+    return {
+      docTitle: 'سند تسليم', invoiceNumber: 'DN-0001', refCode: '', dateIso: '2026-12-06', partyLabel: 'عميل', paymentLabel: '',
+      rows: [{ nameAr: 'TEA-1 — شاي', qty: 3, unit: 'علبة', unitPriceMinor: 6000, totalMinor: 18000 }], totalMinor: 18000, paidMinor: 0, documentary: true,
+      meta: [{ label: 'المصدر', value: 'فاتورة S-1' }], signatureBlocks: [{ role: 'توقيع المُسلِّم', caption: 'المنشأة' }, { role: 'توقيع المستلم', caption: 'سالم', dataUrl: PNG }],
+    }
+  }
   assert.ok(/documentary\?: boolean/.test(receipt), 'ReceiptModel بلا حقل documentary')
   assert.ok(/documentary\?: boolean/.test(receipt.slice(receipt.indexOf('export function buildSimpleDocModel'))), 'buildSimpleDocModel لا يقبل documentary')
   assert.ok(/model\.documentary \? 'رقم المستند' : 'رقم الفاتورة'/.test(receiptPrint), 'الرول الحراري لا يميّز المستند التوثيقي')
@@ -172,6 +214,8 @@ const line = (over = {}) => ({ itemId: 7, code: 'TEA-1', nameAr: 'شاي معت�
   assert.ok(/m\.documentary \? 'رقم المستند' : 'رقم الفاتورة'/.test(a4Print), 'A4 لا يميّز المستند التوثيقي')
   assert.ok(/!m\.documentary && m\.remainingMinor/.test(a4Print) && /s\.hidePrices \|\| m\.documentary/.test(a4Print), 'A4 يعرض «متبقٍ (آجل)» أو «مبلغ كتابةً» للمستند التوثيقي')
   assert.ok(/'DN'/.test(share) && /سند تسليم/.test(share), 'مشاركة PDF لا تسمّي ملف سند التسليم DN')
+  assert.ok(/hidePrices\?: boolean/.test(share) && /buildModelHtml\(model, cur, settings, template, \{ hidePrices: args\.hidePrices \}\)/.test(share), 'مشاركة PDF لا تحمل طبقة «كميات فقط»')
+  assert.ok(/options\?: BuildModelOptions/.test(read('ui/print/printDoc.ts')) && /hidePrices\?: boolean/.test(read('ui/print/printDoc.ts')), 'محرك الطباعة بلا طبقة «كميات فقط»')
   R.ok('الطباعة: كل القوالب تحمل خانتي التوقيع والتوقيع المرسوم وبلا ألفاظ تحصيل؛ وإذن التسليم كميات فقط')
 }
 {

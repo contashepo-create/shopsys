@@ -18,9 +18,11 @@
  * (الاسم/نوع الهوية/رقمها)، فينتقل السند إلى «مُسلَّم» ويُطبع التوقيع في خانة
  * «توقيع المستلم» بالمستند.
  *
- * **الطباعة:** `buildSimpleDocModel` بقالب `delivery` (كميات فقط) عند إخفاء
- * الأسعار، أو بالقالب المعتاد عند إظهارها؛ خانتا توقيع «المُسلِّم»/«المستلم»
- * وتُطبع الصورة المرسومة في خانة المستلم إن وُجدت.
+ * **الطباعة:** `buildSimpleDocModel` بنفس قوالب الفاتورة المتاحة (حراري/A4/A5/ضريبي/
+ * مختصر ونمط A4 المختار دائمًا) — إخفاء الأسعار **طبقة** فوق القالب لا قالبًا بديلًا
+ * (بلاغ المالك 2026-12-07: كانت ثابتة على قالب واحد). المستند يحمل ما يخص التسليم فقط:
+ * لا «طريقة دفع» ولا «مرجع تتبع» مكرر؛ خانتا التوقيع «المُسلِّم»/«المستلم» في صف واحد
+ * بصندوق ثابت الارتفاع وتُطبع الصورة المرسومة في خانة المستلم إن وُجدت.
  */
 import { useEffect, useMemo, useState } from 'react'
 import { Calculator, ClipboardList, Hash, Link2, Pencil, Plus, Printer, Send, Signature, Trash2, Truck, Warehouse as WarehouseIcon, XCircle } from 'lucide-react'
@@ -272,15 +274,16 @@ export function DeliveryNotesPage() {
   /* ════ الطباعة: نفس محرك قوالب الفواتير ════ */
   const currentPrintRecord = () => ({ warehouseId, lines })
   const printSettingsFor = (record: object | null | undefined) => resolveDocumentPrintSettings(record).receipt
-  /** قالب الطباعة الفعلي — إخفاء الأسعار يفرض قالب «إذن تسليم» (كميات فقط) */
-  const effectiveTemplate = (template: InvoiceTemplate, withPrices: boolean): InvoiceTemplate => (withPrices ? template : 'delivery')
+  /** إخفاء الأسعار طبقة فوق أي قالب — لا يفرض قالبًا بديلًا فيثبت السند على شكل واحد */
+  const printOptions = (withPrices: boolean) => ({ hidePrices: !withPrices })
+  const previewTitle = (withPrices: boolean) => (withPrices ? 'معاينة سند التسليم قبل الطباعة' : 'معاينة سند التسليم (كميات فقط)')
 
   const draftModel = (): ReceiptModel => {
     const settings = printSettingsFor(currentPrintRecord())
     return buildSimpleDocModel({
       docTitle: 'سند تسليم',
       invoiceNumber: editingNote?.noteNumber ?? 'مسودة',
-      refCode: editingNote?.noteNumber ?? 'DN-DRAFT',
+      refCode: '',
       dateIso: date,
       partyLabel: selectedCustomer?.nameAr ?? (customerName.trim() || 'مستلم غير محدَّد'),
       customerLines: documentCustomerLines(selectedCustomer, editingNote?.customerContactHistory, customerId, settings.customerFieldVisibility),
@@ -291,7 +294,7 @@ export function DeliveryNotesPage() {
         ...(vehiclePlate.trim() ? [{ label: 'اللوحة', value: vehiclePlate.trim() }] : []),
         ...(driverName.trim() ? [{ label: 'السائق', value: driverName.trim() }] : []),
       ],
-      paymentLabel: 'مستند توثيقي — لا أثر محاسبي',
+      paymentLabel: '',
       documentary: true,
       rows: cleanLines.map((l) => {
         const item = isCatalogLine(l) ? items.find((i) => i.id === l.itemId) : undefined
@@ -307,8 +310,8 @@ export function DeliveryNotesPage() {
       settings,
       extraFooter: notes.trim() || undefined,
       signatureBlocks: [
-        { role: 'المُسلِّم', caption: settings.shopName || setup.shopName || 'المنشأة' },
-        { role: 'المستلم', caption: editingNote?.receiverName || undefined, dataUrl: editingNote?.receiverSignatureDataUrl ?? undefined },
+        { role: 'توقيع المُسلِّم', caption: settings.shopName || setup.shopName || 'المنشأة' },
+        { role: 'توقيع المستلم', caption: editingNote?.receiverName || undefined, dataUrl: editingNote?.receiverSignatureDataUrl ?? undefined },
       ],
     })
   }
@@ -319,7 +322,7 @@ export function DeliveryNotesPage() {
     return buildSimpleDocModel({
       docTitle: 'سند تسليم',
       invoiceNumber: note.noteNumber,
-      refCode: note.noteNumber,
+      refCode: '',
       dateIso: note.date,
       partyLabel: note.customerName || customer?.nameAr || 'مستلم غير محدَّد',
       customerLines: documentCustomerLines(customer, note.customerContactHistory, note.customerId, settings.customerFieldVisibility),
@@ -331,7 +334,7 @@ export function DeliveryNotesPage() {
         ...(note.driverName ? [{ label: 'السائق', value: note.driverName }] : []),
         ...(note.status === 'cancelled' ? [{ label: 'الحالة', value: 'ملغي' }] : []),
       ],
-      paymentLabel: 'مستند توثيقي — لا أثر محاسبي',
+      paymentLabel: '',
       documentary: true,
       rows: note.lines.map((l) => ({
         nameAr: [l.code, l.nameAr].filter(Boolean).join(' — '), qty: l.qty, unit: l.unitAr,
@@ -343,29 +346,29 @@ export function DeliveryNotesPage() {
       settings,
       extraFooter: note.notes.trim() || undefined,
       signatureBlocks: [
-        { role: 'المُسلِّم', caption: settings.shopName || setup.shopName || 'المنشأة' },
-        { role: 'المستلم', caption: [note.receiverName, note.receiverIdNumber ? `${note.receiverIdType || 'هوية'} ${note.receiverIdNumber}` : ''].filter(Boolean).join(' · ') || undefined, dataUrl: note.receiverSignatureDataUrl ?? undefined },
+        { role: 'توقيع المُسلِّم', caption: settings.shopName || setup.shopName || 'المنشأة' },
+        { role: 'توقيع المستلم', caption: [note.receiverName, note.receiverIdNumber ? `${note.receiverIdType || 'هوية'} ${note.receiverIdNumber}` : ''].filter(Boolean).join(' · ') || undefined, dataUrl: note.receiverSignatureDataUrl ?? undefined },
       ],
     })
   }
 
-  const openLiveDraft = useLivePrintPreview((template: InvoiceTemplate) => buildModelHtml(draftModel(), cur, printSettingsFor(currentPrintRecord()), effectiveTemplate(template, showPrices)))
+  const openLiveDraft = useLivePrintPreview((template: InvoiceTemplate) => buildModelHtml(draftModel(), cur, printSettingsFor(currentPrintRecord()), template, printOptions(showPrices)))
   /* السند يُمرَّر كوسيط لا من حالة: المعرّف يُبنى في نفس النقرة قبل أي إعادة رسم */
-  const openLiveSaved = useLivePreviewForSaved(savedModel, cur, printSettingsFor, effectiveTemplate)
+  const openLiveSaved = useLivePreviewForSaved(savedModel, cur, printSettingsFor, printOptions)
   const printDraft = (template: InvoiceTemplate) => {
     if (!cleanLines.length) return toast.show('أضف بنوداً قبل المعاينة', 'error')
     const model = draftModel()
     const live = printSettingsFor(currentPrintRecord())
-    const effective = effectiveTemplate(template, showPrices)
     if (!printSwitches.silentPrint) {
-      openLiveDraft(template, { wide: effective !== 'thermal', title: effective === 'delivery' ? 'معاينة سند التسليم (كميات فقط)' : 'معاينة سند التسليم قبل الطباعة' })
+      openLiveDraft(template, { wide: template !== 'thermal', title: previewTitle(showPrices) })
       return
     }
-    printModelWithTemplate(model, cur, live, effective, { resolveSettings: () => printSettingsFor(currentPrintRecord()) })
+    printModelWithTemplate(model, cur, live, template, { resolveSettings: () => printSettingsFor(currentPrintRecord()), ...printOptions(showPrices) })
   }
+  /* من القائمة: قالب السند الدائم من إعدادات الطباعة (لا تثبيت على A4) وطبقة «كميات فقط» عند إخفاء الأسعار */
   const printSaved = (note: DeliveryNote) => {
-    const effective = effectiveTemplate('a4', note.showPrices)
-    openLiveSaved({ note, template: 'a4' }, { wide: effective !== 'thermal', title: `معاينة سند التسليم ${note.noteNumber}` })
+    const template = printSettingsFor(note).defaultTemplate
+    openLiveSaved({ note, template }, { wide: template !== 'thermal', title: `معاينة سند التسليم ${note.noteNumber}` })
   }
   const exportPdf = () => { if (!cleanLines.length) return toast.show('أضف بنوداً قبل التصدير', 'error'); toast.show('اختر «حفظ كـ PDF» في وجهة الطباعة 🖨️'); printDraft('a4') }
   const whatsappPdf = (note?: DeliveryNote) => {
@@ -376,7 +379,7 @@ export function DeliveryNotesPage() {
     const phone = note ? customers.find((c) => c.id === note.customerId)?.phone ?? '' : selectedCustomer?.phone ?? ''
     shareDocPdfViaWhatsapp({
       model: note ? savedModel(note) : draftModel(), cur, settings: documentSettings.receipt,
-      template: note ? effectiveTemplate('a4', note.showPrices) : effectiveTemplate('a4', showPrices),
+      template: documentSettings.receipt.defaultTemplate, hidePrices: !(note ? note.showPrices : showPrices),
       docLabel: 'سند تسليم', docNumber: note?.noteNumber ?? target?.noteNumber ?? 'مسودة',
       partyPhone: phone, countryCode: documentSettings.setup.countryCode, shopName: documentSettings.setup.shopName, toast,
     })
@@ -655,7 +658,7 @@ export function DeliveryNotesPage() {
           drafts={advancedInvoiceDrafts} currency={cur} currentDraftId={draftId}
           onPick={(draft) => { applyDraft(draft); setDraftsOpen(false) }} onDelete={deleteAdvancedInvoiceDraft}
         />
-        <PrintTemplateModal open={printOpen} onClose={() => setPrintOpen(false)} defaultTemplate={showPrices ? printSettings.receipt.defaultTemplate : 'delivery'} title="معاينة سند التسليم" onPrint={printDraft} />
+        <PrintTemplateModal open={printOpen} onClose={() => setPrintOpen(false)} defaultTemplate={printSettings.receipt.defaultTemplate} title="معاينة سند التسليم" onPrint={printDraft} />
         <PrintSettingsPopup open={printSettingsOpen} onClose={() => setPrintSettingsOpen(false)} wide={!printSwitches.cashierPrint} />
         <PartyQuickEditModal open={partyEditorOpen} target={selectedCustomer ? { kind: 'customer', party: selectedCustomer } : null} currencyDecimals={cur.decimals} currencySymbol={cur.symbol} onClose={() => setPartyEditorOpen(false)} />
         <SignatureModal
@@ -816,10 +819,10 @@ function useLivePreviewForSaved(
   savedModel: (note: DeliveryNote) => ReceiptModel,
   cur: CurrencyConfig,
   settingsFor: (record: object | null | undefined) => ReceiptSettings,
-  effectiveTemplate: (template: InvoiceTemplate, withPrices: boolean) => InvoiceTemplate,
+  printOptions: (withPrices: boolean) => { hidePrices: boolean },
 ) {
   return useLivePrintPreview((args: { note: DeliveryNote; template: InvoiceTemplate }) =>
-    buildModelHtml(savedModel(args.note), cur, settingsFor(args.note), effectiveTemplate(args.template, args.note.showPrices)))
+    buildModelHtml(savedModel(args.note), cur, settingsFor(args.note), args.template, printOptions(args.note.showPrices)))
 }
 
 /** يحوّل مصدر البنود إلى تسمية عربية قصيرة */

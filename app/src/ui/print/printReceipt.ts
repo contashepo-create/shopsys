@@ -45,7 +45,7 @@ export function renderReceiptHtml(model: ReceiptModel, cur: CurrencyConfig, sett
           ${r.notes ? `<div class="sub">${esc(r.notes)}</div>` : ''}
           ${r.serials.length ? `<div class="sub" dir="ltr" style="text-align:right">${r.serials.map(esc).join(' · ')}</div>` : ''}
         </td>
-        <td class="amt">${settings.hidePrices ? '' : fmt(r.totalMinor)}</td>
+        ${settings.hidePrices ? '' : `<td class="amt">${fmt(r.totalMinor)}</td>`}
       </tr>`,
     )
     .join('')
@@ -68,7 +68,7 @@ export function renderReceiptHtml(model: ReceiptModel, cur: CurrencyConfig, sett
   const signatureBlocks = settings.showSignatures && model.signatureBlocks?.length
     ? `<div class="sigblocks">${model.signatureBlocks.map((block) => {
         const image = safeLogoUrl(block.dataUrl)
-        return `<div class="sigblock"><div class="sigrole">${esc(block.role)}</div>${image ? `<img src="${image}" alt="توقيع" style="max-height:18mm;max-width:100%;object-fit:contain;"/>` : '<div class="sigline"></div>'}${block.caption ? `<div class="sigcap">${esc(block.caption)}</div>` : ''}</div>`
+        return `<div class="sigblock"><div class="sigrole">${esc(block.role)}</div><div class="sigbox" data-signature-box>${image ? `<img src="${image}" alt="توقيع"/>` : ''}</div><div class="sigcap">${block.caption ? esc(block.caption) : '&nbsp;'}</div></div>`
       }).join('')}</div>`
     : ''
 
@@ -168,11 +168,13 @@ export function renderReceiptHtml(model: ReceiptModel, cur: CurrencyConfig, sett
   .foot { text-align: center; font-size: ${fs(wide ? 11.5 : 11)}px; margin-top: 2mm; font-weight: 800; }
   .stamp { text-align: center; font-size: ${fs(wide ? 11 : 10.5)}px; font-weight: 700; color: #000; margin-top: 1.5mm; }
   .phead { margin: 0 0 1.5mm; } .pfoot { margin-top: 1.5mm; }
-  .sigblocks { display: flex; justify-content: space-around; gap: 3mm; margin-top: 4mm; font-size: ${fs(wide ? 11.5 : 11)}px; font-weight: 800; }
-  .sigblock { flex: 1; text-align: center; }
+  /* خانات التوقيع الخاصة (سند التسليم): صف واحد بصندوق ثابت الارتفاع لكل خانة — الموقّعة والفارغة متساويتان */
+  .sigblocks { display: flex; gap: 3mm; margin-top: 4mm; font-size: ${fs(wide ? 11.5 : 11)}px; font-weight: 800; }
+  .sigblock { flex: 1 1 0; min-width: 0; text-align: center; }
   .sigrole { font-weight: 900; }
-  .sigline { border-top: 1.5px dashed #000; margin-top: 8mm; padding-top: 1mm; min-height: 6mm; }
-  .sigcap { font-size: ${fs(wide ? 12 : 11)}px; font-weight: 700; margin-top: 1mm; }
+  .sigbox { height: ${wide ? '16mm' : '13mm'}; margin-top: 2mm; border: 1.5px solid #000; border-radius: 2mm; display: flex; align-items: center; justify-content: center; overflow: hidden; }
+  .sigbox img { max-width: 92%; max-height: 90%; object-fit: contain; }
+  .sigcap { font-size: ${fs(wide ? 12 : 11)}px; font-weight: 700; margin-top: 1.5mm; min-height: 1.3em; }
 ${large ? `
   /* وضع الخط الكبير: النصوص الفرعية والرؤوس تُعرَّض أيضاً */
   .hdr,.kv,.kv .k,.kv .v,.sub,.disc,.tot,.words,.stamp,.bc,.idx,.bc { font-weight: 800; }
@@ -188,7 +190,7 @@ ${large ? `
   ${operatorRow}
   <hr>
   <table>
-    <thead><tr><td class="idx">#</td><td>الصنف — الكمية × السعر</td><td class="amt">الإجمالي</td></tr></thead>
+    <thead><tr><td class="idx">#</td><td>${hidePrices ? 'الصنف — الكمية' : 'الصنف — الكمية × السعر'}</td>${hidePrices ? '' : '<td class="amt">الإجمالي</td>'}</tr></thead>
     <tbody>${rows}</tbody>
   </table>
   <hr>
