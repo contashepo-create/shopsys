@@ -16,6 +16,7 @@ import { getCountry } from '../../core/countries.ts'
 import { addMinor, formatMinor } from '../../core/money.ts'
 import { COST_KIND_LABELS, REVENUE_RECOGNITION_LABELS, FINAL_ACCOUNT_STATUS_LABELS, CONTRACT_TYPE_LABELS, projectContractType, type CostKind, type Project, projectReportCard, type ProjectReportCard, clientContractingCard, type ClientProjectRow } from '../../core/contracting.ts'
 import { netProjectExtractTotals } from '../../core/projectExtractRefundIntegrity.ts'
+import { computeCostPlusBreakdown } from '../../core/costPlus.ts'
 import { creditedProjectRetention } from '../../core/projectExtractNet.ts'
 import { toCsv } from '../../core/security.ts'
 import { buildProjectExpenseLedger, projectCostCreditorLabel } from '../../core/projectExpenseLedger.ts'
@@ -281,11 +282,33 @@ function ReviewedContractingReportsPage() {
       ['ملاحظة الإفصاح', pos.note],
     ]
   }
+  /** البند 2: صفوف عقد «تكلفة + هامش» في تقرير الحساب الختامي — هوامش الفئات، المؤهلة، الهامش، التراكمي، السقف. */
+  const costPlusRows = (project: Project): (readonly (string | number)[])[] => {
+    let cp: ReturnType<typeof computeCostPlusBreakdown>
+    try {
+      cp = computeCostPlusBreakdown({ project, costs: projectCosts.filter((row) => row.projectId === project.id), extracts: projectExtracts.filter((row) => row.projectId === project.id), asOfDate: todayLocalIso() })
+    } catch {
+      return [['عقد التكلفة + هامش', 'تعذر الاحتساب — راجع بنود التكلفة']]
+    }
+    const margins = cp.categories.map((row) => `${row.label} ${row.marginPercent}٪`).join(' · ')
+    return [
+      ['هوامش فئات التكلفة', margins],
+      ['تكاليف مؤهلة حتى اليوم (ح/ 5110)', fmt(cp.eligibleMinor)],
+      ['قيمة الهامش', fmt(cp.markupMinor)],
+      ['المستحق التراكمي قبل السقف', fmt(cp.billableMinor)],
+      ['السقف التعاقدي', cp.capMinor != null ? fmt(cp.capMinor) : 'بلا سقف'],
+      ['خفّضه السقف بقدر', fmt(cp.capAppliedMinor)],
+      ['المستخلصات السابقة الصافية', fmt(cp.priorClaimedMinor)],
+      ['المستحق الحالي غير المستخلص', fmt(Math.max(0, cp.currentMinor))],
+      ['تكاليف موسومة «غير قابل للفوترة»', fmt(cp.excludedNonBillableMinor)],
+    ]
+  }
   /** الحساب الختامي: العقد الفعلي × المنفَّذ × غير المنفَّذ/الزائد — قراءة لا تُرحّل. */
   const finalAccountRows = (c: ReturnType<typeof projectReportCard>, project: Project): (readonly (string | number)[])[] => {
     const f = c.finalAccount
     return [
       ['نوع العقد', CONTRACT_TYPE_LABELS[projectContractType(project)]],
+      ...(projectContractType(project) === 'cost_plus' ? costPlusRows(project) : []),
       ['العقد الأصلي', fmt(f.contractOriginalMinor)],
       ['أوامر التغيير المعتمدة (صافي)', fmt(f.changeOrdersMinor)],
       ['العقد الفعلي', fmt(f.contractEffectiveMinor)],
@@ -601,6 +624,16 @@ function ReviewedContractingReportsPage() {
                     </div>
                     <p className="text-slate-500">«غير المنفَّذ» = أعمال في العقد لم تُنفَّذ (نقص الكميات) — تُسقط من الحساب الختامي ولا تحتاج أمر تغيير · «فوق العقد» = منفَّذ بلا أمر تغيير معتمد — يُستبدل بأمر تغيير أو يُراجع · المحتجز القائم {fmt(selected.card.finalAccount.retentionHeldMinor)} · الدفعات المقدمة المتبقية {fmt(selected.card.finalAccount.advancesRemainingMinor)}</p>
                   </div>
+
+                  {/* البند 2: عقد تكلفة + هامش — المؤهلة والهوامش والسقف والمستحق غير المستخلص؛ قراءة من 5110 والمستخلصات، لا قيد */}
+                  {projectContractType(selected.project) === 'cost_plus' && (
+                    <div className="rounded-xl border border-orange-300/60 dark:border-orange-700/60 bg-orange-500/5 p-3 text-xs space-y-1" data-project-cost-plus-report>
+                      <div className="flex flex-wrap gap-x-4 gap-y-1 font-bold"><span>عقد تكلفة + هامش — التكاليف المؤهلة والمستحق حتى اليوم</span></div>
+                      <div className="grid grid-cols-2 sm:grid-cols-3 gap-x-4 gap-y-1">
+                        {costPlusRows(selected.project).map(([k, v]) => <span key={String(k)}><span className="text-slate-500">{k}:</span> {v}</span>)}
+                      </div>
+                    </div>
+                  )}
 
                   <div className="grid grid-cols-5 gap-1.5 text-center">
                     {(Object.keys(COST_KIND_LABELS) as CostKind[]).map((k) => (

@@ -93,6 +93,14 @@ export interface Project {
    * فقط؛ الكميات في BOQ تقديرية ويُعاد قياسها. المقطوعية لا تُسعَّر بالكميات ⇒ 0.
    */
   quantityTolerancePercent?: number | null
+  /**
+   * هوامش فئات التكلفة لعقد «تكلفة + هامش» (cost_plus، البند 2 — 2026-12-07): نسبة
+   * صحيحة 0–200 لكل فئة (مواد/عمالة/معدات/باطن/أخرى)؛ الفئة الغائبة = 0٪. لا تُقرأ
+   * إلا لنوع cost_plus — قراءة فقط، لا تخمين.
+   */
+  costPlusMargins?: Partial<Record<CostKind, number>> | null
+  /** سقف اختياري (صافي بلا ضريبة، بالملّي) للمستحق التراكمي لعقد التكلفة + هامش — null = بلا سقف. */
+  costPlusCeilingMinor?: number | null
 }
 
 /**
@@ -103,22 +111,46 @@ export interface Project {
  *   معتمد. المستخلص بالكميات هو الطبيعي، وبالنسب متاح.
  * • lump_sum  مقطوعية: القيمة ثابتة؛ يُقاس التقدم بنسبة الإنجاز ولا يُعاد تسعير
  *   الكميات. المستخلص بالنسب فقط؛ أوامر تغيير الكمية غير متاحة (نطاق جديد بقيمة فقط).
+ * • cost_plus  تكلفة + هامش (البند 2 — 2026-12-07): لا يُسعَّر ببنود BOQ ولا بنِسب؛
+ *   المستخلص = Σ التكاليف المؤهلة على المشروع (ح/ 5110) حتى تاريخه × (1 + هامش فئتها)
+ *   تراكمياً − المستخلصات السابقة الصافية. التكلفة الموسومة «غير قابل للفوترة» تُستبعد.
+ *   سقف اختياري costPlusCeilingMinor لا يتجاوزه التراكمي. الإيراد يُعترف به على مدى
+ *   الزمن بطريقة التكلفة-إلى-التكلفة (IFRS 15) — انظر core/costPlus.ts.
  * غياب الحقل = قياسي — لا يُخمَّن لنفسه نوع آخر.
  */
-export type ContractType = 'unit_rate' | 'lump_sum'
+export type ContractType = 'unit_rate' | 'lump_sum' | 'cost_plus'
 export const CONTRACT_TYPE_LABELS: Record<ContractType, string> = {
   unit_rate: 'قياسي (إعادة قياس)',
   lump_sum: 'مقطوعية',
+  cost_plus: 'تكلفة + هامش (Cost-Plus)',
 }
 export const QUANTITY_TOLERANCE_MAX_PERCENT = 50
+/** أقصى هامش فئة لعقد التكلفة + هامش (٪) — هامش أعلى منه ليس تكلفة + هامش بل تسعير حر. */
+export const COST_PLUS_MARGIN_MAX_PERCENT = 200
+export const COST_KINDS: readonly CostKind[] = ['materials', 'labor', 'equipment', 'subcontract', 'other']
 
-/** تحقق حقلي نوع العقد وهامش الكميات — يُستدعى من الإنشاء/التعديل/تعديل البنود. */
-export function validateContractTypeFields(p: Pick<Project, 'contractType' | 'quantityTolerancePercent'>): string[] {
+/** تحقق حقلي نوع العقد وهامش الكميات وهوامش التكلفة — يُستدعى من الإنشاء/التعديل/تعديل البنود وحارس اللقطة. */
+export function validateContractTypeFields(p: Pick<Project, 'contractType' | 'quantityTolerancePercent' | 'costPlusMargins' | 'costPlusCeilingMinor'>): string[] {
   const errors: string[] = []
-  if (p.contractType != null && p.contractType !== 'unit_rate' && p.contractType !== 'lump_sum') errors.push('نوع العقد غير معروف')
+  if (p.contractType != null && p.contractType !== 'unit_rate' && p.contractType !== 'lump_sum' && p.contractType !== 'cost_plus') errors.push('نوع العقد غير معروف')
   const tol = p.quantityTolerancePercent ?? 0
   if (!Number.isInteger(tol) || tol < 0 || tol > QUANTITY_TOLERANCE_MAX_PERCENT) errors.push(`هامش تجاوز الكميات بين 0 و${QUANTITY_TOLERANCE_MAX_PERCENT}٪`)
   if (p.contractType === 'lump_sum' && tol !== 0) errors.push('العقد المقطوعي لا يُسعَّر بالكميات — اترك هامش التجاوز صفراً')
+  if (p.contractType === 'cost_plus' && tol !== 0) errors.push('عقد التكلفة + هامش لا يُسعَّر بالكميات — اترك هامش التجاوز صفراً')
+  const margins = p.costPlusMargins ?? null
+  if (margins && typeof margins === 'object') {
+    let nonzero = false
+    for (const [kind, pct] of Object.entries(margins) as [string, number | undefined][]) {
+      if (!(COST_KINDS as readonly string[]).includes(kind)) { errors.push('فئة هامش غير معروفة'); continue }
+      if (pct == null) continue
+      nonzero = nonzero || pct !== 0
+      if (!Number.isInteger(pct) || pct < 0 || pct > COST_PLUS_MARGIN_MAX_PERCENT) errors.push(`هامش فئة «${COST_KIND_LABELS[kind as CostKind].nameAr}» بين 0 و${COST_PLUS_MARGIN_MAX_PERCENT}٪`)
+    }
+    if (p.contractType !== 'cost_plus' && nonzero) errors.push('هوامش الفئات تُدخل لعقد «تكلفة + هامش» فقط — اختر النوع أولاً أو أدخل صفراً')
+  } else if (margins != null) errors.push('هوامش الفئات غير صالحة')
+  const ceiling = p.costPlusCeilingMinor ?? null
+  if (ceiling != null && (!Number.isSafeInteger(ceiling) || ceiling < 0)) errors.push('سقف عقد التكلفة + هامش غير صالح')
+  if (p.contractType !== 'cost_plus' && (ceiling ?? 0) > 0) errors.push('السقف التعاقدي يُدخل لعقد «تكلفة + هامش» فقط')
   return errors
 }
 
@@ -130,6 +162,30 @@ export function projectContractType(p: Pick<Project, 'contractType'>): ContractT
 /** هامش تجاوز الكميات الفعلي للمشروع: القياسي فقط؛ المقطوعي صفر دائماً (لا يُسعَّر بالكميات). */
 export function projectQuantityTolerancePercent(p: Pick<Project, 'contractType' | 'quantityTolerancePercent'>): number {
   return projectContractType(p) === 'unit_rate' ? (p.quantityTolerancePercent ?? 0) : 0
+}
+
+/**
+ * هوامش فئات التكلفة الفعلية — لعقد التكلفة + هامش فقط؛ غيره أصفار (لا تُقرأ هوامش
+ * محفوظة لنوع آخر). الفئة الغائبة = 0٪.
+ */
+export function projectCostPlusMargins(p: Pick<Project, 'contractType' | 'costPlusMargins'>): Record<CostKind, number> {
+  const zero: Record<CostKind, number> = { materials: 0, labor: 0, equipment: 0, subcontract: 0, other: 0 }
+  if (projectContractType(p) !== 'cost_plus') return zero
+  const m = p.costPlusMargins ?? {}
+  for (const kind of COST_KINDS) zero[kind] = Number.isInteger(m[kind]) ? (m[kind] as number) : 0
+  return zero
+}
+
+/** السقف التعاقدي الفعلي لعقد التكلفة + هامش (صافي بالملّي) — null حين لا سقف أو لا نوع cost_plus. */
+export function projectCostPlusCeilingMinor(p: Pick<Project, 'contractType' | 'costPlusCeilingMinor'>): number | null {
+  if (projectContractType(p) !== 'cost_plus') return null
+  const cap = p.costPlusCeilingMinor ?? null
+  return cap != null && Number.isSafeInteger(cap) && cap > 0 ? cap : null
+}
+
+/** قيمة هامش فئة على تكلفة مؤهلة: التكلفة × النسبة ÷ 100 بأقرب وحدة صغرى (سالب يبقى سالباً). */
+export function costPlusMarkupMinor(eligibleMinor: number, marginPercent: number): number {
+  return Math.round((eligibleMinor * marginPercent) / 100)
 }
 
 /** سقف الكمية التراكمية (بالملّي) المسموح استخلاصه لبند دون أمر تغيير: كمية العقد × (1 + الهامش). */
@@ -193,7 +249,7 @@ export function validateRevenueRecognition(input: {
 }
 
 export interface ContractPositionInput {
-  project: Pick<Project, 'revenueRecognition' | 'actualHandoverDate'> & { contractEffectiveMinor: Minor }
+  project: Pick<Project, 'revenueRecognition' | 'actualHandoverDate'> & Partial<Pick<Project, 'contractType'>> & { contractEffectiveMinor: Minor }
   billedNetMinor: Minor
   extractsCount: number
 }
@@ -207,6 +263,15 @@ export function contractPosition(input: ContractPositionInput): ContractPosition
       basis: null, status: 'unspecified', billedNetMinor, recognizedRevenueMinor: null, contractAssetMinor: null, contractLiabilityMinor: null,
       handoverDate: handover,
       note: 'أساس الاعتراف بالإيراد غير محدد في العقد — تُحجب أرقام أصل/التزام العقد ولا تُخمَّن. حدّده من بيانات المشروع مع دليل العقد.',
+    }
+  }
+  if (basis === 'over_time' && projectContractType(project) === 'cost_plus') {
+    // البند 2 — عقد تكلفة + هامش: التكلفة-إلى-تكلفة تعطي إيراداً معترفاً به = المؤهلة × (1+هامش) = المفوتر؛
+    // لا WIP غير مستخلص ما دام المستخلص يُبنى من التكاليف (الفارق فقط تكاليف لم تُستخلص بعد — تُذكر).
+    return {
+      basis, status: 'aligned', billedNetMinor, recognizedRevenueMinor: billedNetMinor, contractAssetMinor: 0, contractLiabilityMinor: 0,
+      handoverDate: handover,
+      note: 'عقد تكلفة + هامش على مدى الزمن بطريقة التكلفة-إلى-التكلفة (IFRS 15): الإيراد المعترف به = التكلفة المؤهلة × (1 + هامش فئتها) وهو ما تُرخّله المستخلصات (4107)؛ نسبة الإنجاز = المؤهلة ÷ موازنة الفئات (إن أُدخلت) وتُعرض في محرر المستخلص. التكاليف المؤهلة التي لم تُستخلص بعد أصل عقد محتمل يُقاس بإصدار المستخلص.',
     }
   }
   if (basis === 'over_time') {
@@ -569,7 +634,7 @@ export interface ProjectReportCard extends ProjectProfit {
 }
 
 export function projectReportCard(
-  project: Pick<Project, 'contractValueMinor' | 'revenueRecognition' | 'actualHandoverDate'>,
+  project: Pick<Project, 'contractValueMinor' | 'revenueRecognition' | 'actualHandoverDate'> & Partial<Pick<Project, 'contractType'>>,
   extracts: readonly { grossMinor: Minor; vatMinor: Minor; retentionMinor: Minor; date: string }[],
   costs: readonly { kind: CostKind; amountMinor: Minor }[],
   releasedRetentionMinor: Minor,

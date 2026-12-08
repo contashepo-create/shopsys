@@ -65,7 +65,7 @@ export const LAYERS = [
     numeral: '⑥',
     title: 'مطابقة التقارير بالدفتر',
     question: 'هل ميزان المراجعة وقائمة الدخل والمركز المالي والإقرار والكشوف تطابق الدفتر بالقرش؟',
-    scripts: ['verify_reports_reconcile.mjs', 'verify_vat_report_eligibility.mjs', 'verify_vat_opening_reconciliation.mjs', 'verify_report_period_boundary.mjs', 'verify_full_export_opening_balances.mjs', 'verify_assets_ledger_reconciliation.mjs', 'verify_equipment_reports_ledger.mjs', 'verify_project_expense_ledger_sources.mjs', 'verify_representative_sales_ledger.mjs', 'verify_fiscal_year_report_ledger.mjs', 'verify_project_contract_position.mjs', 'verify_legacy_data_audit.mjs', 'verify_contract_type_final_account.mjs', 'verify_project_commitments.mjs'],
+    scripts: ['verify_reports_reconcile.mjs', 'verify_vat_report_eligibility.mjs', 'verify_vat_opening_reconciliation.mjs', 'verify_report_period_boundary.mjs', 'verify_full_export_opening_balances.mjs', 'verify_assets_ledger_reconciliation.mjs', 'verify_equipment_reports_ledger.mjs', 'verify_project_expense_ledger_sources.mjs', 'verify_representative_sales_ledger.mjs', 'verify_fiscal_year_report_ledger.mjs', 'verify_project_contract_position.mjs', 'verify_legacy_data_audit.mjs', 'verify_contract_type_final_account.mjs', 'verify_project_commitments.mjs', 'verify_cost_plus.mjs'],
     minChecks: 40,
     closes: 'الحساب الصحيح والعرض الخاطئ: تقرير يخالف الدفتر الذي بُني منه',
   },

@@ -55,6 +55,7 @@ import { buildReceiptVoucherEntry, buildPaymentVoucherEntry, buildTransferEntry,
 import { buildInterBranchTransferLines, INTERBRANCH_PAYABLE, INTERBRANCH_RECEIVABLE } from '../core/branchAccounting.ts'
 import { STANDARD_COA, accountNature, buildReversalLines, assertBalanced, type JournalLine } from '../core/ledger.ts'
 import { FinancialDataReviewError } from '../core/financialDataReview.ts'
+import { computeCostPlusBreakdown, costPlusNothingToBillMessage, type CostPlusBreakdown } from '../core/costPlus.ts'
 import { projectAdditionalSales, type ProjectAdditionalSales } from '../core/projectAdditionalSales.ts'
 import { assertFinancialEntityProfiles, financialEntityBasis, type FinancialEntityInput, type FinancialEntityProfile } from '../core/financialEntities.ts'
 import { assertJournalIntegrity, normalizeJournalDates } from '../core/ledgerGuard.ts'
@@ -144,7 +145,7 @@ import {
   type CustodyFile, type CustodyTx, type CustodySummary,
 } from '../core/custody.ts'
 import { isQuotationLostReason, normalizeDiscountPercent, quotationLineAllocations, quotationSnapshot, QUOTATION_LOST_REASON_LABELS, QUOTATION_STATUS_LABELS, QUOTATION_ACCEPTANCE_CHANNEL_LABELS, QUOTATION_SEND_CHANNEL_LABELS, type QuotationEvent, type QuotationSendChannel, type QuotationAcceptanceChannel, type QuotationLostReason } from '../core/contracting.ts'
-import { computeExtractLines, budgetVarianceReport, validateProject, validateRevenueRecognition, netFromInclusiveVat, validateContractTypeFields, projectQuantityTolerancePercent as projectQuantityTolerance, computeExtractTotals, type ContractType, projectCommitments, type ProjectCommitments, CommitmentOverBudgetError, buildExtractEntry, buildProjectCostEntry, buildRetentionReleaseEntry, projectProfit, validateQuotation, quotationTotals, quotationLineNetMinor, QUOTATION_TRANSITIONS, type Project, type ProjectOperationalStatus, type RevenueRecognitionBasis, type LegacyCustomerReviewDocument, type LegacyCustomerReviewEvidence, type CostKind, type ExtractTotals, type ProjectProfit, type Quotation, type QuotationLine, type QuotationStatus,
+import { computeExtractLines, budgetVarianceReport, validateProject, validateRevenueRecognition, netFromInclusiveVat, validateContractTypeFields, projectQuantityTolerancePercent as projectQuantityTolerance, projectContractType, projectCostPlusCeilingMinor, projectCostPlusMargins, COST_KINDS, computeExtractTotals, type ContractType, projectCommitments, type ProjectCommitments, CommitmentOverBudgetError, buildExtractEntry, buildProjectCostEntry, buildRetentionReleaseEntry, projectProfit, validateQuotation, quotationTotals, quotationLineNetMinor, QUOTATION_TRANSITIONS, type Project, type ProjectOperationalStatus, type RevenueRecognitionBasis, type LegacyCustomerReviewDocument, type LegacyCustomerReviewEvidence, type CostKind, type ExtractTotals, type ProjectProfit, type Quotation, type QuotationLine, type QuotationStatus,
   validateBoqItem, boqItemTotal, effectiveContractValue,
   validateSubContract, buildSubCertificateEntry, buildSubPaymentEntry, buildSubRetentionReleaseEntry, buildSubAdvanceEntry,
   validateBond, buildBondIssueEntry, buildBondReleaseEntry, buildBondForfeitEntry, buildDailyWorkSettlementEntry, computeWip, type ExtractLineComputed, type ExtractLineInput, type ProjectBudgetLine, type BudgetVarianceRow,
@@ -605,6 +606,11 @@ export interface ProjectExtractDraft {
   createdBy: string
 }
 
+/** دليل مستخلص «تكلفة + هامش» (البند 2): ما دخل في الحساب وكيف — يُحفظ مع المستخلص ولا يُعاد احتسابه للعرض. */
+export interface ProjectExtractCostPlus extends CostPlusBreakdown {
+  version: 1
+}
+
 /** مستخلص أعمال PRX-#### مربوط بقيده */
 export interface ProjectExtract {
   id: number
@@ -639,6 +645,8 @@ export interface ProjectExtract {
   lastEditReason?: string
   editedAt?: string
   editReversalEntryId?: number
+  /** البند 2: مستخلص عقد «تكلفة + هامش» — تفصيل الفئات والتكاليف الداخلة؛ غيابه = مستخلص مبلغ/بنود. */
+  costPlus?: ProjectExtractCostPlus
 }
 
 export type { ExpenseTaxMode, ProjectExpenseLineInput, ProjectExpenseLineComputed, ProjectExpenseCategory, ProjectBillingGuard, ProjectBillingNature }
@@ -680,6 +688,12 @@ export interface ProjectCost {
   /** §95: مصدر بند التكلفة — التدفقات الآلية (شهادة باطن/أجور يومية/فاتورة شراء/إذن صرف)
       تُوسَم لتفصيل بطاقة التكاليف بلا جمع مزدوج؛ الغياب = يدوي/سجل قديم */
   source?: 'manual' | 'sub_certificate' | 'daily_work' | 'purchase' | 'material_issue'
+  /**
+   * البند 2 (عقد التكلفة + هامش): تكلفة على المشروع لا يتحملها العميل (هدر/إعادة عمل/
+   * غرامة…) — تُستبعد من فوترة التكلفة + هامش وتبقى تكلفة حقيقية في 5110 والربحية.
+   * يُقفل بعد دخول التكلفة في مستخلص صادر.
+   */
+  nonBillable?: boolean
   journalEntryId: number
 }
 
@@ -3165,7 +3179,7 @@ interface DataState {
   updateProjectWithBoq: (args: { id: number; expectedFingerprint: string; changes: Parameters<DataState['updateProject']>[1]; sections: NonNullable<Project['boqSections']>; lines: (Omit<BoqItem, 'id' | 'projectId' | 'progressPercent'> & { id?: number })[] }) => Project
   /** §94-مراجعة: تعديل بيانات المشروع — قيمة العقد تُعدَّل فقط قبل أول مستخلص (بعده: أمر تغيير) */
   setProjectOperationalStatus: (args: { projectId: number; expected: ProjectOperationalStatus; status: ProjectOperationalStatus; reason: string }) => Project
-  updateProject: (id: number, changes: { nameAr?: string; clientName?: string; clientId?: number | null; contractValueMinor?: number; retentionPercent?: number; startDate?: string; contractNumber?: string; location?: string; expectedEndDate?: string; managerEmployeeId?: number | null; notes?: string; tags?: string[]; actualHandoverDate?: string | null; defectsLiabilityMonths?: number | null; revenueRecognition?: RevenueRecognitionBasis | null; revenueRecognitionEvidence?: string; contractGrossMinor?: number | null; contractVatPercent?: number | null; contractType?: ContractType | null; quantityTolerancePercent?: number | null }) => Project
+  updateProject: (id: number, changes: { nameAr?: string; clientName?: string; clientId?: number | null; contractValueMinor?: number; retentionPercent?: number; startDate?: string; contractNumber?: string; location?: string; expectedEndDate?: string; managerEmployeeId?: number | null; notes?: string; tags?: string[]; actualHandoverDate?: string | null; defectsLiabilityMonths?: number | null; revenueRecognition?: RevenueRecognitionBasis | null; revenueRecognitionEvidence?: string; contractGrossMinor?: number | null; contractVatPercent?: number | null; contractType?: ContractType | null; quantityTolerancePercent?: number | null; costPlusMargins?: Partial<Record<CostKind, number>> | null; costPlusCeilingMinor?: number | null }) => Project
   previewMissingProjectCustomerBackup: (projectId: number, backup: string) => { customer: Customer; backupShopName: string; backupDate: string; backupChecksum: string; scopeName: string; balanceMinor: number; statement: StatementRow[]; fingerprint: string }
   restoreMissingProjectCustomerBackup: (args: { projectId: number; backup: string; fingerprint: string; reason: string; confirmed: boolean }) => void
   previewLegacyProjectCustomer: (projectId: number, customerId: number) => { dueMinor: number; extractCount: number; previousCustomerId: number | null; balanceBeforeMinor: number; balanceAfterMinor: number; documents: LegacyCustomerReviewDocument[]; evidence: LegacyCustomerReviewEvidence[]; fingerprint: string }
@@ -3197,8 +3211,10 @@ interface DataState {
   /** ملخص ملف عهدة (تعزيزات/منصرف/زيادة/متبقٍ) من حركاته */
   getCustodySummary: (fileId: number) => CustodySummary
   /** مستخلص أعمال: قيد متوازن 1101|1104 + 1105 محتجز ← 4107 + 2102 */
-  addProjectExtract: (args: { projectId: number; date?: string; grossMinor?: number; extractLines?: ExtractLineInput[]; extractQtyLines?: QuantityExtractInput[]; acceptEstimatedPrior?: boolean; sourceSurveyDraft?: boolean; vatPercent: number; payment: 'cash' | 'credit'; description: string; treasury?: string; advanceRecoveryMinor?: number; creditLimitOverrideBy?: string | null; isFinal?: boolean; terminalPayment?: { terminalId: string; providerReference: string; cardLast4?: string } }) => ProjectExtract
+  addProjectExtract: (args: { projectId: number; date?: string; grossMinor?: number; extractLines?: ExtractLineInput[]; extractQtyLines?: QuantityExtractInput[]; acceptEstimatedPrior?: boolean; sourceSurveyDraft?: boolean; costPlus?: boolean; vatPercent: number; payment: 'cash' | 'credit'; description: string; treasury?: string; advanceRecoveryMinor?: number; creditLimitOverrideBy?: string | null; isFinal?: boolean; terminalPayment?: { terminalId: string; providerReference: string; cardLast4?: string } }) => ProjectExtract
   /** تكلفة على المشروع ببند: 5110 ← 1101|2101 */
+  /** البند 2: علم «غير قابل للفوترة» على بند تكلفة (يُقفل بعد دخوله في مستخلص تكلفة + هامش) */
+  setProjectCostNonBillable: (costId: number, nonBillable: boolean) => void
   addProjectCost: (args: { projectId: number; kind?: CostKind; amountMinor?: number; payment: 'cash' | 'credit' | 'mixed'; paidMinor?: number; supplierId?: number | null; description?: string; treasury?: string; custodyFileId?: number | null; inputVatMinor?: number; costCenterId?: number | null; lines?: ProjectExpenseLineInput[]; invoiceRef?: string; confirmRecoverableVat?: boolean; defaultVatPercent?: number; date?: string }) => ProjectCost
   /** إضافة تصنيف مصروف مشروع حر لقائمة المنشأة (منع التكرار بالاسم المطبّع — يعيد الموجود) */
   addProjectExpenseCategory: (nameAr: string, kind?: CostKind) => ProjectExpenseCategory
@@ -3667,7 +3683,7 @@ interface DataState {
   /** إشعار دائن على مستخلص (رفض المالك/الاستشاري جزءاً من الأعمال بعد الاعتماد): يعكس 4102+2102 نسبياً */
   refundProjectExtract: (args: { extractId: number; amountMinor: number; quantities: ProjectRefundQuantity[]; restoredAdvanceMinor?: number; mode: 'cash' | 'customer_credit'; treasury?: string; reason: string; approvedBy?: string; terminalRefund?: { originalTransactionId: string; providerReference: string }; evidence?: ProjectExtractCreditEvidenceInput | null }) => ProjectExtract
   /** §94: تعديل مستخلص صادر — عكس قيده وإرجاع تقدم BOQ واسترداد الدفعة ثم إعادة بناء بنفس الرقم */
-  editProjectExtract: (args: { extractId: number; grossMinor?: number; extractLines?: ExtractLineInput[]; extractQtyLines?: QuantityExtractInput[]; acceptEstimatedPrior?: boolean; vatPercent: number; payment: 'cash' | 'credit'; description: string; treasury?: string; advanceRecoveryMinor?: number; creditLimitOverrideBy?: string | null; isFinal?: boolean; reason: string }) => ProjectExtract
+  editProjectExtract: (args: { extractId: number; grossMinor?: number; extractLines?: ExtractLineInput[]; extractQtyLines?: QuantityExtractInput[]; acceptEstimatedPrior?: boolean; costPlus?: boolean; vatPercent: number; payment: 'cash' | 'credit'; description: string; treasury?: string; advanceRecoveryMinor?: number; creditLimitOverrideBy?: string | null; isFinal?: boolean; reason: string }) => ProjectExtract
   /** ترحيل إهلاك شهر واحد لكل الأصول المستحقة — قيد مجمع واحد 5107/1202 */
   postMonthlyDepreciation: () => { entry: JournalEntry; totalMinor: number; assetCount: number }
   /** إهلاك تلقائي (طلب المالك): يرحّل كل الأشهر المتأخرة دفعة واحدة بلا تدخل — يُستدعى عند فتح البرنامج. يعيد عدد القيود المرحّلة */
@@ -7031,6 +7047,16 @@ function assertCommitmentWithinBudget(state: DataState, projectId: number, kind:
 }
 
 /** سقف قيمة المستخلصات المتراكمة: العقد الفعلي، ويتسع بنسبة هامش إعادة القياس للعقد القياسي (الكميات تقديرية). */
+/** هل يمسّ التعديل أساس الفوترة التعاقدي (النوع/هوامش التكلفة/سقفها) — يُمنع بعد أول مستخلص. */
+function contractBasisChanged(project: Pick<Project, 'contractType' | 'costPlusMargins' | 'costPlusCeilingMinor'>, changes: { contractType?: ContractType | null; costPlusMargins?: Partial<Record<CostKind, number>> | null; costPlusCeilingMinor?: number | null }): boolean {
+  // مقارنة بالقيم الفعلة (لا بالصياغة): ترتيب المفاتيح أو صفر صريح أو سقف ≤ 0 (= بلا سقف) ليس تغييراً
+  const next = { ...project, ...changes }
+  if (projectContractType(next) !== projectContractType(project)) return true
+  if (projectCostPlusCeilingMinor(next) !== projectCostPlusCeilingMinor(project)) return true
+  const before = projectCostPlusMargins(project), after = projectCostPlusMargins(next)
+  return COST_KINDS.some((kind) => before[kind] !== after[kind])
+}
+
 function contractExtractValueCeiling(project: Pick<Project, 'contractType' | 'quantityTolerancePercent'>, effective: number): { ceiling: number; tolerance: number } {
   const tolerance = projectQuantityTolerance(project)
   return { ceiling: tolerance > 0 ? Math.round((effective * (100 + tolerance)) / 100) : effective, tolerance }
@@ -17800,7 +17826,7 @@ export const useRawDataStore = create<DataState>()(
           assertNoProjectFinancialReferences(state, id)
           if (oldItems.length && !lines.length) throw new Error('لا يمكن تفريغ جدول الكميات بالكامل')
         }
-        const projectKeys = new Set(['nameAr', 'clientName', 'clientId', 'contractValueMinor', 'retentionPercent', 'startDate', 'contractNumber', 'location', 'expectedEndDate', 'managerEmployeeId', 'notes', 'tags', 'actualHandoverDate', 'defectsLiabilityMonths', 'revenueRecognition', 'revenueRecognitionEvidence', 'contractGrossMinor', 'contractVatPercent', 'contractType', 'quantityTolerancePercent'])
+        const projectKeys = new Set(['nameAr', 'clientName', 'clientId', 'contractValueMinor', 'retentionPercent', 'startDate', 'contractNumber', 'location', 'expectedEndDate', 'managerEmployeeId', 'notes', 'tags', 'actualHandoverDate', 'defectsLiabilityMonths', 'revenueRecognition', 'revenueRecognitionEvidence', 'contractGrossMinor', 'contractVatPercent', 'contractType', 'quantityTolerancePercent', 'costPlusMargins', 'costPlusCeilingMinor'])
         if (!changes || Reflect.ownKeys(changes).some(key => typeof key !== 'string' || !projectKeys.has(key))) throw new Error('حقل تعديل مشروع غير مسموح')
         const hasExtracts = state.projectExtracts.some(row => row.projectId === id)
         if (changes.retentionPercent !== undefined && changes.retentionPercent !== project.retentionPercent && state.projectExtracts.some(row => row.projectId === id && row.isFinal)) throw new Error('صدر مستخلص ختامي — لا تتغير نسبة المحتجز قبل مراجعة إعادة الفتح')
@@ -17836,6 +17862,7 @@ export const useRawDataStore = create<DataState>()(
         const nextGross = updatedItems.length && financialChanged && nextInclusive ? total : (changes.contractGrossMinor !== undefined ? changes.contractGrossMinor : project.contractGrossMinor)
         if (newValue !== project.contractValueMinor || (changes.retentionPercent !== undefined && changes.retentionPercent !== project.retentionPercent)) assertProjectOperationalRunning(project)
         if (hasExtracts && newValue !== project.contractValueMinor) throw new Error('صدرت مستخلصات — لا تغير قيمة العقد مباشرة')
+        if (hasExtracts && contractBasisChanged(project, changes)) throw new Error('صدرت مستخلصات — لا يتغير نوع العقد ولا هوامش/سقف التكلفة + هامش بعد الاستخلص؛ عالج التسوية بامتثال مستند أو أنشئ مشروعاً بديلاً')
         const updated: Project = { ...project, ...changes, contractValueMinor: newValue, ...(nextGross !== undefined ? { contractGrossMinor: nextGross } : {}), boqSections: sections }
         const errors = validateProject(updated)
         errors.push(...validateContractRecognitionFields(updated))
@@ -17854,12 +17881,13 @@ export const useRawDataStore = create<DataState>()(
       updateProject: (id, changes) => {
         const state = get()
         if (!changes || typeof changes !== 'object' || Object.prototype.hasOwnProperty.call(changes, 'customerContactHistory')) throw new Error('لا يمكن تعديل سجل تواصل المشروع التاريخي مباشرة')
-        const projectKeys = new Set(['nameAr', 'clientName', 'clientId', 'contractValueMinor', 'retentionPercent', 'startDate', 'contractNumber', 'location', 'expectedEndDate', 'managerEmployeeId', 'notes', 'tags', 'actualHandoverDate', 'defectsLiabilityMonths', 'revenueRecognition', 'revenueRecognitionEvidence', 'contractGrossMinor', 'contractVatPercent', 'contractType', 'quantityTolerancePercent'])
+        const projectKeys = new Set(['nameAr', 'clientName', 'clientId', 'contractValueMinor', 'retentionPercent', 'startDate', 'contractNumber', 'location', 'expectedEndDate', 'managerEmployeeId', 'notes', 'tags', 'actualHandoverDate', 'defectsLiabilityMonths', 'revenueRecognition', 'revenueRecognitionEvidence', 'contractGrossMinor', 'contractVatPercent', 'contractType', 'quantityTolerancePercent', 'costPlusMargins', 'costPlusCeilingMinor'])
         if (Reflect.ownKeys(changes).some(key => typeof key !== 'string' || !projectKeys.has(key))) throw new Error('حقل تعديل مشروع غير مسموح')
         const project = state.projects.find((p2) => p2.id === id)
         if (!project) throw new Error('المشروع غير موجود')
         if ((changes.contractValueMinor !== undefined && changes.contractValueMinor !== project.contractValueMinor) || (changes.retentionPercent !== undefined && changes.retentionPercent !== project.retentionPercent)) assertProjectOperationalRunning(project)
         const hasExtracts = state.projectExtracts.some((e) => e.projectId === id)
+        if (hasExtracts && contractBasisChanged(project, changes)) throw new Error('صدرت مستخلصات — لا يتغير نوع العقد ولا هوامش/سقف التكلفة + هامش بعد الاستخلص؛ عالج التسوية بامتثال مستند أو أنشئ مشروعاً بديلاً')
         if (changes.retentionPercent !== undefined && changes.retentionPercent !== project.retentionPercent && state.projectExtracts.some(row => row.projectId === id && row.isFinal)) throw new Error('صدر مستخلص ختامي — لا تتغير نسبة المحتجز قبل مراجعة إعادة الفتح')
         // ذمم المستخلصات وتوزيع تحصيلاتها يستنتجان العميل من المشروع؛ تغيير الرابط
         // بأثر رجعي ينقل الدين وحده ويترك التحصيل على العميل القديم.
@@ -19172,6 +19200,10 @@ export const useRawDataStore = create<DataState>()(
         assertQuantityChangeLinks(state.boqItems.filter(item => item.projectId === project.id), state.changeOrders.filter(order => order.projectId === project.id))
         if (project.status === 'completed') throw new Error('المشروع مقفل — لا مستخلصات جديدة')
         assertProjectOperationalRunning(project)
+        // البند 2 — عقد «تكلفة + هامش»: يُستخلص من التكاليف المؤهلة (costPlus) لا بمبلغ إجمالي ولا ببنود الكميات
+        const costPlusContract = projectContractType(project) === 'cost_plus'
+        if (costPlusContract !== !!args.costPlus) throw new Error(costPlusContract ? 'عقد التكلفة + هامش يُستخلص من التكاليف المؤهلة (costPlus) — لا بمبلغ إجمالي ولا ببنود الكميات' : 'المشروع ليس عقد «تكلفة + هامش» — استخلص بالمبلغ أو ببنود جدول الكميات')
+        if (args.costPlus && (args.grossMinor != null || args.extractLines?.length || args.extractQtyLines?.length)) throw new Error('مستخلص التكلفة + هامش يُحسب من التكاليف المؤهلة — لا تدخل مبلغاً أو بنوداً')
         if (state.branches.length && !getEffectiveActiveBranch(state)) throw new Error('اختر الفرع قبل إصدار المستخلص')
         const documentDate = args.date ?? todayLocalIso()
         assertInvoicePostingDate(state, documentDate)
@@ -19191,6 +19223,21 @@ export const useRawDataStore = create<DataState>()(
           const claimed = state.projectExtracts
             .filter((e) => e.projectId === project.id && e.id !== (excludeExtractId ?? -1))
             .reduce((a, e) => a + e.totals.grossMinor, 0)
+          if (costPlusContract) {
+            // التكلفة + هامش: السقف هو السقف التعاقدي الاختياري فقط — قيمة العقد تقدير ولا تُقاس بها الأعمال؛ الختامي لا يشترط مساواة
+            const cap = projectCostPlusCeilingMinor(project)
+            if (cap != null && claimed + newGross > cap) throw new Error(`المستخلصات التراكمية (${fmtMinorPlain(claimed + newGross)}) تتجاوز السقف التعاقدي للتكلفة + هامش (${fmtMinorPlain(cap)}) — اعتمد أمر تغيير للسقف أولاً`)
+            if (cap != null) {
+              const projectInvoices = state.sales.filter(invoice => invoice.projectId === project.id)
+              const invoiceIds = new Set(projectInvoices.map(invoice => invoice.id))
+              assertQuantityCreditBillingBasis(state, project.id)
+              const billing = computeProjectBillingGuard({ contractValueMinor: project.contractValueMinor, changeOrders: state.changeOrders.filter(order => order.projectId === project.id), extracts: state.projectExtracts.filter(row => row.projectId === project.id), saleInvoices: projectInvoices, saleReturns: state.saleReturns.filter(row => invoiceIds.has(row.saleId)) })
+              if (!Number.isSafeInteger(billing.extraInvoicedNetMinor) || billing.extraInvoicedNetMinor < 0 || claimed + newGross + billing.extraInvoicedNetMinor > cap) throw new Error('المستخلص مع فواتير المشروع الإضافية يتجاوز السقف التعاقدي للتكلفة + هامش — راجع الفواتير')
+            }
+            if (!Number.isSafeInteger(claimed + newGross)) throw new Error('قيمة المستخلصات غير آمنة — راجع البيانات')
+            if (args.isFinal && state.projectExtracts.some(e => e.projectId === project.id && (e.refundedMinor ?? 0) > 0)) throw new Error('يوجد مرتجع مستخلص سابق — راجع تسوية العقد قبل المستخلص الختامي')
+            return
+          }
           // العقد القياسي بهامش إعادة قياس: سقف القيمة يتسع بنسبة الهامش نفسها (الكميات تقديرية)؛ المقطوعي بلا هامش
           const { ceiling, tolerance } = contractExtractValueCeiling(project, effective)
           if (claimed + newGross > ceiling) {
@@ -19221,7 +19268,13 @@ export const useRawDataStore = create<DataState>()(
         if (args.extractQtyLines?.length && args.extractLines?.length) throw new Error('اختر إدخال النسبة أو الكمية لا كليهما')
         const surveys = state.projectSurveys.filter(row => row.projectId === project.id)
         if (surveys.length > 1) throw new Error('يوجد أكثر من حصر رئيسي للمشروع — راجع البيانات')
-        if (args.extractQtyLines?.length) {
+        let costPlusBreakdown: CostPlusBreakdown | undefined
+        if (args.costPlus) {
+          // البند 2: التراكمي = Σ المؤهلة حتى التاريخ × (1 + هامش فئتها) بعد السقف؛ والحالي = التراكمي − السابق الصافي
+          costPlusBreakdown = computeCostPlusBreakdown({ project, costs: state.projectCosts.filter(c => c.projectId === project.id), extracts: state.projectExtracts.filter(e => e.projectId === project.id), asOfDate: documentDate })
+          if (costPlusBreakdown.currentMinor <= 0) throw new Error(costPlusNothingToBillMessage(costPlusBreakdown))
+          gross = costPlusBreakdown.currentMinor
+        } else if (args.extractQtyLines?.length) {
           const prior = state.projectExtracts.filter(e => e.projectId === project.id)
           const journal = customerReviewJournal(state)
           for (const ex of prior) {
@@ -19289,6 +19342,7 @@ export const useRawDataStore = create<DataState>()(
           lines: extractLinesComputed?.map((c) => ({ boqItemId: c.boqItemId, code: c.code, descriptionAr: c.descriptionAr, prevProgressPercent: c.prevProgressPercent, newProgressPercent: c.newProgressPercent, lineValueMinor: c.lineValueMinor, ...(c.newExecutedQty != null ? { prevExecutedQty: c.prevExecutedQty, newExecutedQty: c.newExecutedQty, previousQtyEstimated: c.previousQtyEstimated, contractQty: state.boqItems.find(b => b.id === c.boqItemId)?.qty, unitPriceMinor: state.boqItems.find(b => b.id === c.boqItemId)?.unitPriceMinor, unit: state.boqItems.find(b => b.id === c.boqItemId)?.unit } : {}) })),
           ...(recovery > 0 ? { advanceRecoveryMinor: recovery, advanceAllocations: advancePlan.allocations } : {}),
           ...(args.isFinal ? { isFinal: true } : {}),
+          ...(costPlusBreakdown ? { costPlus: { version: 1 as const, ...costPlusBreakdown } } : {}),
         }
         // تحديث نسب إنجاز بنود BOQ تلقائياً من المستخلص (ربط العقد بالمستخلص — AccFlex)
         const updatedBoq = extractLinesComputed
@@ -19352,6 +19406,12 @@ export const useRawDataStore = create<DataState>()(
         const linkedSurvey = state.projectSurveys.filter(row => row.projectId === project.id)
         if (linkedSurvey.length > 1) throw new Error('يوجد أكثر من حصر رئيسي للمشروع — راجع البيانات')
         const recomputeLines = !!(args.extractLines?.length || args.extractQtyLines?.length)
+        // البند 2 — مستخلص التكلفة + هامش يُعدَّل بإعادة احتسائه من التكاليف المؤهلة فقط (لا مبلغ ولا بنود)
+        const costPlusContract = projectContractType(project) === 'cost_plus'
+        const isCostPlusExtract = extract.costPlus != null
+        if (isCostPlusExtract !== !!args.costPlus) throw new Error(isCostPlusExtract ? 'مستخلص التكلفة + هامش يُعدَّل بإعادة احتسابه من التكاليف المؤهلة (costPlus) — لا بمبلغ أو بنود' : 'هذا المستخلص ليس تكلفة + هامش — استعمل المبلغ أو البنود')
+        if (args.costPlus && !costPlusContract) throw new Error('نوع عقد المشروع ليس تكلفة + هامش — راجع بيانات المشروع قبل تعديل المستخلص')
+        if (args.costPlus && (args.grossMinor != null || recomputeLines)) throw new Error('مستخلص التكلفة + هامش يُحسب من التكاليف المؤهلة — لا تدخل مبلغاً أو بنوداً')
         if (recomputeLines) {
           const mine = new Set([...(extract.lines ?? []).map((l) => l.boqItemId), ...(args.extractQtyLines ?? []).map(line => line.boqItemId), ...(args.extractLines ?? []).map(line => line.boqItemId)])
           const later = state.projectExtracts.find((e) => e.projectId === extract.projectId && e.id > extract.id && e.lines?.some((l) => mine.has(l.boqItemId)))
@@ -19406,7 +19466,12 @@ export const useRawDataStore = create<DataState>()(
         /* ④ إعادة البناء من الحالة المرجَعة — نفس حراس الإصدار (نفس الرقم والمعرف) */
         let extractLinesComputed: ExtractLineComputed[] | undefined
         let gross = args.grossMinor ?? 0
-        if (recomputeLines) {
+        let costPlusBreakdown: CostPlusBreakdown | undefined
+        if (args.costPlus) {
+          costPlusBreakdown = computeCostPlusBreakdown({ project, costs: scoped.projectCosts.filter(c => c.projectId === project.id), extracts: scoped.projectExtracts.filter(e => e.projectId === project.id && e.id !== extract.id), asOfDate: now.slice(0, 10) })
+          if (costPlusBreakdown.currentMinor <= 0) throw new Error(costPlusNothingToBillMessage(costPlusBreakdown))
+          gross = costPlusBreakdown.currentMinor
+        } else if (recomputeLines) {
           if (args.extractQtyLines?.length) {
             const prior = state.projectExtracts.filter(e => e.projectId === project.id && e.id < extract.id)
             const journal = customerReviewJournal(state)
@@ -19430,7 +19495,12 @@ export const useRawDataStore = create<DataState>()(
         // بوابة الموافقات: تعديل مستخلص إجراء حرج كالإصدار — تُقاس بقيمة المستخلص الجديدة
         const approvalRequests = planApprovalConsumption(state, 'project_extract', project.id, `تعديل مستخلص ${extract.extractNumber} — ${project.nameAr}`, gross)
         /* سقف العقد مع إقصاء قيمة هذا المستخلص القديمة — التعديل يعيد حساب المتراكم كأنه استُبدل */
-        {
+        if (costPlusContract) {
+          const cap = projectCostPlusCeilingMinor(project)
+          const claimedOthers = state.projectExtracts.filter((e) => e.projectId === project.id && e.id !== extract.id).reduce((a, e) => a + e.totals.grossMinor, 0)
+          if (cap != null && claimedOthers + gross > cap) throw new Error(`بعد التعديل ستتجاوز المستخلصات التراكمية (${fmtMinorPlain(claimedOthers + gross)}) السقف التعاقدي للتكلفة + هامش (${fmtMinorPlain(cap)}) — اعتمد أمر تغيير للسقف أو راجع التكاليف`)
+          if (isFinal && state.projectExtracts.some(e => e.projectId === project.id && e.id !== extract.id && (e.refundedMinor ?? 0) > 0)) throw new Error('يوجد مرتجع مستخلص سابق — راجع تسوية العقد قبل المستخلص الختامي')
+        } else {
           const effective = effectiveContractValue(project.contractValueMinor, state.changeOrders.filter((o) => o.projectId === project.id))
           const claimed = state.projectExtracts
             .filter((e) => e.projectId === project.id && e.id !== extract.id)
@@ -19477,6 +19547,7 @@ export const useRawDataStore = create<DataState>()(
           lines: extractLinesComputed?.map((c) => ({ boqItemId: c.boqItemId, code: c.code, descriptionAr: c.descriptionAr, prevProgressPercent: c.prevProgressPercent, newProgressPercent: c.newProgressPercent, lineValueMinor: c.lineValueMinor, ...(c.newExecutedQty != null ? { prevExecutedQty: c.prevExecutedQty, newExecutedQty: c.newExecutedQty, previousQtyEstimated: c.previousQtyEstimated, contractQty: state.boqItems.find(b => b.id === c.boqItemId)?.qty, unitPriceMinor: state.boqItems.find(b => b.id === c.boqItemId)?.unitPriceMinor, unit: state.boqItems.find(b => b.id === c.boqItemId)?.unit } : {}) })),
           ...(recovery > 0 ? { advanceRecoveryMinor: recovery, advanceAllocations: advancePlan.allocations } : { advanceRecoveryMinor: undefined, advanceAllocations: undefined }),
           ...(isFinal ? { isFinal: true } : { isFinal: undefined }),
+          ...(costPlusBreakdown ? { costPlus: { version: 1 as const, ...costPlusBreakdown } } : {}),
           lastEditReason: reason, editedAt: now, editReversalEntryId: reversalId,
         }
         /* ⑤ تقدم BOQ الجديد واسترداد الدفعة الجديد (FIFO الأقدم أولاً) */
@@ -20159,6 +20230,17 @@ export const useRawDataStore = create<DataState>()(
         }
         set({ projectCosts: [...state.projectCosts, cost], journal: [...state.journal, entry], custodyTxs })
         return cost
+      },
+      /* ─── البند 2: علم «غير قابل للفوترة» على بند تكلفة — استبعاد من فوترة التكلفة + هامش فقط؛
+         التكلفة تبقى في 5110 والربحية. يُقفل بعد دخوله في مستخلص صادر (دليل costIds). ─── */
+      setProjectCostNonBillable: (costId, nonBillable) => {
+        if (typeof nonBillable !== 'boolean') throw new Error('علم القابلية للفوترة غير صالح')
+        const state = get()
+        const cost = state.projectCosts.find((row) => row.id === costId)
+        if (!cost) throw new Error('بند التكلفة غير موجود')
+        if ((cost.nonBillable === true) === nonBillable) return
+        if (state.projectExtracts.some((row) => row.costPlus?.costIds.includes(costId))) throw new Error('بند التكلفة دخل في مستخلص تكلفة + هامش صادر — لا يُغيَّر علم القابلية للفوترة؛ عالج التسوية بإشعار أو مستخلص لاحق')
+        set({ projectCosts: state.projectCosts.map((row) => row.id === costId ? { ...row, ...(nonBillable ? { nonBillable: true } : { nonBillable: undefined }) } : row) })
       },
       getRemainingRetention: (projectId) => checkedProjectRetention(get(), projectId).remaining,
       releaseRetention: (projectId, treasury = '1101', terminalPaymentInput, selectedDate) => {

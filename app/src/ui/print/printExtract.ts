@@ -33,6 +33,37 @@ function renderQuantityTable(lines: readonly QuantityPrintLine[]): string {
   return `<section class="quantity-detail"><h3>حصر كميات الأعمال</h3><table class="quantity-table"><thead><tr><th>البند / الوحدة</th><th>كمية العقد</th><th>سعر الوحدة</th><th>الكمية السابقة</th><th>كمية المستخلص</th><th>الكمية التراكمية</th><th>الكمية المتبقية</th></tr></thead><tbody>${measured.map(line => `<tr><td>${esc(line.code)} — ${esc(line.descriptionAr)}${line.unit ? ` (${esc(line.unit)})` : ''}</td><td class="pct">${value(line.boqQty)}</td><td class="num">${esc(line.unitPrice ?? '—')}</td><td class="pct">${line.previousQtyEstimated ? 'تقديري ≈ ' : ''}${value(line.previousQty)}</td><td class="pct">${value(line.currentQty)}</td><td class="pct">${value(line.cumulativeQty)}</td><td class="pct">${value(line.remainingQty)}</td></tr>`).join('')}</tbody></table>${measured.some(line => line.previousQtyEstimated) ? '<p>≈ الكمية السابقة تقديرية مستنتجة من نسبة تاريخية وليست قياساً مؤكداً.</p>' : ''}</section>`
 }
 
+/** البند 2: بنود مستخلص «تكلفة + هامش» — كل مبلغ منسق نصياً في المستدعي (لا أرقام خام في الطباعة). */
+export interface ExtractCostPlusPrintBlock {
+  asOfDate: string
+  rows: { label: string; costsCount: number; eligible: string; markupPercent: number; markup: string; billable: string }[]
+  eligibleTotal: string
+  markupTotal: string
+  /** السقف التعاقدي المنسق أو null */
+  cap: string | null
+  /** ما خفّضه السقف من التراكمي (منسق) أو null إن لم يُطبَّق */
+  capApplied: string | null
+  /** المستحق التراكمي بعد السقف (منسق) */
+  cumulative: string
+  /** المستخلصات السابقة الصافية (منسق) */
+  priorClaimed: string
+}
+
+/** جدول فئات التكلفة + الهامش — يُعرض بدل جدول BOQ في مستخلصات عقود التكلفة + هامش. */
+function renderCostPlusTable(cp: ExtractCostPlusPrintBlock): string {
+  const active = cp.rows.filter((row) => row.costsCount > 0)
+  return `<div class="sect"><span class="t">بنود التكلفة المستخلصة — تكلفة + هامش (حتى ${esc(cp.asOfDate)})</span><span class="rule"></span></div>
+    <table class="costplus">
+      <colgroup><col style="width:22%"><col style="width:12%"><col style="width:22%"><col style="width:10%"><col style="width:16%"><col style="width:18%"></colgroup>
+      <thead><tr><th>الفئة</th><th>بنود مؤهلة</th><th>التكلفة المؤهلة</th><th>الهامش</th><th>قيمة الهامش</th><th>المستحق</th></tr></thead>
+      <tbody>
+        ${active.map((row) => `<tr><td class="desc">${esc(row.label)}</td><td class="pct">${row.costsCount}</td><td class="num">${esc(row.eligible)}</td><td class="pct">${row.markupPercent}٪</td><td class="num">${esc(row.markup)}</td><td class="num">${esc(row.billable)}</td></tr>`).join('')}
+        <tr class="total"><td colspan="2">إجمالي التراكمي حتى التاريخ</td><td class="num">${esc(cp.eligibleTotal)}</td><td></td><td class="num">${esc(cp.markupTotal)}</td><td class="num">${esc(cp.cumulative)}${cp.capApplied ? `<small style="display:block;color:#b45309">بعد السقف ${esc(cp.cap ?? '')} (خفّض ${esc(cp.capApplied)})</small>` : ''}</td></tr>
+        <tr><td colspan="5" style="text-align:left;color:#475569">المستخلصات السابقة الصافية (بعد الإشعارات الدائنة)</td><td class="num">− ${esc(cp.priorClaimed)}</td></tr>
+      </tbody>
+    </table>`
+}
+
 export interface ExtractPrintLine extends QuantityPrintLine {
   code: string
   descriptionAr: string
@@ -60,6 +91,8 @@ export function renderExtractHtml(args: {
   retentionPercent: number
   /** §94: بنود المستخلص من BOQ — تُعرض جدولاً تفصيلياً إن وُجدت */
   lines?: ExtractPrintLine[]
+  /** البند 2: تفصيل فئات التكلفة + هامش لمستخلص عقد cost_plus — يُعرض بدل جدول BOQ */
+  costPlus?: ExtractCostPlusPrintBlock
   /** §94: ما استُرد من الدفعة المقدمة في هذا المستخلص — منسق، '' = لا استرداد */
   advanceRecovery?: string
   due: string // الصافي المستحق
@@ -159,10 +192,10 @@ export function renderExtractHtml(args: {
       <div class="cell"><span class="lbl">الجهة المالكة / العميل</span><span class="val">${esc(args.clientName || '—')}</span></div>
       ${args.contractValue ? `<div class="cell"><span class="lbl">قيمة العقد الأصلي</span><span class="val">${esc(args.contractValue)}</span></div>` : ''}
       <div class="cell"><span class="lbl">نسبة المحتجز (ضمان)</span><span class="val">${args.retentionPercent}٪</span></div>
-      <div class="cell"><span class="lbl">عدد بنود المستخلص</span><span class="val">${lines.length > 0 ? String(lines.length) : 'مبلغ إجمالي'}</span></div>
+      <div class="cell"><span class="lbl">عدد بنود المستخلص</span><span class="val">${args.costPlus ? `${args.costPlus.rows.length} فئات تكلفة` : lines.length > 0 ? String(lines.length) : 'مبلغ إجمالي'}</span></div>
     </div>
 
-    ${lines.length > 0 ? `
+    ${args.costPlus ? renderCostPlusTable(args.costPlus) : lines.length > 0 ? `
     <div class="sect"><span class="t">بنود الأعمال من جدول الكميات (BOQ)</span><span class="rule"></span></div>
     <table>
       <colgroup><col style="width:11%"><col style="width:42%"><col style="width:11%"><col style="width:11%"><col style="width:12.5%"><col style="width:12.5%"></colgroup>
@@ -266,6 +299,8 @@ export function renderExtractClientInvoiceHtml(args: {
   isFinal?: boolean
   projectHasRefunds?: boolean
   lines?: ExtractClientInvoicePrintLine[]
+  /** البند 2: تفصيل فئات التكلفة + هامش (عقد cost_plus) — يُعرض بدل صف الأعمال الإجمالي */
+  costPlus?: ExtractCostPlusPrintBlock
 } & PrintBackgroundArg): string {
   const pb = printBackgroundFragments(args.print ?? currentPrintBackground())
 
@@ -391,6 +426,7 @@ export function renderExtractClientInvoiceHtml(args: {
     </table>
 
     ${renderQuantityTable(lines)}
+    ${args.costPlus ? renderCostPlusTable(args.costPlus) : ''}
     <div class="summary-grid">
       <div class="cum-card">
         <div class="head">كشف الموقف التراكمي للأعمال حتى هذه الفاتورة</div>

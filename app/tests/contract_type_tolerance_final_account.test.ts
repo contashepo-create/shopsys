@@ -42,7 +42,7 @@ describe('نواة: نوع العقد وهامش الكميات', () => {
     expect(validateContractTypeFields({ contractType: 'lump_sum', quantityTolerancePercent: 10 })).toEqual([expect.stringMatching(/مقطوعي/)])
     expect(validateContractTypeFields({ contractType: 'unit_rate', quantityTolerancePercent: 51 })).toEqual([expect.stringMatching(/بين 0 و50/)])
     expect(validateContractTypeFields({ contractType: 'unit_rate', quantityTolerancePercent: 1.5 })).toEqual([expect.stringMatching(/بين 0 و50/)])
-    expect(validateContractTypeFields({ contractType: 'cost_plus' as never, quantityTolerancePercent: 0 })).toEqual([expect.stringMatching(/نوع العقد غير معروف/)])
+    expect(validateContractTypeFields({ contractType: 'bogus' as never, quantityTolerancePercent: 0 })).toEqual([expect.stringMatching(/نوع العقد غير معروف/)])
     expect(CONTRACT_TYPE_LABELS.lump_sum).toBe('مقطوعية')
   })
 

@@ -15,7 +15,7 @@ import { getCountry } from '../../core/countries.ts'
 import { FinancialDataReviewError } from '../../core/financialDataReview.ts'
 import { formatMinor, toMinor } from '../../core/money.ts'
 import { todayLocalIso } from '../../core/time.ts'
-import { boqItemTotal, computeExtractLines, computeExtractTotals } from '../../core/contracting.ts'
+import { boqItemTotal, computeExtractLines, computeExtractTotals, projectContractType } from '../../core/contracting.ts'
 import { Btn, Field, inputCls, useToast } from '../components/ui.tsx'
 import { QuickSelect } from '../components/KeyboardPickers.tsx'
 import { useWindowHost } from './windowHostContext.ts'
@@ -114,7 +114,7 @@ export function ExtractWizardWindowView() {
 
   const stepError = (): string => {
     if (billingReview) return billingReview
-    if (step === 1) return project ? '' : 'اختر المشروع أولاً'
+    if (step === 1) return project ? (projectContractType(project) === 'cost_plus' ? 'عقد التكلفة + هامش يُستخلص من صفحة المستخلصات — يُحسب من التكاليف المؤهلة بهوامش الفئات ولا يُستخلص بهذا المسار' : '') : 'اختر المشروع أولاً'
     if (step === 2) {
       if (mode === 'gross') return parseMoney(gross) > 0 ? '' : 'أدخل قيمة الأعمال المنفذة'
       if (mode === 'quantity') return qtyPreview.error || (qtyPreview.inputs.length && qtyPreview.grossMinor > 0 ? '' : 'أدخل كمية لبند واحد على الأقل')
@@ -201,7 +201,7 @@ export function ExtractWizardWindowView() {
               <div className="flex gap-2">
                 <QuickSelect className={inputCls} value={projectId} onChange={(e) => { setProjectId(Number(e.target.value)); setLinePct({}); setQtyValues({}); setAcceptEstimate(false); setConfirmedFinal('') }} data-window-autofocus aria-label="مشروع المستخلص">
                   <option value={0}>اختر المشروع…</option>
-                  {projects.filter((p) => p.status === 'active').map((p) => <option key={p.id} value={p.id}>{p.code} — {p.nameAr}</option>)}
+                  {projects.filter((p) => p.status === 'active' && projectContractType(p) !== 'cost_plus').map((p) => <option key={p.id} value={p.id}>{p.code} — {p.nameAr}</option>)}
                 </QuickSelect>
                 <button
                   type="button" data-wizard-new-project
