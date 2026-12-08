@@ -26,7 +26,7 @@ export function renderSurveyHtml(args: { shopName: string; project: Project; sur
   const rows = items.map(item => {
     const measured = survey.lines.find(line => line.boqItemId === item.id)?.cumulativeQty ?? 0
     const extracted = billed?.get(item.id)
-    return `<tr><td>${esc(item.code)} — ${esc(item.descriptionAr)}</td><td>${esc(item.unit)}</td><td>${quantity(item.qty)}</td><td>${esc(args.fmt(item.unitPriceMinor))}</td><td>${quantity(measured)}</td><td>${extracted == null ? 'غير متاح' : quantity(extracted)}</td><td>${extracted == null ? 'غير متاح' : quantity(measured - extracted)}</td><td>${quantity(item.qty - measured)}</td><td>${esc(args.fmt(measuredValue(measured, item.unitPriceMinor)))}</td></tr>`
+    return `<tr><td>${esc(item.code)} — ${esc(item.descriptionAr)}</td><td>${esc(item.unit)}</td><td>${quantity(item.qty)}</td><td>${esc(args.fmt(item.unitPriceMinor))}</td><td>${quantity(measured)}</td><td>${extracted == null ? 'غير متاح' : quantity(extracted)}</td><td>${extracted == null ? 'غير متاح' : quantity(measured - extracted)}</td><td>${measured <= item.qty ? quantity(item.qty - measured) : `0 (زائد ${quantity(measured - item.qty)})`}</td><td>${esc(args.fmt(measuredValue(measured, item.unitPriceMinor)))}</td></tr>`
   }).join('')
   const total = items.reduce((sum, item) => sum + measuredValue(survey.lines.find(line => line.boqItemId === item.id)?.cumulativeQty ?? 0, item.unitPriceMinor), 0)
   if (!Number.isSafeInteger(total)) throw new Error('إجمالي الحصر خارج المجال الآمن')

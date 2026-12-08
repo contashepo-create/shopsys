@@ -2719,9 +2719,11 @@ export function ProjectExtractsPage() {
     if (initialProjId) {
       selectProjectForNewExtract(String(initialProjId))
     } else {
+      // مراجعة 1.0.74 (ج): بلا مشروع تُعاد كل حالة المحرر إلى بداية محايدة — لا تُورَّث من فتح سابق
       setSelectedProjectId('')
-      setExLines({})
-      setExGross('')
+      setExLines({}); setExGross(''); setQuantityValues({})
+      setExMode('gross'); setLineEntryKind('quantity'); setQuantityMode('cumulative')
+      setExPayment('cash'); setAcceptEstimatedPrior(false); setConfirmedFinalSignature('')
     }
     setModalOpen(true)
   }
@@ -2814,7 +2816,8 @@ export function ProjectExtractsPage() {
       const cumulativeMilli = Math.round(entered * 1000) + (quantityMode === 'current' ? Math.round(previousQty * 1000) : 0)
       const ceilingMilli = quantityCeilingMilli(item.qty, exTolerance)
       if (cumulativeMilli > ceilingMilli) {
-        const excessQty = (cumulativeMilli - ceilingMilli) / 1000
+        // مراجعة 1.0.74 (أ): الأمر يغطي كامل الزائد عن كمية العقد — الهامش يحدد «متى» يلزم الأمر لا «كم» يغطي
+        const excessQty = (cumulativeMilli - Math.round(item.qty * 1000)) / 1000
         rows.push({ item, excessQty, excessMinor: quantityChangeValue(excessQty, item.unitPriceMinor) })
       }
     }

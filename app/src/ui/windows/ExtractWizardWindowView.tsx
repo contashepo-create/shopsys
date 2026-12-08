@@ -15,7 +15,7 @@ import { getCountry } from '../../core/countries.ts'
 import { FinancialDataReviewError } from '../../core/financialDataReview.ts'
 import { formatMinor, toMinor } from '../../core/money.ts'
 import { todayLocalIso } from '../../core/time.ts'
-import { boqItemTotal, computeExtractLines, computeExtractTotals, projectContractType } from '../../core/contracting.ts'
+import { boqItemTotal, computeExtractLines, computeExtractTotals, projectContractType, projectQuantityTolerancePercent } from '../../core/contracting.ts'
 import { Btn, Field, inputCls, useToast } from '../components/ui.tsx'
 import { QuickSelect } from '../components/KeyboardPickers.tsx'
 import { useWindowHost } from './windowHostContext.ts'
@@ -98,7 +98,8 @@ export function ExtractWizardWindowView() {
   }, [mode, linesInput, projectBoq])
 
   const qtyHistory = projectExtracts.filter(ex => ex.projectId === projectId)
-  const qtyPreview = quantityDraftPreview(projectBoq, qtyHistory, qtyValues, qtyMode, acceptEstimate)
+  // مراجعة 1.0.74 (هـ): هامش تجاوز الكميات يُطبَّق هنا كما في محرر الصفحة — وإلا رُفض الزائد ضمن الهامش في المعالج فقط
+  const qtyPreview = quantityDraftPreview(projectBoq, qtyHistory, qtyValues, qtyMode, acceptEstimate, project ? projectQuantityTolerancePercent(project) : 0)
   const finalSignature = JSON.stringify({ basis: project ? projectExtractFingerprint({ activeBranchId, projects, boqItems, projectExtracts, projectSurveys, projectCloseouts, projectExtractDrafts, clientAdvances, changeOrders }, project.id) : null, projectId, documentDate, mode, gross, linePct, qtyMode, qtyValues, acceptEstimate, vatOn, vatPercent: setup.vatPercent, payment, treasury, recovery, isFinal })
   const parseMoney = (s: string): number => { try { return s.trim() ? toMinor(s, cur.decimals) : 0 } catch { return -1 } }
   const grossMinor = mode === 'gross' ? Math.max(0, parseMoney(gross)) : mode === 'quantity' ? qtyPreview.grossMinor : linesPreview.grossMinor
@@ -237,7 +238,7 @@ export function ExtractWizardWindowView() {
                 <input className={inputCls} inputMode="decimal" value={gross} onChange={(e) => setGross(e.target.value)} placeholder="0.00" data-window-autofocus aria-label="قيمة أعمال المستخلص" />
               </Field>
             ) : mode === 'quantity' ? (
-              <ExtractQuantityEditor project={project} items={projectBoq} history={qtyHistory} values={qtyValues} setValues={setQtyValues} mode={qtyMode} setMode={setQtyMode} acceptEstimatedPrior={acceptEstimate} setAcceptEstimatedPrior={setAcceptEstimate} fmt={fmt} currency={cur.symbol} />
+              <ExtractQuantityEditor project={project} items={projectBoq} history={qtyHistory} values={qtyValues} setValues={setQtyValues} mode={qtyMode} setMode={setQtyMode} acceptEstimatedPrior={acceptEstimate} setAcceptEstimatedPrior={setAcceptEstimate} fmt={fmt} currency={cur.symbol}  tolerancePercent={project ? projectQuantityTolerancePercent(project) : 0} />
             ) : (
               <div className="space-y-1" data-wizard-boq>
                 {projectBoq.map((b) => {
@@ -302,7 +303,7 @@ export function ExtractWizardWindowView() {
                 </label>
               </Field>
             </div>
-            {isFinal && <div className="space-y-2 rounded bg-amber-500/10 p-2 text-xs"><p>راجع البنود والكميات المتبقية من خطوة الأعمال قبل الإقفال؛ لا يشترط تنفيذ كامل العقد.</p>{mode === 'quantity' && <ExtractQuantityEditor project={project} items={projectBoq} history={qtyHistory} values={qtyValues} setValues={setQtyValues} mode={qtyMode} setMode={setQtyMode} acceptEstimatedPrior={acceptEstimate} setAcceptEstimatedPrior={setAcceptEstimate} fmt={fmt} currency={cur.symbol} />}<label><input type="checkbox" checked={confirmedFinal === finalSignature} onChange={e => setConfirmedFinal(e.target.checked ? finalSignature : '')} /> راجعت الحصر الختامي وأؤكد عدم إصدار مستخلص لاحق.</label></div>}
+            {isFinal && <div className="space-y-2 rounded bg-amber-500/10 p-2 text-xs"><p>راجع البنود والكميات المتبقية من خطوة الأعمال قبل الإقفال؛ لا يشترط تنفيذ كامل العقد.</p>{mode === 'quantity' && <ExtractQuantityEditor project={project} items={projectBoq} history={qtyHistory} values={qtyValues} setValues={setQtyValues} mode={qtyMode} setMode={setQtyMode} acceptEstimatedPrior={acceptEstimate} setAcceptEstimatedPrior={setAcceptEstimate} fmt={fmt} currency={cur.symbol}  tolerancePercent={project ? projectQuantityTolerancePercent(project) : 0} />}<label><input type="checkbox" checked={confirmedFinal === finalSignature} onChange={e => setConfirmedFinal(e.target.checked ? finalSignature : '')} /> راجعت الحصر الختامي وأؤكد عدم إصدار مستخلص لاحق.</label></div>}
             <div className="rounded-xl border border-brand-200 dark:border-brand-800 bg-brand-50/50 dark:bg-brand-900/20 p-3 text-[12px] space-y-1" data-wizard-totals>
               <div>تاريخ فاتورة المستخلص: <b dir="ltr">{documentDate}</b></div>
               <div className="flex justify-between"><span>قيمة الأعمال</span><b>{fmt(totals.grossMinor)}</b></div>

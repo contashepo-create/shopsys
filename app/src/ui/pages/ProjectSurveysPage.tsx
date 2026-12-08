@@ -173,14 +173,16 @@ export function ProjectSurveysPage() {
   }
   const hasDifference = !!survey && !historyError && items.some(item => (survey.lines.find(line => line.boqItemId === item.id)?.cumulativeQty ?? 0) > (billed.get(item.id) ?? 0))
   const tolerance = project ? projectQuantityTolerancePercent(project) : 0
-  /** الزيادة عن السقف (كمية العقد × (1 + الهامش)) — يُعرض لها أمر تغيير بخطوة واحدة؛ الضمن الهامش يُستخلص دون أمر. */
+  /** الزيادة عن السقف (كمية العقد × (1 + الهامش)) تستلزم أمر تغيير بخطوة واحدة؛ الضمن الهامش يُستخلص دون أمر.
+   *  مراجعة 1.0.74 (أ): الأمر يغطي **كامل** الزائد عن كمية العقد (لا الزائد عن السقف فقط) حتى يكتمل الأصل
+   *  بكمية العقد وتأخذ الشريحة الزائد كله — وإلا ضاع فرق العقد→السقف من التوزيع. */
   const excessRows: QuantityExcessRow[] = []
   for (const item of project ? items : []) {
     const raw = values[item.id]?.trim()
     if (!raw || !Number.isFinite(Number(raw))) continue
     const enteredMilli = Math.round(Number(raw) * 1000), ceilingMilli = quantityCeilingMilli(item.qty, tolerance)
     if (enteredMilli > ceilingMilli) {
-      const excessQty = (enteredMilli - ceilingMilli) / 1000
+      const excessQty = (enteredMilli - Math.round(item.qty * 1000)) / 1000
       excessRows.push({ item, excessQty, excessMinor: Math.round(Math.round(excessQty * 1000) * item.unitPriceMinor / 1000) })
     }
   }

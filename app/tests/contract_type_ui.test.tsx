@@ -13,6 +13,10 @@ import { ProjectSurveysPage } from '../src/ui/pages/ProjectSurveysPage.tsx'
 import { ProjectExtractsPage, ProjectsPage } from '../src/ui/pages/ContractingPages.tsx'
 import { ContractingReportsPage } from '../src/ui/pages/ContractingReportsPage.tsx'
 import { usePrintPreview } from '../src/ui/components/printPreviewStore.ts'
+import { ExtractWizardWindowView } from '../src/ui/windows/ExtractWizardWindowView.tsx'
+import { useWindowStore } from '../src/ui/windows/windowStore.ts'
+import { renderSurveyHtml } from '../src/ui/print/printSurvey.ts'
+import { ToastHost } from '../src/ui/components/ui.tsx'
 import { EMPTY_EXTENDED, useRawDataStore } from '../src/data/repo.ts'
 import { useAppStore } from '../src/stores/app.store.ts'
 
@@ -119,5 +123,67 @@ describe('نموذج المشروع وبطاقة التقرير', () => {
     const html = String(vi.mocked(printHtml).mock.calls.at(-1)?.[0])
     expect(html).toContain('الحساب الختامي')
     expect(html).toContain('غير المنفَّذ')
+  })
+})
+
+describe('مراجعات 1.0.74 السبع (1.0.78)', () => {
+  it('(أ) بهامش 15٪: 1200 على 1000 ⇒ أمر التغيير يغطي كامل الزائد 200 (لا الزائد عن السقف 50 فقط) والأصل يكتمل والشريحة تأخذ 200', async () => {
+    addProject({ contractType: 'unit_rate', quantityTolerancePercent: 15 })
+    renderSurveys(); selectSurveyProject()
+    fireEvent.change(screen.getByLabelText('المنفذ للبند 1'), { target: { value: '1200' } })
+    const panel = document.querySelector('[data-extract-quantity-excess="survey-excess"]')!
+    expect(panel.textContent).toContain('زائد 200')
+    expect(panel.textContent).toContain('بكامل الزائد عن كمية العقد')
+    fireEvent.click(within(panel as HTMLElement).getByText('إنشاء واعتماد أمر التغيير'))
+    await waitFor(() => expect(S().changeOrders).toHaveLength(1), { timeout: 8000 })
+    expect(S().changeOrders[0]).toMatchObject({ status: 'approved', amountMinor: 20_000 })
+    const slice = S().boqItems.find((row) => row.quantityChange)!
+    expect(slice).toMatchObject({ qty: 200, unitPriceMinor: 100 })
+    await waitFor(() => expect((screen.getByLabelText('المنفذ للبند 1') as HTMLInputElement).value).toBe('1000'))
+    expect((screen.getByLabelText('المنفذ للبند 1 / ' + S().changeOrders[0].number) as HTMLInputElement).value).toBe('200')
+    fireEvent.click(screen.getByText('اعتماد وحفظ الحصر'))
+    await waitFor(() => expect(S().projectSurveys).toHaveLength(1), { timeout: 8000 })
+    expect(S().projectSurveys[0].lines.map((l) => l.cumulativeQty).reduce((a, b) => a + b, 0)).toBe(1200)
+  })
+
+  it('(هـ) المعالج السريع يطبّق هامش تجاوز الكميات: 1150 على 1000 بهامش 15٪ تُرحّل 115,000', async () => {
+    addProject({ contractType: 'unit_rate', quantityTolerancePercent: 15 })
+    const view = render(<MemoryRouter><ExtractWizardWindowView /><ToastHost /></MemoryRouter>)
+    fireEvent.change(screen.getByLabelText('مشروع المستخلص'), { target: { value: String(S().projects[0].id) } })
+    fireEvent.click(screen.getByRole('button', { name: /التالي/ }))
+    fireEvent.click(document.querySelector('[data-wizard-mode="quantity"]')!)
+    // فوق الهامش: 1200 يُرفض برسالة السقف بذكر الهامش (المعالج لا ينشئ أوامر تغيير)؛ وضمنه: 1150 يمرّ بلا خطأ
+    fireEvent.change(screen.getByLabelText('كمية البند 1'), { target: { value: '1200' } })
+    expect(screen.getByRole('alert').textContent).toContain('مع هامش 15٪')
+    fireEvent.change(screen.getByLabelText('كمية البند 1'), { target: { value: '1150' } })
+    expect(screen.queryByRole('alert')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: /التالي/ }))
+    fireEvent.click(view.container.querySelector('[data-wizard-post]')!)
+    await waitFor(() => expect(S().projectExtracts).toHaveLength(1), { timeout: 8000 })
+    expect(S().projectExtracts[0].totals.grossMinor).toBe(115_000)
+  })
+
+  it('(و) كشف الحصر: «المتبقي من العقد» لا يظهر سالبًا حين يتجاوز المحصور العقد ضمن الهامش', () => {
+    const { p, b } = addProject({ contractType: 'unit_rate', quantityTolerancePercent: 15 })
+    S().saveProjectSurvey({ projectId: p.id, lines: [{ boqItemId: b.id, cumulativeQty: 1150 }], expectedRevision: 0, reason: '', isFinal: false })
+    const html = renderSurveyHtml({ shopName: 'منشأة', project: p, survey: S().projectSurveys[0], items: S().boqItems, history: S().projectExtracts, fmt: String, currency: 'ج.م' })
+    expect(html).toContain('0 (زائد 150)')
+    expect(html).not.toContain('-150')
+    S().saveProjectSurvey({ projectId: p.id, lines: [{ boqItemId: b.id, cumulativeQty: 900 }], expectedRevision: 1, reason: 'تصحيح', isFinal: false })
+    const html2 = renderSurveyHtml({ shopName: 'منشأة', project: p, survey: S().projectSurveys[0], items: S().boqItems, history: S().projectExtracts, fmt: String, currency: 'ج.م' })
+    expect(html2).toContain('<td>100</td>')
+  })
+
+  it('(ز) زر الفاتورة الضريبية (توثيق) من مراجعة المستخلص يفتح نافذة فاتورة مربوطة بالمستخلص', async () => {
+    const { p } = addProject()
+    const ex = S().addProjectExtract({ projectId: p.id, description: 'أول', payment: 'credit', vatPercent: 0, grossMinor: 1000 })
+    render(<MemoryRouter><ProjectExtractsPage /><ToastHost /></MemoryRouter>)
+    fireEvent.click(document.querySelector('[data-extract-review]')!)
+    await waitFor(() => expect(document.querySelector('[data-extract-tax-invoice]')).toBeTruthy())
+    fireEvent.click(document.querySelector('[data-extract-tax-invoice]')!)
+    const win = useWindowStore.getState().windows.at(-1)!
+    expect(win.kind).toBe('sales-invoice')
+    expect(win.props).toEqual({ prefill: { projectId: p.id, projectBilling: 'documentation', docExtractIds: [ex.id], notes: `أعمال مستخلص ${ex.extractNumber}` } })
+    expect(S().journal).toHaveLength(1) // فتح النافذة لا يُرحّل شيئًا
   })
 })

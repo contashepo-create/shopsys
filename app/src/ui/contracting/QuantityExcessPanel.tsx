@@ -7,7 +7,7 @@ import { Btn } from '../components/ui.tsx'
 
 export interface QuantityExcessRow {
   item: BoqItem
-  /** الكمية الزائدة عن السقف (كمية العقد × (1 + الهامش)) بالوحدات — حتى ثلاث خانات عشرية. */
+  /** كامل الزائد عن كمية العقد بالوحدات (الأمر يغطيه كله؛ تجاوز السقف = كمية العقد × (1 + الهامش) هو ما يستلزم الأمر) — حتى ثلاث خانات عشرية. */
   excessQty: number
   excessMinor: number
 }
@@ -54,7 +54,7 @@ export function QuantityExcessPanel({ projectId, rows, tolerancePercent, date, f
       <p className="flex items-start gap-2 text-[12px] font-bold text-orange-700 dark:text-orange-300">
         <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
         <span>
-          الكمية التراكمية تتجاوز كمية العقد{tolerancePercent > 0 ? ` مع الهامش ${tolerancePercent}٪` : ''} — أنشئ أمر تغيير بالكمية الزائدة بسعر العقد فيُنشأ ويُعتمد بخطوة واحدة (عقد قياسي بإعادة قياس)، ثم راجع الشريحة الجديدة وتابع
+          الكمية التراكمية تتجاوز كمية العقد{tolerancePercent > 0 ? ` مع الهامش ${tolerancePercent}٪` : ''} — أنشئ أمر تغيير <b>بكامل الزائد عن كمية العقد</b>{tolerancePercent > 0 ? ' (بما فيه ما كان ضمن الهامش)' : ''} بسعر العقد فيُنشأ ويُعتمد بخطوة واحدة (عقد قياسي بإعادة قياس)، ثم راجع الشريحة الجديدة وتابع
         </span>
       </p>
       {rows.map((row) => (
