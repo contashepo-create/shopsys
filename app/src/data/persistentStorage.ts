@@ -401,6 +401,24 @@ export function mergeConcurrentSnapshots(base: string | null, local: string, rem
     }
   }
   checkRetentionRelease(left, right); checkRetentionRelease(right, left)
+  // 1.0.81 (د3): اعتماد التسوية الختامية يُقفل المشروع على أساس الدفتر لحظته — أي تعديل
+  // متزامن للمشروع أو مستخلصاته أو محتجزه أو مدفوعاته أو الدفتر يرفض الدمج.
+  const checkFinalSettlement = (issuing: Record<string, unknown>, other: Record<string, unknown>) => {
+    const rows = (source: Record<string, unknown>, name: string) => Array.isArray(source[name]) ? source[name] as Array<Record<string, unknown>> : []
+    const approvedBefore = new Set(rows(before, 'projectFinalSettlements').filter(row => row?.status === 'approved').map(row => row?.id))
+    for (const settlement of rows(issuing, 'projectFinalSettlements')) {
+      if (!settlement || settlement.status !== 'approved' || approvedBefore.has(settlement.id) || typeof settlement.projectId !== 'number') continue
+      const id = settlement.projectId
+      for (const name of ['projects', 'projectExtracts', 'retentionReleases', 'clientAdvances', 'clientAdvanceRefunds', 'boqItems', 'changeOrders', 'projectSurveys', 'projectExtractDrafts', 'projectCloseouts', 'projectFinalSettlements']) {
+        const select = (source: Record<string, unknown>) => rows(source, name).filter(row => row && (name === 'projects' ? row.id === id : row.projectId === id))
+        if (JSON.stringify(select(before)) !== JSON.stringify(select(other))) throw new Error('تعارض اعتماد التسوية الختامية مع تغيير متزامن في المشروع — أعد تحميل البيانات')
+      }
+      for (const name of ['journal', 'vouchers', 'clientSettlements', 'sales', 'saleReturns', 'cheques', 'openingBalances', 'branchOpeningBalances', 'partyOffsets', 'paymentTerminalTransactions', 'treasuries', 'paymentTerminals', 'customers', 'branches', 'activeBranchId', 'appUsers', 'currentUserId', 'loggedOut', 'roleOverrides', 'branchRoleOverrides', 'customRoles']) {
+        if (JSON.stringify(before[name]) !== JSON.stringify(other[name])) throw new Error('تعارض اعتماد التسوية الختامية مع حركة مالية أو أساس ترحيل متزامن — أعد تحميل البيانات')
+      }
+    }
+  }
+  checkFinalSettlement(left, right); checkFinalSettlement(right, left)
   // استرداد المقدمة موثق حسب الدفعة: أي تحديث متزامن للأساس أو الدفتر
   // يرفض الدمج حتى لا يضيع تخصيص أو يُنسب استرداد إلى دفعة خاطئة.
   const checkAdvanceRecovery = (issuing: Record<string, unknown>, other: Record<string, unknown>) => {

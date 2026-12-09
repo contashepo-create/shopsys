@@ -147,6 +147,7 @@ import {
   type CustodyFile, type CustodyTx, type CustodySummary,
 } from '../core/custody.ts'
 import { isQuotationLostReason, normalizeDiscountPercent, quotationLineAllocations, quotationSnapshot, QUOTATION_LOST_REASON_LABELS, QUOTATION_STATUS_LABELS, QUOTATION_ACCEPTANCE_CHANNEL_LABELS, QUOTATION_SEND_CHANNEL_LABELS, type QuotationEvent, type QuotationSendChannel, type QuotationAcceptanceChannel, type QuotationLostReason } from '../core/contracting.ts'
+import { finalSettlementStatement, finalSettlementEvidenceOptions, validateFinalSettlementDeductions, finalSettlementBlockers, type ProjectFinalSettlement, type FinalSettlementDeduction, type FinalSettlementSnapshot, type FinalSettlementBlocker, type FinalSettlementEvidenceOption } from '../core/finalSettlement.ts'
 import { computeExtractLines, budgetVarianceReport, validateProject, validateRevenueRecognition, netFromInclusiveVat, validateContractTypeFields, validateCostPlusCeilingChange, projectQuantityTolerancePercent as projectQuantityTolerance, projectContractType, projectCostPlusCeilingMinor, projectCostPlusMargins, COST_KINDS, computeExtractTotals, type ContractType, projectCommitments, type ProjectCommitments, CommitmentOverBudgetError, buildExtractEntry, buildProjectCostEntry, buildRetentionReleaseEntry, projectProfit, validateQuotation, quotationTotals, quotationLineNetMinor, QUOTATION_TRANSITIONS, type Project, type ProjectOperationalStatus, type RevenueRecognitionBasis, type LegacyCustomerReviewDocument, type LegacyCustomerReviewEvidence, type CostKind, type ExtractTotals, type ProjectProfit, type Quotation, type QuotationLine, type QuotationStatus,
   validateBoqItem, boqItemTotal, effectiveContractValue,
   validateSubContract, buildSubCertificateEntry, buildSubPaymentEntry, buildSubRetentionReleaseEntry, buildSubAdvanceEntry,
@@ -717,6 +718,17 @@ export interface ProjectCostBreakdown {
   /** محجوز لمسار مرتجعات مشروع مثبت مستقبلاً؛ المسار الحالي يوقف السجلات الواردة للمراجعة. */
   purchaseReturns: { returnNumber: string; totalMinor: number; date: string }[]
   totals: { manualMinor: number; subMinor: number; dailyMinor: number; purchasesMinor: number; materialIssuesMinor: number; returnsMinor: number; allMinor: number }
+}
+
+/** 1.0.81 (د3) — عرض التسوية الختامية الحيّة: السجل (إن وُجد) + لقطة الأرقام + المستندات القابلة للاستقطاع + الموانع + بصمة الالتزام. */
+export interface ProjectFinalSettlementView {
+  settlement: ProjectFinalSettlement | null
+  snapshot: FinalSettlementSnapshot
+  evidenceOptions: FinalSettlementEvidenceOption[]
+  /** موانع الاعتماد كاملة بتاريخ المسودة (أو اليوم) — الفارغة تعني «قابل للاعتماد»؛ الواجهة تعيد حسابها عند تغيير التاريخ/البنود. */
+  blockers: FinalSettlementBlocker[]
+  /** يتغير كلما تغيّر ما تُبنى عليه التسوية — يُطابق عند الاعتماد. */
+  fingerprint: string
 }
 
 /** إفراج عن محتجز ضمان */
@@ -2029,6 +2041,8 @@ interface DataState {
   /** تصنيفات مصروفات المشروعات الحرة (تنمو من «أخرى…» في نافذة المصروف وتُحفظ دائماً) */
   projectExpenseCategories: ProjectExpenseCategory[]
   retentionReleases: RetentionRelease[]
+  /** 1.0.81 (د3) — التسويات الختامية للمشاريع: مسودة للمراجعة، والاعتماد يُنهي المشروع */
+  projectFinalSettlements: ProjectFinalSettlement[]
   quotations: Quotation[] // عروض أسعار ومناقصات (طلب المالك)
   /* عمق المقاولات (مقارنة pro-acc — طلب المالك) */
   boqItems: BoqItem[] // جداول الكميات لكل مشروع
@@ -3292,6 +3306,12 @@ interface DataState {
   releaseRetention: (projectId: number, treasury?: string, terminalPayment?: { terminalId: string; providerReference: string; cardLast4?: string }, date?: string) => { amount: number }
   /** المحتجز المتبقي (غير المُفرَج عنه) لمشروع — سد فجوة تقرير النشاط #11: تذكير استحقاق الإفراج */
   getRemainingRetention: (projectId: number) => number
+  /** 1.0.81 (د3) — التسوية الختامية: عرض حي (لقطة الأرقام + المستندات القابلة للاستقطاع + الموانع + بصرة التزامن). */
+  getProjectFinalSettlement: (projectId: number) => ProjectFinalSettlementView
+  saveFinalSettlementDraft: (projectId: number, args: { date: string; notes: string; deductions: Omit<FinalSettlementDeduction, 'id'>[] }) => ProjectFinalSettlement
+  /** الاعتماد وحده يُقفل المشروع (إن كان جاريًا) ويثبّت لقطة الأرقام — لا قيد جديد. */
+  approveFinalSettlement: (projectId: number, expectedFingerprint: string) => ProjectFinalSettlement
+  deleteFinalSettlementDraft: (projectId: number) => void
   /** ربحية مشروع محسوبة من مستخلصاته وتكاليفه */
   getProjectProfit: (projectId: number) => ProjectProfit
   /**
@@ -4114,7 +4134,7 @@ function usedRefCodes(state: Pick<DataState, 'sales' | 'purchases' | 'saleReturn
 
 /** إصدار persist لقاعدة shopsys-data — مصدر وحيد تستورده صفحات النسخ والتليجرام
  *  (9 = أكواد مرجعية للفواتير، 8 = ملفات العهد المتكاملة + استرداد السلف على شهور، 7 = خزائن متعددة + دفع مجزأ) */
-export const DATA_VERSION = 25 // 18: تسجيل الدخول الفعلي + الصرف الداخلي — 19: العروض الترويجية/الباقات — 20: الفروع الحقيقية — 21: استحقاقات مصروفات الشراء ومراكز تكلفة مركبات الأسطول — 22: مراكز التكلفة العامة — 23: بنود المصروف القابلة لإعادة الاستخدام — 24: شجرة وموازنات المراكز العامة — 25: تحويل سداد استحقاقات المصروفات إلى سندات صرف ظاهرة
+export const DATA_VERSION = 26 // 26: التسوية الختامية للمشاريع — 18: تسجيل الدخول الفعلي + الصرف الداخلي — 19: العروض الترويجية/الباقات — 20: الفروع الحقيقية — 21: استحقاقات مصروفات الشراء ومراكز تكلفة مركبات الأسطول — 22: مراكز التكلفة العامة — 23: بنود المصروف القابلة لإعادة الاستخدام — 24: شجرة وموازنات المراكز العامة — 25: تحويل سداد استحقاقات المصروفات إلى سندات صرف ظاهرة
 
 /**
  * الحارس المركزي للرصيد السالب (طلب المالك):
@@ -4407,6 +4427,64 @@ function assertAppUserInActiveBranch(state: DataState, user: AppUser): void {
 /** 1.0.80 — إذن مؤقَّت لحذف قيود فرع يُصفَّر: يضبطه wipeBranchData حول set() وحده، ويُلغى فورًا. */
 let branchWipeAuthorization: { branchId: number; entryIds: Set<number> } | null = null
 
+/** 1.0.81 — تاريخ التسوية: يوم صحيح ليس في المستقبل ولا داخل سنة مقفلة للفرع. */
+function assertFinalSettlementDate(date: string, raw: DataState): void {
+  if (!isValidExpiryDate(date)) throw new Error('تاريخ التسوية غير صالح')
+  const today = localIsoTimestamp().slice(0, 10)
+  if (date > today) throw new Error('تاريخ التسوية لا يكون في المستقبل')
+  const closed = settlementClosedYear(date, raw)
+  if (closed) throw new Error(`تاريخ التسوية داخل السنة المالية المقفلة «${closed.nameAr}»`)
+}
+function settlementClosedYear(date: string, raw: DataState) {
+  const branch = getEffectiveActiveBranch(raw)
+  return dateInClosedYear(date, fiscalYearsForBranch(useAppStore.getState().fiscalYears, branch?.id ?? null, Boolean(branch?.isMain)))
+}
+/** يبني العرض الحيّ للتسوية من الدفتر — بلا أي تعديل. أخطاء مراجعة المشروع تصير مانعًا لا رقمًا ناقصًا. */
+function finalSettlementView(raw: DataState, project: Project, reviewProfit: () => void, draftDeductions?: readonly FinalSettlementDeduction[]): ProjectFinalSettlementView {
+  const projectId = project.id
+  const extracts = raw.projectExtracts.filter((row) => row.projectId === projectId)
+  const changeOrders = raw.changeOrders.filter((row) => row.projectId === projectId)
+  const advances = raw.clientAdvances.filter((row) => row.projectId === projectId)
+  const advanceRefunds = raw.clientAdvanceRefunds.filter((row) => row.projectId === projectId)
+  const settlement = raw.projectFinalSettlements.find((row) => row.projectId === projectId) ?? null
+  const reviewBlockers: FinalSettlementBlocker[] = []
+  let retention = { held: 0, released: 0, remaining: 0 }, documentedGrossMinor = 0
+  try { retention = checkedProjectRetention(raw, projectId) } catch (e) { reviewBlockers.push({ code: 'project_review', message: `محتجز المشروع يحتاج مراجعة قبل التسوية: ${(e as Error).message}` }) }
+  try { reviewProfit() } catch (e) { reviewBlockers.push({ code: 'project_review', message: `قيود المشروع تحتاج مراجعة قبل التسوية: ${(e as Error).message}` }) }
+  const invoiceIds = new Set(raw.sales.filter((invoice) => invoice.projectId === projectId).map((invoice) => invoice.id))
+  try {
+    documentedGrossMinor = computeProjectBillingGuard({ contractValueMinor: project.contractValueMinor, changeOrders, extracts, saleInvoices: raw.sales.filter((invoice) => invoice.projectId === projectId), saleReturns: raw.saleReturns.filter((row) => invoiceIds.has(row.saleId)) }).documentedGrossMinor
+  } catch (e) { reviewBlockers.push({ code: 'project_review', message: `توثيق المشروع الضريبي يحتاج مراجعة: ${(e as Error).message}` }) }
+  // مدفوعات العميل على مستخلصات المشروع: تسويات العميل + سندات القبض الموزَّعة على `extract:<id>`
+  const extractKeys = new Set(extracts.map((row) => `extract:${row.id}`))
+  let clientPaidMinor = 0
+  if (project.clientId != null) {
+    for (const st of raw.clientSettlements) {
+      if (st.customerId !== project.clientId) continue
+      for (const allocation of st.allocations) if (extractKeys.has(allocation.docKey)) clientPaidMinor += allocation.appliedMinor
+    }
+    for (const voucher of raw.vouchers) {
+      if (voucher.reversalEntryId || voucher.kind !== 'receipt' || voucher.counterAccountCode !== '1104' || voucher.partyKind !== 'customer' || voucher.partyId !== project.clientId) continue
+      for (const allocation of voucher.allocations ?? []) if (extractKeys.has(allocation.docKey)) clientPaidMinor += allocation.appliedMinor
+    }
+  }
+  const snapshot = finalSettlementStatement({
+    contractOriginalMinor: project.contractValueMinor, changeOrders, extracts,
+    retentionHeldMinor: retention.held, retentionReleasedMinor: retention.released, retentionRemainingMinor: retention.remaining,
+    advances, advanceRefunds, clientPaidMinor, documentedGrossMinor, deductions: draftDeductions ?? settlement?.deductions ?? [],
+  })
+  const evidenceOptions = finalSettlementEvidenceOptions({ extracts, changeOrders, journal: raw.journal })
+  const fingerprint = JSON.stringify({
+    project, extracts, changeOrders, advances, advanceRefunds,
+    releases: raw.retentionReleases.filter((row) => row.projectId === projectId),
+    settlement, clientPaidMinor,
+  })
+  // الموانع كاملة كما ستُفحص عند الاعتماد (بتاريخ المسودة إن وُجدت وإلا اليوم)
+  const date = settlement?.date ?? localIsoTimestamp().slice(0, 10)
+  const blockers = [...reviewBlockers, ...finalSettlementBlockers({ snapshot, settlementDate: date, closedYearName: settlementClosedYear(date, raw)?.nameAr ?? null, deductionErrors: validateFinalSettlementDeductions(settlement?.deductions ?? [], evidenceOptions) })]
+  return { settlement, snapshot, evidenceOptions, blockers, fingerprint }
+}
+
 function assertCanManageBranches(state: DataState): void {
   const activeUser = state.appUsers.find((user) => user.id === state.currentUserId)
   if (activeUser && activeUser.roleId !== 'owner') throw new Error('إدارة الفروع العامة متاحة للمالك فقط')
@@ -4465,7 +4543,7 @@ const BRANCH_STAMP_ID_KEYS = [
   'customers', 'suppliers', 'employees', 'warehouses', 'items', 'categories',
   'sales', 'saleReturns', 'purchases', 'purchaseReturns', 'purchaseOrders', 'deliveryNotes',
   'vouchers', 'cheques', 'custodyFiles', 'custodyTxs', 'projects', 'projectDeletionRecords', 'quotationDeletionRecords', 'surveyDeletionRecords', 'projectSurveys', 'projectCloseouts', 'projectExtractDrafts', 'projectExtracts',
-  'projectCosts', 'retentionReleases', 'projectBudgets', 'projectTasks', 'changeOrders',
+  'projectCosts', 'retentionReleases', 'projectFinalSettlements', 'projectBudgets', 'projectTasks', 'changeOrders',
   'clientAdvances', 'clientAdvanceRefunds', 'boqItems', 'subContracts', 'subCertificates', 'subPayments',
   'subAdvances', 'bonds', 'dailyWorkers', 'dailyWorkRecords', 'materialRequisitions',
   'clientSettlements', 'equipment', 'rentalContracts', 'rentalInvoices', 'equipmentCosts',
@@ -5933,6 +6011,9 @@ export function getBranchScopedDataState(state: DataState): DataState {
   const scopedRetentionReleases = state.retentionReleases.filter(
     (r) => inBranchOrRelated(r, scopedProjectIds.has(r.projectId)),
   )
+  const scopedProjectFinalSettlements = state.projectFinalSettlements.filter(
+    (row) => inBranchOrRelated(row, scopedProjectIds.has(row.projectId)),
+  )
   const scopedProjectBudgets = state.projectBudgets.filter(
     (b) => inBranchOrRelated(b, scopedProjectIds.has(b.projectId)),
   )
@@ -6277,6 +6358,7 @@ export function getBranchScopedDataState(state: DataState): DataState {
     projectExtracts: scopedProjectExtracts,
     projectCosts: scopedProjectCosts,
     retentionReleases: scopedRetentionReleases,
+    projectFinalSettlements: scopedProjectFinalSettlements,
     projectBudgets: scopedProjectBudgets,
     projectTasks: scopedProjectTasks,
     changeOrders: scopedChangeOrders,
@@ -7370,6 +7452,7 @@ export const useRawDataStore = create<DataState>()(
             ['projectCosts', 'custodyFileId', 'custodyFiles', true],
             ['projectCosts', 'supplierId', 'suppliers', true],
             ['retentionReleases', 'projectId', 'projects', false],
+            ['projectFinalSettlements', 'projectId', 'projects', false],
             ['projectBudgets', 'projectId', 'projects', false],
             ['projectTasks', 'projectId', 'projects', false],
             ['changeOrders', 'projectId', 'projects', false],
@@ -8742,6 +8825,7 @@ export const useRawDataStore = create<DataState>()(
       projectCosts: [],
       projectExpenseCategories: [...DEFAULT_PROJECT_EXPENSE_CATEGORIES],
       retentionReleases: [],
+      projectFinalSettlements: [],
       quotations: [],
       deliveryNotes: [],
       boqItems: [],
@@ -17788,6 +17872,7 @@ export const useRawDataStore = create<DataState>()(
           if (owners.length !== 1) throw new Error('فرع المشروع غير واضح — راجع الارتباط قبل الحذف')
           assertProjectRelatedBranches(state, project, owners[0])
         }
+        if (state.projectFinalSettlements.some(row => row.projectId === id)) throw new Error('للمشروع تسوية ختامية (مسودة أو معتمدة) — لا يُحذف مشروع له تسوية')
         if (state.changeOrders.some(order => order.projectId === id && order.status !== 'draft')) throw new Error('المشروع يتضمن أمر تغيير محسوم — احتفظ بمستند العقد وراجع ارتباطه قبل الحذف')
         if (expectedFingerprint != null && expectedFingerprint !== projectDeletionFingerprint(scoped, id)) throw new Error('تغير المشروع أو متعلقاته منذ التأكيد — راجعه قبل الحذف')
         if (project.status !== 'active') throw new Error('المشروع مقفل أو مسلّم — راجع حالته قبل الحذف')
@@ -20380,6 +20465,72 @@ export const useRawDataStore = create<DataState>()(
           ...(terminalTransaction ? { paymentTerminalTransactions: [...state.paymentTerminalTransactions, terminalTransaction] } : {}),
         })
         return { amount: remaining }
+      },
+      /* ─── 1.0.81 — التسوية الختامية (قرار المالك المُفوَّض د3): مسودة لا تُقفل، والاعتماد يُنهي المشروع ───
+         المستند يجمع أرقام الدفتر ويصنّف الاستقطاعات بمستنداتها المرحَّلة؛ لا ينشئ قيدًا. */
+      getProjectFinalSettlement: (projectId) => {
+        const raw = get(), scoped = getBranchScopedDataState(raw)
+        const project = scoped.projects.find((p) => p.id === projectId)
+        if (!project) throw new Error('المشروع غير موجود في هذا الفرع')
+        return finalSettlementView(raw, project, () => get().getProjectProfit(projectId))
+      },
+      saveFinalSettlementDraft: (projectId, args) => {
+        const raw = get(), scoped = getBranchScopedDataState(raw)
+        const project = scoped.projects.find((p) => p.id === projectId)
+        if (!project) throw new Error('المشروع غير موجود في هذا الفرع')
+        assertProjectCustomerBranch(raw, project)
+        const existing = raw.projectFinalSettlements.find((row) => row.projectId === projectId)
+        if (existing?.status === 'approved') throw new Error('التسوية الختامية معتمدة — لا تُعدَّل')
+        assertFinalSettlementDate(args.date, raw)
+        const initial = finalSettlementView(raw, project, () => get().getProjectProfit(projectId))
+        const errors = validateFinalSettlementDeductions(args.deductions, initial.evidenceOptions)
+        if (errors.length) throw new Error(errors[0])
+        const now = new Date().toISOString(), by = activeUserName(raw)
+        const deductions: FinalSettlementDeduction[] = args.deductions.map((row, index) => ({ ...row, id: index + 1, labelAr: row.labelAr.trim() }))
+        // اللقطة تُثبَّت بالاستقطاعات المسوَّدة حتى تطابق ما سيعتمد
+        const view = finalSettlementView(raw, project, () => get().getProjectProfit(projectId), deductions)
+        const record: ProjectFinalSettlement = {
+          id: existing?.id ?? nextId(raw.projectFinalSettlements, raw.idFloors?.projectFinalSettlements ?? 0),
+          number: existing?.number ?? `FST-${String(nextId(raw.projectFinalSettlements, raw.idFloors?.projectFinalSettlements ?? 0)).padStart(4, '0')}`,
+          projectId, branchId: getEffectiveActiveBranch(raw)?.id ?? null, status: 'draft',
+          date: args.date, createdAt: existing?.createdAt ?? now, createdBy: existing?.createdBy ?? by,
+          notes: args.notes.trim(), deductions, snapshot: view.snapshot,
+        }
+        set({ projectFinalSettlements: existing ? raw.projectFinalSettlements.map((row) => row.id === existing.id ? record : row) : [...raw.projectFinalSettlements, record] } as Partial<DataState>)
+        return record
+      },
+      approveFinalSettlement: (projectId, expectedFingerprint) => {
+        const raw = get(), scoped = getBranchScopedDataState(raw)
+        const project = scoped.projects.find((p) => p.id === projectId)
+        if (!project) throw new Error('المشروع غير موجود في هذا الفرع')
+        assertProjectCustomerBranch(raw, project)
+        const settlement = raw.projectFinalSettlements.find((row) => row.projectId === projectId)
+        if (!settlement || settlement.status !== 'draft') throw new Error('لا توجد تسوية ختامية مسودة لاعتمادها — احفظ المسودة أولًا')
+        if (raw.currentUserId != null) {
+          const user = scoped.appUsers.find((row) => row.id === raw.currentUserId && row.active)
+          if (!user || !effectivePermissionsFor(user, rolesWithOverrides(scoped.roleOverrides, scoped.customRoles, appSetupForState(raw).activityId)).has('ops.activity.use')) throw new Error('لا تملك صلاحية اعتماد التسوية الختامية')
+        }
+        const view = finalSettlementView(raw, project, () => get().getProjectProfit(projectId))
+        if (view.fingerprint !== expectedFingerprint) throw new Error('تغيّرت بيانات المشروع أو مستخلصاته أو محتجزه أو مدفوعاته منذ مراجعة التسوية — أعد فتحها وراجع الأرقام')
+        const closedYear = settlementClosedYear(settlement.date, raw)
+        const blockers = finalSettlementBlockers({ snapshot: view.snapshot, settlementDate: settlement.date, closedYearName: closedYear?.nameAr ?? null, deductionErrors: validateFinalSettlementDeductions(settlement.deductions, view.evidenceOptions) })
+        if (blockers.length) throw new Error(blockers.map((row) => row.message).join(' — '))
+        const now = new Date().toISOString(), by = activeUserName(raw)
+        const wasCompleted = project.status === 'completed'
+        const approved: ProjectFinalSettlement = { ...settlement, status: 'approved', approvedAt: now, approvedBy: by, approvalSnapshot: view.snapshot, projectStatusAtApproval: wasCompleted ? 'completed' : 'active' }
+        set({
+          projectFinalSettlements: raw.projectFinalSettlements.map((row) => row.id === settlement.id ? approved : row),
+          projects: raw.projects.map((p) => p.id === projectId ? { ...p, status: 'completed' as const, completedAt: p.completedAt ?? now, finalSettlementId: approved.id } : p),
+          auditLog: appendAudit(raw.auditLog, [{ at: now, user: by, kind: 'ops', title: `اعتماد تسوية ختامية ${approved.number} لمشروع «${project.nameAr}» — العقد الفعلي ${view.snapshot.contractEffectiveMinor} · المنفَّذ ${view.snapshot.executedNetMinor} · استقطاعات موثّقة ${view.snapshot.deductionsMinor} · ${wasCompleted ? 'المشروع كان مكتملًا بتحصيل المحتجز' : 'أُقفل المشروع بهذه التسوية'}` }]),
+        } as Partial<DataState>)
+        return approved
+      },
+      deleteFinalSettlementDraft: (projectId) => {
+        const raw = get()
+        const settlement = raw.projectFinalSettlements.find((row) => row.projectId === projectId)
+        if (!settlement) return
+        if (settlement.status !== 'draft') throw new Error('التسوية الختامية معتمدة — لا تُحذف')
+        set({ projectFinalSettlements: raw.projectFinalSettlements.filter((row) => row.id !== settlement.id) } as Partial<DataState>)
       },
       assertProjectExtractOriginals: (projectId) => {
         const raw = get()
@@ -25022,6 +25173,7 @@ export const useRawDataStore = create<DataState>()(
           projectCosts: s.projectCosts ?? [],
           projectExpenseCategories: s.projectExpenseCategories && s.projectExpenseCategories.length ? s.projectExpenseCategories : [...DEFAULT_PROJECT_EXPENSE_CATEGORIES],
           retentionReleases: s.retentionReleases ?? [],
+          projectFinalSettlements: s.projectFinalSettlements ?? [], // لقطات ما قبل 26: لا تسويات
           clinicVisits: s.clinicVisits ?? [],
           treatmentPlans: s.treatmentPlans ?? [],
           clinicCollections: s.clinicCollections ?? [],

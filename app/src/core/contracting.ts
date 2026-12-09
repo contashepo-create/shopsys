@@ -56,6 +56,8 @@ export interface Project {
   operationalStatusHistory?: { from: ProjectOperationalStatus; to: ProjectOperationalStatus; reason: string; at: string; by: string }[]
   /** وقت إقفال النظام الفعلي عند تحصيل المحتجز؛ قد لا يوجد في المشاريع القديمة. */
   completedAt?: string
+  /** 1.0.81 (د3): التسوية الختامية المعتمدة التي أقفلت المشروع — أو أُثبّتت بعد إقفاله بتحصيل المحتجز. */
+  finalSettlementId?: number | null
   notes: string
   /* بيانات تشغيلية موسعة (أمر التعديل: نماذج احترافية) — كلها اختيارية */
   contractNumber?: string // رقم العقد الرسمي مع الجهة

@@ -10,7 +10,7 @@ import { PartyQuickPicker } from '../components/KeyboardPickers.tsx'
  */
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
-import { Plus, HardHat, Eye, BookOpenText, Banknote, TrendingUp, Receipt, Hammer, Wallet2, FilePlus2, Printer, HandCoins, Pencil, Trash2, ShoppingCart, Truck, Users2, FileText } from 'lucide-react'
+import { Plus, HardHat, Eye, BookOpenText, Banknote, TrendingUp, Receipt, Hammer, Wallet2, FilePlus2, Printer, HandCoins, Pencil, Trash2, ShoppingCart, Truck, Users2, FileText, FileCheck2 } from 'lucide-react'
 import { getEffectiveActiveBranch, useDataStore, useRawDataStore } from '../../data/repo.ts'
 import { withInvoiceCommitLock } from '../../data/invoiceCommitLock.ts'
 import { projectExtractFingerprint, ProjectCommitUnconfirmedError, withProjectExtractCommit } from '../../data/projectExtractCommit.ts'
@@ -33,6 +33,7 @@ import { resolveDocumentPrintSettings } from '../print/branchPrint.ts'
 import { openPrintPreview } from '../components/printPreviewStore.ts'
 import { usePrintSwitches } from '../hooks/usePrintSwitches.ts'
 import { ProjectExtractCreditBox } from '../contracting/ProjectExtractCreditBox.tsx'
+import { FinalSettlementModal } from '../contracting/FinalSettlementModal.tsx'
 import { type TerminalPaymentDraft } from '../components/TerminalPaymentPicker.tsx'
 import { PaymentMethodPicker } from '../components/PaymentMethodPicker.tsx'
 import { ACCOUNT_NAMES } from './accountNames.ts'
@@ -807,6 +808,8 @@ export function ProjectsPage() {
     // والفترات. مقارنة محافظة قبل الترحيل وليست قفلاً على مخزن الإعدادات.
     return JSON.stringify({ project: projectExtractFingerprint(raw, projectId), releases: raw.retentionReleases.filter(r => r.projectId === projectId), journal: raw.journal, customers: raw.customers, treasuries: raw.treasuries, terminals: raw.paymentTerminals, terminalTransactions: raw.paymentTerminalTransactions, branches: raw.branches, activeBranch: raw.activeBranchId, users: raw.appUsers, user: raw.currentUserId, loggedOut: raw.loggedOut, roles: raw.roleOverrides, branchRoles: raw.branchRoleOverrides, customRoles: raw.customRoles, fiscalYears: app.fiscalYears, setup: app.setup })
   }
+  // 1.0.81 (د3): التسوية الختامية — متاحة للمشروع الجاري والمكتمل بتحصيل المحتجز على السواء
+  const [fsFor, setFsFor] = useState<Project | null>(null)
   const openRelease = (project: Project) => {
     if (releasePending.current) return
     setReleaseDate(todayLocalIso()); setReleaseTerminal({ terminalId: '', providerReference: '', cardLast4: '' })
@@ -1435,6 +1438,7 @@ export function ProjectsPage() {
                             )}
                           </>
                         )}
+                        <button onClick={() => setFsFor(p)} data-final-settlement-open={p.id} title="التسوية الختامية — مسودة للمراجعة، والاعتماد وحده يُقفل المشروع" className="p-2 rounded-lg text-slate-400 hover:text-emerald-600 hover:bg-emerald-500/10 transition-all hover:scale-110"><FileCheck2 className="w-4 h-4" /></button>
                         <button
                           onClick={() => setCommFor(p)}
                           title={staffCommissions.some((c) => c.source === 'project' && c.sourceId === p.id && c.status !== 'cancelled') ? 'عليه عمولة موظف — إدارتها من شاشة الموظفين' : 'عمولة موظف عن المشروع'}
@@ -2047,6 +2051,7 @@ export function ProjectsPage() {
         )}
       </Modal>
 
+      {fsFor && <FinalSettlementModal projectId={fsFor.id} onClose={() => setFsFor(null)} />}
       <Modal open={!!releaseFor} onClose={() => { if (!releasePending.current) setReleaseFor(null) }} title={releaseFor ? `الإفراج عن محتجزات ${releaseFor.nameAr}` : ''} subtitle="تحصيل المحتجز وتغيير حالة المشروع — راجع الاستحقاق قبل التحصيل">
         {releaseFor && (
           <div className="space-y-4">

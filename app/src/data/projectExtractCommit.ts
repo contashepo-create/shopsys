@@ -42,3 +42,23 @@ export async function withProjectExtractCommit<T>(projectId: number, expectedFin
     throw error
   }
 }
+
+/**
+ * 1.0.81 (د3) — اعتماد التسوية الختامية بنفس النمط: قفل الالتزام + إعادة قراءة اللقطة المحفوظة،
+ * ثم مطابقة بصمة العرض الحيّ (المشروع · المستخلصات · المحتجز · المدفوعات · المسودة) قبل التنفيذ.
+ */
+export async function withFinalSettlementCommit<T>(projectId: number, expectedFingerprint: string, commit: () => T): Promise<T> {
+  let completed = false
+  let result: T
+  try {
+    return await withInvoiceCommitLock(async () => { await useRawDataStore.persist.rehydrate() }, () => {
+      if (useDataStore.getState().getProjectFinalSettlement(projectId).fingerprint !== expectedFingerprint) throw new Error('تغيّرت بيانات المشروع أو مستخلصاته أو محتجزه أو مدفوعاته منذ مراجعة التسوية — أعد فتحها وراجع الأرقام')
+      result = commit()
+      completed = true
+      return result
+    })
+  } catch (error) {
+    if (completed) throw new ProjectCommitUnconfirmedError(result!, error)
+    throw error
+  }
+}
