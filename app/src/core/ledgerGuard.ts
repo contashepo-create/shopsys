@@ -33,6 +33,8 @@ export interface LedgerGuardContext {
   fiscalYears?: readonly FiscalYearLike[]
   /** لا يُعفى من قفل الفترة إلا عكسٌ مطابق لقيد إقفال مفتوح الاعتماد */
   authorizedYearClosingReversalIds?: ReadonlySet<number>
+  /** 1.0.80 — تصفير بيانات فرع بموافقة المالك: القيود المختومة بهذا الفرع وحدها يجوز حذفها (لا غيرها). */
+  authorizedBranchWipe?: { branchId: number; entryIds: ReadonlySet<number> }
   /** فهارس المصدر لأنواع SourceType ذات مجموعة مالكة مباشرة ومثبتة */
   sourceDocumentIndexes?: Partial<Record<SourceType, ReadonlyMap<number, number | null | undefined>>>
   /** فهارس المجموعات صراحةً للمصادر متعددة المستندات. */
@@ -207,7 +209,11 @@ export function assertJournalIntegrity(
 
   // Append-only: a caller must not erase historical entries by replacing the array.
   for (const before of prev) {
-    if (!nextIds.has(before.id)) errors.push(`حذف القيد #${before.entryNumber ?? before.id} ممنوع — التصحيح يكون بقيد عاكس`)
+    if (!nextIds.has(before.id)) {
+      const wipe = ctx.authorizedBranchWipe
+      if (wipe && wipe.entryIds.has(before.id) && before.branchId === wipe.branchId) continue // حذف مُوثَّق بتصفير فرع (1.0.80)
+      errors.push(`حذف القيد #${before.entryNumber ?? before.id} ممنوع — التصحيح يكون بقيد عاكس`)
+    }
   }
 
   for (const entry of next) {

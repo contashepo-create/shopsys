@@ -11,6 +11,7 @@ import { assertProjectOperationalHistoryPreserved } from '../core/projectOperati
 import { assertProjectFinalHistoryPreserved, assertProjectFinancialHistoryPreserved } from '../core/projectFinancialHistoryGuard.ts'
 import { assertPayrollProjectHistoryPreserved } from '../core/payrollProjectHistoryGuard.ts'
 import { assertJournalHistoryPreserved } from '../core/ledgerHistoryGuard.ts'
+import { wipedBranchIds, withoutWipedBranchRows } from '../core/branchWipe.ts'
 import { assertPurchaseExpenseCancellationsSafe } from '../core/purchaseExpenseCancellationGuard.ts'
 import { assertPurchaseExpenseReversalsSafe } from '../core/purchaseExpenseReversal.ts'
 import { assertProjectContractFieldsSafe } from '../core/contracting.ts'
@@ -176,6 +177,8 @@ export function mergeConcurrentSnapshots(base: string | null, local: string, rem
   const materialBasisChanged = (side: Record<string, unknown>) => ['materialRequisitions', 'items', 'warehouses', 'transfers', 'purchases', 'sales', 'saleReturns', 'purchaseReturns', 'productionOrders', 'processingOrders', 'serials', 'batches', 'wastages', 'consumptions', 'stockMoves', 'journal', 'projectCosts', 'projects', 'employees', 'approvalFlows', 'approvalRequests', 'branches', 'activeBranchId', 'appUsers', 'currentUserId', 'loggedOut', 'roleOverrides', 'branchRoleOverrides', 'customRoles', 'customAccounts'].some(key => hasChanged(side, key))
   if (!jsonEqual(parseJsonValue(local), parseJsonValue(remote)) && ((materialChanged(localState) && materialBasisChanged(remoteState)) || (materialChanged(remoteState) && materialBasisChanged(localState)))) throw new Error('تعارض صرف المواد مع تعديل متزامن في أساس المخزون أو المشروع — أعد التحميل وراجع الإذن')
   const merged = mergeJson(parseJsonValue(base), parseJsonValue(local), parseJsonValue(remote))
+  // 1.0.80 — الفروع المُصفَّرة (سجلاتها في اللقطة المدمجة) لا يُعدّ غياب صفوفها إسقاطاً للتاريخ في الحرّاس أدناه
+  const wipedMerge = wipedBranchIds(persistedState(JSON.stringify(merged))?.branchWipeRecords)
   if (merged === undefined) throw new Error('تعذّر دمج لقطة فارغة مع تعديل متزامن')
   const result = JSON.stringify(merged)
   const state = persistedState(result)
@@ -186,12 +189,13 @@ export function mergeConcurrentSnapshots(base: string | null, local: string, rem
     for (const payload of [base, local, remote]) {
       const previous = persistedState(payload)
       if (previous) {
-        assertContactHistoriesPreserved(previous, state)
-        assertLetterCountersPreserved(previous, state)
-        assertMaterialIssueHistoryPreserved(previous, state)
-        assertProjectDocumentHistoryPreserved(previous, state)
-        assertProjectFinancialHistoryPreserved(previous, state)
-        assertPayrollProjectHistoryPreserved(previous, state)
+        const prior = wipedMerge.size ? withoutWipedBranchRows(previous, wipedMerge) : previous
+        assertContactHistoriesPreserved(prior, state)
+        assertLetterCountersPreserved(prior, state)
+        assertMaterialIssueHistoryPreserved(prior, state)
+        assertProjectDocumentHistoryPreserved(prior, state)
+        assertProjectFinancialHistoryPreserved(prior, state)
+        assertPayrollProjectHistoryPreserved(prior, state)
       }
     }
     const items = Array.isArray(state.boqItems) ? state.boqItems as BoqItem[] : []
@@ -449,7 +453,7 @@ export function mergeConcurrentSnapshots(base: string | null, local: string, rem
   if (state) for (const payload of [base, local, remote]) {
     const previous = persistedState(payload)
     if (previous && (previous.journal !== undefined || state.journal !== undefined)) {
-      try { assertJournalHistoryPreserved((previous.journal === undefined ? [] : previous.journal) as JournalEntry[], state.journal) }
+      try { assertJournalHistoryPreserved((previous.journal === undefined ? [] : withoutWipedBranchRows(previous, wipedMerge).journal) as JournalEntry[], state.journal) }
       catch (error) { throw new Error(`تعارض تاريخ اليومية عند الدمج — ${error instanceof Error ? error.message : 'راجع الدفتر'}`, { cause: error }) }
     }
   }
@@ -500,20 +504,24 @@ export function newAuditEvents(nextPayloadJson: string, previousPayloadJson: str
 /** القيود الجديدة وعلامات العكس الجديدة؛ سطور القيد القديم لا تُعدّل. */
 export function newJournalEntries(nextPayloadJson: string, previousPayloadJson: string | null): DesktopJournalEntry[] {
   const next = persistedState(nextPayloadJson)
+  // 1.0.80 — تصفير فرع بحذف مُوثَّق (سجلات في اللقطة الجديدة): ما حُذف من بيانات ذلك الفرع
+  // لا يُعدّ «إسقاط تاريخ» في حرّاس الحفظ؛ تُقارن البقية كما هي.
   const previous = persistedState(previousPayloadJson)
+  const wipedOnSave = wipedBranchIds(next?.branchWipeRecords)
+  const previousForGuards = previous && wipedOnSave.size ? withoutWipedBranchRows(previous, wipedOnSave) : previous
   if (next) assertPurchaseExpenseCancellationsSafe(next)
   if (next) assertPurchaseExpenseReversalsSafe(next)
   if (next) assertProjectContractFieldsSafe(next as unknown as Record<string, unknown>)
   // حماية ختامي محفوظ عند كتابة لقطة غير متعارضة أيضاً، لا عند الدمج فقط.
   // لا نختلق أساساً للسجلات القديمة، ونراجع أيضاً تغيّر جدول الكميات.
-  if (previous && Array.isArray(previous.projectExtracts) && previous.projectExtracts.some(row => row && typeof row === 'object' && row.isFinal === true)) {
+  if (previousForGuards && Array.isArray(previousForGuards.projectExtracts) && previousForGuards.projectExtracts.some(row => row && typeof row === 'object' && row.isFinal === true)) {
     if (!next) throw new Error('تعذّر قراءة اللقطة الجديدة للتحقق من المستخلص الختامي — لم يُحفظ التغيير')
-    if (JSON.stringify(previous.projectExtracts) !== JSON.stringify(next.projectExtracts) || JSON.stringify(previous.journal) !== JSON.stringify(next.journal) || JSON.stringify(previous.boqItems) !== JSON.stringify(next.boqItems) || JSON.stringify(previous.projects) !== JSON.stringify(next.projects) || JSON.stringify(previous.changeOrders) !== JSON.stringify(next.changeOrders)) assertProjectFinalHistoryPreserved(previous, next)
+    if (JSON.stringify(previousForGuards.projectExtracts) !== JSON.stringify(next.projectExtracts) || JSON.stringify(previousForGuards.journal) !== JSON.stringify(next.journal) || JSON.stringify(previousForGuards.boqItems) !== JSON.stringify(next.boqItems) || JSON.stringify(previousForGuards.projects) !== JSON.stringify(next.projects) || JSON.stringify(previousForGuards.changeOrders) !== JSON.stringify(next.changeOrders)) assertProjectFinalHistoryPreserved(previousForGuards, next)
   }
   // يمنع إسقاط سجل حالة تشغيلية محفوظة في كتابة لقطة سطح المكتب المباشرة.
-  if (previous && JSON.stringify(previous.projects) !== JSON.stringify(next?.projects)) {
+  if (previousForGuards && JSON.stringify(previousForGuards.projects) !== JSON.stringify(next?.projects)) {
     if (!next) throw new Error('تعذّر قراءة اللقطة الجديدة للتحقق من حالة المشروع')
-    assertProjectOperationalHistoryPreserved(previous, next)
+    assertProjectOperationalHistoryPreserved(previousForGuards, next)
   }
   // نفس حارس أدلة المقدمة والإشعار والمحتجز المستعمل في الدمج والاستعادة
   // يلزم أيضاً حفظ اللقطة غير المتعارض؛ لا نكتفي بحراسة القيد الختامي.
@@ -522,24 +530,24 @@ export function newJournalEntries(nextPayloadJson: string, previousPayloadJson: 
     (Array.isArray(state.clientAdvanceRefunds) && state.clientAdvanceRefunds.length > 0) ||
     (Array.isArray(state.retentionReleases) && state.retentionReleases.length > 0) ||
     (Array.isArray(state.projectExtracts) && state.projectExtracts.some(row => row && typeof row === 'object' && (Array.isArray(row.refunds) && row.refunds.length > 0 || (row.refundedMinor ?? 0) !== 0 || (row.advanceRecoveryMinor ?? 0) !== 0)))
-  if (previous && (hasProjectFinancialHistory(previous) || (next && hasProjectFinancialHistory(next)))) {
+  if (previousForGuards && (hasProjectFinancialHistory(previousForGuards) || (next && hasProjectFinancialHistory(next)))) {
     if (!next) throw new Error('تعذّر قراءة اللقطة الجديدة للتحقق من تاريخ المشروع المالي — لم يُحفظ التغيير')
     const financialKeys = ['clientAdvances', 'clientAdvanceRefunds', 'projectExtracts', 'retentionReleases', 'projects', 'journal', 'paymentTerminalTransactions']
-    if (financialKeys.some(key => JSON.stringify(previous[key]) !== JSON.stringify(next[key]))) assertProjectFinancialHistoryPreserved(previous, next)
+    if (financialKeys.some(key => JSON.stringify(previousForGuards[key]) !== JSON.stringify(next[key]))) assertProjectFinancialHistoryPreserved(previousForGuards, next)
   }
   // يحمي الحفظ غير المتعارض أيضاً من حذف أو تعديل تاريخ الدفتر في اللقطة.
   // البيانات التاريخية غير المتغيرة لا تُمنع من الحفظ بسبب تلف قديم؛ لكن
   // تعديل دفتر تالف يتطلب مراجعة. لا يُفترض تاريخ عند أول استيراد.
   const checkHistory = () => {
-    if (previous?.journal !== undefined && !next) throw new Error('تعذّر قراءة اللقطة الجديدة للتحقق من دفتر اليومية — لم يُحفظ التغيير')
-    if (previous && next && JSON.stringify(previous.journal) !== JSON.stringify(next.journal)) {
-      assertJournalHistoryPreserved((previous.journal === undefined ? [] : previous.journal) as JournalEntry[], next.journal)
+    if (previousForGuards?.journal !== undefined && !next) throw new Error('تعذّر قراءة اللقطة الجديدة للتحقق من دفتر اليومية — لم يُحفظ التغيير')
+    if (previousForGuards && next && JSON.stringify(previousForGuards.journal) !== JSON.stringify(next.journal)) {
+      assertJournalHistoryPreserved((previousForGuards.journal === undefined ? [] : previousForGuards.journal) as JournalEntry[], next.journal)
     }
   }
   if (!next || !Array.isArray(next.journal)) { checkHistory(); return [] }
   const known = new Map<number, Record<string, unknown>>()
-  if (previous && Array.isArray(previous.journal)) {
-    for (const entry of previous.journal) {
+  if (previousForGuards && Array.isArray(previousForGuards.journal)) {
+    for (const entry of previousForGuards.journal) {
       if (entry && typeof entry === 'object' && Number.isInteger(entry.id)) known.set(entry.id as number, entry as Record<string, unknown>)
     }
   }

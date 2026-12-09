@@ -56,7 +56,7 @@ export const LAYERS = [
     numeral: '⑤',
     title: 'سلاسل العمليات المترابطة',
     question: 'هل تبقى الثوابت سليمة بعد 26 خطوة عشوائية مترابطة — وعبر رحلة سنة كاملة (افتتاح ← تجارة ← إقفال ← إعادة فتح ← إقفال) على كل نشاط؟',
-    scripts: ['verify_operation_chains.mjs', 'verify_year_journey_all_activities.mjs'],
+    scripts: ['verify_operation_chains.mjs', 'verify_year_journey_all_activities.mjs', 'verify_branch_wipe.mjs'],
     minChecks: 10,
     closes: 'العيب الذي لا يظهر في مستند منفرد بل في تراكم عشرات المستندات (وكانت الثوابت نفسها تُعلّم عكسَ الإقفال القانوني خطأً فلا تمرّ دورة إقفال كاملة بها)',
   },

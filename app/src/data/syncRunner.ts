@@ -12,6 +12,7 @@ import { syncOnce, validateSyncConfig, type SyncConfig } from './syncClient.ts'
 import type { JournalEntry } from '../core/ledger.ts'
 import { assertJournalSnapshotSafe } from '../core/ledgerSnapshotGuard.ts'
 import { assertJournalHistoryPreserved } from '../core/ledgerHistoryGuard.ts'
+import { reapplyBranchWipes, wipedBranchIds, withoutWipedBranchRows } from '../core/branchWipe.ts'
 import { assertProjectDeletionSnapshotSafe } from '../core/projectDeletionSnapshotGuard.ts'
 import { assertContactHistoriesPreserved } from '../core/customerProfile.ts'
 import { assertLetterCountersPreserved } from '../core/letterCounterHistoryGuard.ts'
@@ -49,7 +50,11 @@ function serializeStore(): string {
  * ويبقى الدفتر المحلي كما هو (لا تطبيق جزئي أبداً).
  */
 function assertIncomingLedgerSafe(parsed: Record<string, unknown>, previousJournal?: readonly JournalEntry[]): void {
-  assertJournalHistoryPreserved(useRawDataStore.getState().journal, parsed.journal)
+  // 1.0.80 — صفوف الفروع المُصفَّرة (محليًا أو في اللقطة الواردة) لا تُقارن: حذفها قرار موثَّق لا إسقاط دفتر
+  const local = useRawDataStore.getState() as unknown as Record<string, unknown>
+  const wiped = new Set([...wipedBranchIds(local.branchWipeRecords), ...wipedBranchIds(parsed.branchWipeRecords)])
+  // اللقطة بلا دفتر تبقى «بلا دفتر» (رسالة الحارس الأصلية) — لا تُحوَّل إلى قائمة فارغة
+  assertJournalHistoryPreserved(((withoutWipedBranchRows({ journal: local.journal }, wiped).journal ?? []) as JournalEntry[]), withoutWipedBranchRows({ journal: parsed.journal }, wiped).journal as readonly JournalEntry[] | undefined)
   if (!Array.isArray(parsed.journal)) {
     if (parsed.journal != null) throw new Error('دفتر اليومية في اللقطة ليس قائمة صالحة')
     return // لقطة قديمة بلا دفتر محلي أو وارد
@@ -195,17 +200,22 @@ export async function restoreConflictSnapshot(at: string): Promise<{ ok: boolean
     }
     try {
       assertIncomingLedgerSafe(parsed)
+      // 1.0.80 — لقطة أقدم من تصفير فرع محلي لا تُحيي ما حُذف: تُعاد عليه سجلات التصفير
       const current = useRawDataStore.getState() as unknown as Record<string, unknown>
-      assertProjectDeletionSnapshotSafe(current, parsed)
+      const reapplied = reapplyBranchWipes(parsed, current.branchWipeRecords)
+      const wiped = wipedBranchIds(reapplied.branchWipeRecords)
+      const currentForGuards = wiped.size ? withoutWipedBranchRows(current, wiped) : current
+      assertProjectDeletionSnapshotSafe(current, reapplied)
       // setState يدمج جزئياً؛ قد يكون المستند الذي سيبقى غائباً من اللقطة.
-      const effective = { ...current, ...parsed }
+      const effective = { ...currentForGuards, ...reapplied }
       assertProjectDeletionSnapshotSafe(current, effective)
-      assertContactHistoriesPreserved(current, parsed)
-      assertMaterialIssueHistoryPreserved(current, parsed)
-      assertProjectDocumentHistoryPreserved(current, effective)
-      assertProjectFinancialHistoryPreserved(current, effective)
-      assertPayrollProjectHistoryPreserved(current, effective)
-      assertLetterCountersPreserved(current, effective)
+      assertContactHistoriesPreserved(currentForGuards, reapplied)
+      assertMaterialIssueHistoryPreserved(currentForGuards, reapplied)
+      assertProjectDocumentHistoryPreserved(currentForGuards, effective)
+      assertProjectFinancialHistoryPreserved(currentForGuards, effective)
+      assertPayrollProjectHistoryPreserved(currentForGuards, effective)
+      assertLetterCountersPreserved(currentForGuards, effective)
+      parsed = reapplied
     } catch (e) {
       return { ok: false, message: `اللقطة مرفوضة — دفترها غير سليم: ${e instanceof Error ? e.message : ''}` }
     }
@@ -256,18 +266,23 @@ export async function runSyncCycle(): Promise<CycleResult> {
         return { ok: false, message }
       }
       // التطبيق دفعة واحدة — البيانات اجتازت (بصمة + AES-GCM + JSON) في العميل
-      const parsed = parseStoreSnapshot(outcome.pulledData)
+      let parsed = parseStoreSnapshot(outcome.pulledData)
       // AUDIT-016: لا يدخل دفتر السحابة قبل أن يجتاز حارس الدفتر نفسه
       try {
         assertIncomingLedgerSafe(parsed)
-        assertProjectDeletionSnapshotSafe(useRawDataStore.getState() as unknown as Record<string, unknown>, parsed)
-        assertProjectDeletionSnapshotSafe(useRawDataStore.getState() as unknown as Record<string, unknown>, { ...useRawDataStore.getState(), ...parsed })
-        assertContactHistoriesPreserved(useRawDataStore.getState() as unknown as Record<string, unknown>, parsed)
-        assertMaterialIssueHistoryPreserved(useRawDataStore.getState() as unknown as Record<string, unknown>, parsed)
-        assertProjectDocumentHistoryPreserved(useRawDataStore.getState() as unknown as Record<string, unknown>, { ...useRawDataStore.getState(), ...parsed })
-        assertProjectFinancialHistoryPreserved(useRawDataStore.getState() as unknown as Record<string, unknown>, { ...useRawDataStore.getState(), ...parsed })
-        assertPayrollProjectHistoryPreserved(useRawDataStore.getState() as unknown as Record<string, unknown>, { ...useRawDataStore.getState(), ...parsed })
-        assertLetterCountersPreserved(useRawDataStore.getState() as unknown as Record<string, unknown>, { ...useRawDataStore.getState(), ...parsed })
+        // 1.0.80 — لا تُحيي لقطة سحابة أقدم تصفيرَ فرع محلي (تُعاد عليه سجلات التصفير)
+        const localNow = useRawDataStore.getState() as unknown as Record<string, unknown>
+        parsed = reapplyBranchWipes(parsed, localNow.branchWipeRecords)
+        const wipedNow = wipedBranchIds(parsed.branchWipeRecords)
+        const localForGuards = wipedNow.size ? withoutWipedBranchRows(localNow, wipedNow) : localNow
+        assertProjectDeletionSnapshotSafe(localNow, parsed)
+        assertProjectDeletionSnapshotSafe(localNow, { ...localNow, ...parsed })
+        assertContactHistoriesPreserved(localForGuards, parsed)
+        assertMaterialIssueHistoryPreserved(localForGuards, parsed)
+        assertProjectDocumentHistoryPreserved(localForGuards, { ...localForGuards, ...parsed })
+        assertProjectFinancialHistoryPreserved(localForGuards, { ...localForGuards, ...parsed })
+        assertPayrollProjectHistoryPreserved(localForGuards, { ...localForGuards, ...parsed })
+        assertLetterCountersPreserved(localForGuards, { ...localForGuards, ...parsed })
       } catch (e) {
         const why = e instanceof Error ? e.message : 'دفتر وارد غير سليم'
         await saveConflictSnapshot(serializeStore())

@@ -242,7 +242,9 @@ export function checkInvariants(caseOrState, opts = {}) {
   const numbers = journal.map((e) => e.entryNumber)
   const uniq = new Set(numbers)
   if (uniq.size !== numbers.length) errors.push(`ث4 أرقام قيود مكررة (${numbers.length - uniq.size} تكرار)`)
-  const sorted = [...numbers].sort((a, b) => a - b)
+  // 1.0.80: أرقام القيود المحذوفة بتصفير فرع موثَّقة في سجل التصفير ⇒ فجوتها مشروعة (لا يُعاد الترقيم)
+  const wipedNumbers = new Set((state.branchWipeRecords ?? []).flatMap((r) => r.deletedEntryNumbers ?? []))
+  const sorted = [...new Set([...numbers, ...wipedNumbers])].sort((a, b) => a - b)
   for (let i = 0; i < sorted.length; i++) {
     if (sorted[i] !== i + 1) { errors.push(`ث4 فجوة في ترقيم القيود عند الرقم ${i + 1} (وجد ${sorted[i]})`); break }
   }

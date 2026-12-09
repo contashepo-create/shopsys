@@ -3,8 +3,8 @@
  * واستعادة بمعاينة محتوى النسخة وتأكيد صريح (يستبدل كل البيانات الحالية).
  * نفس صيغة الملف ستُستخدم لاحقاً للنسخ اليومي عبر بوت التليجرام.
  */
-import { useRef, useState } from 'react'
-import { DatabaseBackup, Download, Upload, AlertTriangle, CheckCircle2, FileJson, CalendarClock, FileSpreadsheet, FileText, HardDrive, FolderOpen, ShieldAlert, History, KeyRound } from 'lucide-react'
+import { useRef, useState, useEffect } from 'react'
+import { DatabaseBackup, Download, Upload, AlertTriangle, CheckCircle2, FileJson, CalendarClock, FileSpreadsheet, FileText, HardDrive, FolderOpen, ShieldAlert, History, KeyRound, Eraser } from 'lucide-react'
 import { useAppStore } from '../../stores/app.store.ts'
 import { useDataStore, useRawDataStore, DATA_VERSION } from '../../data/repo.ts'
 import { buildBackup, parseBackup, summarizeBackup, backupFileName, type BackupSummary } from '../../core/backup.ts'
@@ -17,9 +17,11 @@ import { assertProjectDocumentHistoryPreserved } from '../../core/projectDocumen
 import { assertProjectFinancialHistoryPreserved } from '../../core/projectFinancialHistoryGuard.ts'
 import { assertPayrollProjectHistoryPreserved } from '../../core/payrollProjectHistoryGuard.ts'
 import { assertFiscalYearsPreserved, assertJournalHistoryPreserved } from '../../core/ledgerHistoryGuard.ts'
+import { wipedBranchIds, withoutWipedBranchRows } from '../../core/branchWipe.ts'
 import { assertProjectDeletionSnapshotSafe } from '../../core/projectDeletionSnapshotGuard.ts'
 import { appStorage, settingsAppStorage, flushPendingDesktopSnapshots } from '../../data/persistentStorage.ts'
 import { readBackupSnapshot } from '../../data/backupSnapshot.ts'
+import { listPreWipeBackups, readPreWipeBackup, type PreWipeBackupMeta } from '../../data/preWipeBackup.ts'
 import { desktopDatabaseStorage, desktopBackupNow, isElectronRuntime, desktopKeyRecoveryBridge } from '../../data/desktopBridge.ts'
 import { Btn, Modal, inputCls, useToast } from '../components/ui.tsx'
 import { DesktopKeyRecoveryCard } from '../components/DesktopKeyRecovery.tsx'
@@ -41,6 +43,25 @@ export function BackupPage() {
   const [partialRestoreWarning, setPartialRestoreWarning] = useState('')
   const restoringJsonRef = useRef(false)
   const [lastVerification, setLastVerification] = useState<{ at: string; bytes: number } | null>(null)
+  /* 1.0.80 — نسخ تلقائية قبل تصفير بيانات فرع (IndexedDB، آخر 10) */
+  const [preWipe, setPreWipe] = useState<PreWipeBackupMeta[]>([])
+  useEffect(() => { let alive = true; void listPreWipeBackups().then((rows) => { if (alive) setPreWipe(rows) }); return () => { alive = false } }, [])
+  const restorePreWipe = async (id: string) => {
+    try {
+      const raw = await readPreWipeBackup(id)
+      if (!raw) throw new Error('نسخة ما قبل التصفير غير موجودة في هذا المتصفح')
+      setPending({ raw, summary: summarizeBackup(parseBackup(raw)) })
+      setConfirmText('')
+    } catch (err) { toast.show((err as Error).message, 'error') }
+  }
+  const downloadPreWipe = async (row: PreWipeBackupMeta) => {
+    try {
+      const raw = await readPreWipeBackup(row.id)
+      if (!raw) throw new Error('نسخة ما قبل التصفير غير موجودة في هذا المتصفح')
+      downloadTextFile(backupFileName(setup.shopName, row.at), 'application/json', raw)
+      toast.show(`نُزّلت نسخة ما قبل تصفير «${row.branchNameAr}» (${row.totalRows} سجلًا كانت ستُحذف)`)
+    } catch (err) { toast.show((err as Error).message, 'error') }
+  }
 
   /* ── v1.0.15 (المرحلة ⑤): نقل سر التشفير بين الأجهزة ── */
   const [keyExportOpen, setKeyExportOpen] = useState(false)
@@ -172,8 +193,20 @@ export function BackupPage() {
       const restoredYears = Array.isArray(restoredApp.fiscalYears) ? restoredApp.fiscalYears as { id: number; branchId?: number | null; status: 'open' | 'closed'; nameAr: string; startDate: string; endDate: string }[] : []
       const checkedStore: Record<string, unknown> = { ...restoredStore, fiscalYears: restoredYears }
       // الاستعادة لا تسقط التاريخ المحلي أو تغيّر هوية قيد دون مراجعة.
-      const localJournal = useRawDataStore.getState().journal
-      assertJournalHistoryPreserved(localJournal, checkedStore.journal)
+      // 1.0.80 — صفوف الفروع المُصفَّرة (سجل في المحلي أو في النسخة) لا تُقارن في حرّاس الاستعادة:
+      // حذفها قرار موثَّق. استعادة نسخة أقدم من التصفير تعيد بيانات الفرع مع سجلها — وهذا تراجع صريح.
+      // 1.0.80 — استعادة نسخة أقدم من تصفير فرع = تراجع صريح عن ذلك التصفير: يُوسَم كل سجل تصفير
+      // محلي ليس في النسخة بـ rolledBack فلا يُعاد تطبيقه على بيانات الفرع المستعادة عند المزامنة التالية.
+      const localWipes = (useRawDataStore.getState() as unknown as Record<string, unknown>).branchWipeRecords
+      if (Array.isArray(localWipes) && localWipes.length && Array.isArray(restoredStore.branchWipeRecords)) {
+        const inBackup = new Set((restoredStore.branchWipeRecords as { id: number }[]).map((r) => r.id))
+        const rolledBackAt = new Date().toISOString()
+        const undone = (localWipes as Record<string, unknown>[]).filter((r) => !inBackup.has(r.id as number)).map((r) => ({ ...r, rolledBack: true, rolledBackAt }))
+        if (undone.length) restoredStore.branchWipeRecords = [...restoredStore.branchWipeRecords, ...undone]
+      }
+      const wipedRestore = new Set([...wipedBranchIds((useRawDataStore.getState() as unknown as Record<string, unknown>).branchWipeRecords), ...wipedBranchIds(checkedStore.branchWipeRecords)])
+      const localJournal = (withoutWipedBranchRows({ journal: useRawDataStore.getState().journal }, wipedRestore).journal ?? []) as ReturnType<typeof useRawDataStore.getState>['journal']
+      assertJournalHistoryPreserved(localJournal, withoutWipedBranchRows({ journal: checkedStore.journal }, wipedRestore).journal)
       assertJournalSnapshotSafe(checkedStore, restoredYears, todayLocalIso())
       // فوق الفحص الكامل للنسخة، امنع القيود المستجدة في الفترات المحلية
       // المقفلة؛ لا تُعاد قراءة كل التاريخ كأنه ترحيل جديد في السنة المقفلة.
@@ -181,13 +214,15 @@ export function BackupPage() {
       if ('journal' in checkedStore) restoredStore.journal = checkedStore.journal
       // المقارنة قبل كتابة أي من المخزنين؛ لا نُسقط سجل حذف أو نحيي مشروعاً
       // بلا مراجعة. لا يحمي هذا الفحص استعادة ملف SQLite كاملة أو كاتباً متزامناً.
-      assertProjectDeletionSnapshotSafe(useRawDataStore.getState() as unknown as Record<string, unknown>, restoredStore)
-      assertContactHistoriesPreserved(useRawDataStore.getState() as unknown as Record<string, unknown>, restoredStore)
-      assertLetterCountersPreserved(useRawDataStore.getState() as unknown as Record<string, unknown>, restoredStore)
-      assertMaterialIssueHistoryPreserved(useRawDataStore.getState() as unknown as Record<string, unknown>, restoredStore)
-      assertProjectDocumentHistoryPreserved(useRawDataStore.getState() as unknown as Record<string, unknown>, restoredStore)
-      assertProjectFinancialHistoryPreserved(useRawDataStore.getState() as unknown as Record<string, unknown>, restoredStore)
-      assertPayrollProjectHistoryPreserved(useRawDataStore.getState() as unknown as Record<string, unknown>, restoredStore)
+      const localForGuards = wipedRestore.size ? withoutWipedBranchRows(useRawDataStore.getState() as unknown as Record<string, unknown>, wipedRestore) : useRawDataStore.getState() as unknown as Record<string, unknown>
+      const restoredForGuards = wipedRestore.size ? withoutWipedBranchRows(restoredStore, wipedRestore) : restoredStore
+      assertProjectDeletionSnapshotSafe(localForGuards, restoredStore)
+      assertContactHistoriesPreserved(localForGuards, restoredForGuards)
+      assertLetterCountersPreserved(localForGuards, restoredStore)
+      assertMaterialIssueHistoryPreserved(localForGuards, restoredForGuards)
+      assertProjectDocumentHistoryPreserved(localForGuards, restoredForGuards)
+      assertProjectFinancialHistoryPreserved(localForGuards, restoredForGuards)
+      assertPayrollProjectHistoryPreserved(localForGuards, restoredForGuards)
       const storeEnvelope = backup.data.store as Record<string, unknown>
       const restoredPersistedStore = 'state' in storeEnvelope ? { ...storeEnvelope, state: restoredStore } : restoredStore
       /* v1.0.6: الكتابة عبر نفس طبقة التخزين التي يقرأ منها التطبيق عند الإقلاع —
@@ -314,6 +349,31 @@ export function BackupPage() {
         <Btn variant="ghost" onClick={() => { void verifyRoundTrip() }} className="w-full"><CheckCircle2 size={15}/> فحص صيغة النسخة وبصمتها</Btn>
         <div className="text-[11px] text-slate-500">الفحص لا يستعيد النسخة ولا يثبت سلامة البيانات أو اكتمالها. قد تتغير المخازن من نافذة أو جهاز آخر؛ احتفظ بنسخ مستقلة واختبر الاستعادة في بيئة معزولة.</div>
         {lastVerification && <div className="rounded-xl bg-emerald-500/10 p-3 text-xs text-emerald-700">آخر فحص صيغة وبصمة: {lastVerification.at.slice(0,16).replace('T',' ')} · حجم النسخة {lastVerification.bytes.toLocaleString('ar-EG')} بايت</div>}
+      </div>
+
+      {/* 1.0.80: نسخ تلقائية قبل تصفير بيانات فرع */}
+      <div className={`anim-up ${card} space-y-3`} data-pre-wipe-card>
+        <div className="font-extrabold text-slate-800 dark:text-white flex items-center gap-2">
+          <Eraser size={17} className="text-amber-500" /> نسخ ما قبل تصفير الفروع
+        </div>
+        <div className="text-[12.5px] text-slate-500 dark:text-slate-400 leading-relaxed">
+          قبل كل تصفير لبيانات فرع يُحفظ تلقائيًا في هذا المتصفح نسخة كاملة من النظام كله (تُحفظ آخر {10} نسخ).
+          استعادة أحدها ترجع كل الفروع إلى لحظة ما قبل التصفير — أي تراجع صريح عن التصفير لا يُلغيه التزامن اللاحق.
+          نزّلها إن أردت حفظها خارج الجهاز.
+        </div>
+        {preWipe.length === 0 ? (
+          <div className="text-xs text-slate-400" data-pre-wipe-empty>لا نسخ ما قبل تصفير بعد.</div>
+        ) : preWipe.map((row) => (
+          <div key={row.id} className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-slate-50 dark:bg-slate-800/50 p-2 text-[12px]" data-pre-wipe-backup={row.id}>
+            <div className="text-slate-700 dark:text-slate-200">
+              <b>{row.branchNameAr}</b> · {localDateTimeLabel(row.at)} · {row.totalRows} سجلًا · {Math.max(1, Math.round(row.bytes / 1024))} ك.ب
+            </div>
+            <div className="flex gap-1">
+              <Btn variant="ghost" onClick={() => void downloadPreWipe(row)}>تنزيل</Btn>
+              <Btn variant="soft" onClick={() => void restorePreWipe(row.id)} data-pre-wipe-restore={row.id}>استعادة…</Btn>
+            </div>
+          </div>
+        ))}
       </div>
 
       {/* على سطح المكتب: مفتاح استرداد للقطات القديمة المشفرة فقط؛ نسخة المتصفح تستخدم سرها المحلي */}
