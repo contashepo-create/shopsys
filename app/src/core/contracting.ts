@@ -183,6 +183,19 @@ export function projectCostPlusCeilingMinor(p: Pick<Project, 'contractType' | 'c
   return cap != null && Number.isSafeInteger(cap) && cap > 0 ? cap : null
 }
 
+/**
+ * التحقق من أمر السقف (cost_plus) قبل إنشائه: لعقد تكلفة + هامش فقط، والسقف الجديد مبلغ صحيح
+ * موجب يختلف عن السقف الحالي. أما «لا يهبط تحت المستخلصات التراكمية» فيُتحقق عند الاعتماد في
+ * المخزن (يحتاج قراءة المستخلصات). نقية — ترمي عند نوع غير معروف في المشروع فقط.
+ */
+export function validateCostPlusCeilingChange(project: Pick<Project, 'contractType' | 'costPlusCeilingMinor'>, toMinor: number): string[] {
+  const errors: string[] = []
+  if (projectContractType(project) !== 'cost_plus') errors.push('أمر السقف لعقد تكلفة + هامش فقط')
+  if (!Number.isSafeInteger(toMinor) || toMinor <= 0) errors.push('السقف الجديد مبلغ صحيح موجب بالوحدة الصغرى')
+  else if (projectCostPlusCeilingMinor(project) === toMinor) errors.push('السقف الجديد يطابق السقف الحالي')
+  return errors
+}
+
 /** قيمة هامش فئة على تكلفة مؤهلة: التكلفة × النسبة ÷ 100 بأقرب وحدة صغرى (سالب يبقى سالباً). */
 export function costPlusMarkupMinor(eligibleMinor: number, marginPercent: number): number {
   return Math.round((eligibleMinor * marginPercent) / 100)
@@ -1265,6 +1278,12 @@ export interface ChangeOrder {
   amountMinor: Minor
   /** زيادة كمية بسعر البند الأصلي؛ الأساس لقفل المسودة، والبند الجديد يُنشأ عند الاعتماد فقط. */
   quantityChange?: { originalBoqItemId: number; qty: number; originalQty: number; unitPriceMinor: number; unit: string; generatedBoqItemId?: number }
+  /**
+   * أمر سقف (1.0.79 — قرار المالك المُفوَّض): تعديل السقف التعاقدي لعقد «تكلفة + هامش» بعد
+   * الاستخلص. المبلغ صفر (قيمة العقد التقديرية لا تتغير)؛ يُطبَّق السقف الجديد على المشروع
+   * عند **الاعتماد** فقط — المسودة لا تؤثر، و`fromMinor` يثبت السقف وقت الإنشاء ليرفض الأمر المتقادم.
+   */
+  ceilingChange?: { fromMinor: number | null; toMinor: number }
   status: ChangeOrderStatus
   /** تاريخ المستند الذي أدخله المستخدم، وليس وقت الإنشاء أو الاعتماد. */
   date: string

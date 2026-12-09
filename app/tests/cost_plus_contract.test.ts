@@ -9,7 +9,7 @@ import { EMPTY_EXTENDED, useRawDataStore } from '../src/data/repo.ts'
 import { useAppStore } from '../src/stores/app.store.ts'
 import { todayLocalIso } from '../src/core/time.ts'
 import {
-  CONTRACT_TYPE_LABELS, COST_PLUS_MARGIN_MAX_PERCENT, assertProjectContractFieldsSafe, contractPosition, costPlusMarkupMinor,
+  CONTRACT_TYPE_LABELS, COST_PLUS_MARGIN_MAX_PERCENT, assertProjectContractFieldsSafe, contractPosition, costPlusMarkupMinor, effectiveContractValue,
   projectContractType, projectCostPlusCeilingMinor, projectCostPlusMargins, validateContractTypeFields,
 } from '../src/core/contracting.ts'
 import { computeCostPlusBreakdown, costPlusNothingToBillMessage, costPlusProgressPercent, costPlusRecognizedRevenueMinor } from '../src/core/costPlus.ts'
@@ -242,7 +242,7 @@ describe('المخزن: مستخلص التكلفة + هامش يُرحّل من
     expect(ex.isFinal).toBeFalsy()
     expect(() => cpExtract(project.id, 0)).toThrow(/السقف التعاقدي/)
     expect(() => cpExtract(project.id, 0, { grossMinor: 1 })).toThrow(/لا تدخل مبلغاً/)
-    // رفع السقف بعد المستخلص مرفوض (أساس الفوترة مقفل) — يُعالج بإشعار/تسوية لا بتعديل الصفقة
+    // التعديل المباشر للسقف بعد المستخلص مرفوض (أساس الفوترة مقفل) — الباب: أمر سقف معتمد (1.0.79، اختبار مستقل أدناه)
     expect(() => S().updateProject(project.id, { costPlusCeilingMinor: 200_000 })).toThrow(/لا يتغير نوع العقد/)
     // الختامي بعقد تكلفة + هامش: لا يشترط مساواة الإجمالي بقيمة العقد التقديرية
     const second = setup({ margins: { materials: 0 }, cap: 80_000 })
@@ -312,5 +312,58 @@ describe('المخزن: قفل أساس الفوترة بعد الاستخلص',
     // نفس الهوامش بلا تغيير حقيقي يمرّ (مفاتيح مختلفة الترتيب/الغائب = 0 لا تُعدّ تغييراً)
     expect(() => S().updateProject(project.id, { costPlusMargins: { labor: 20, materials: 10 } })).not.toThrow()
     expect(() => S().updateProject(project.id, { costPlusMargins: { materials: 10, labor: 20, equipment: 0 } })).not.toThrow()
+  })
+})
+
+describe('المخزن: رفع السقف بعد الاستخلص بأمر تغيير معتمد (1.0.79 — قرار المالك المُفوَّض)', () => {
+  const ceilingOrder = (projectId: number, toMinor: number, extra: Record<string, unknown> = {}) =>
+    S().addChangeOrder({ projectId, titleAr: 'رفع السقف التعاقدي', amountMinor: 0, date: daysAgo(1), ceilingChangeToMinor: toMinor, ...extra } as never)
+  it('أمر السقف: المسودة بلا أثر ⇒ الاعتماد يطبّق السقف الجديد ويُثبت القديم ⇒ المستخلص التالي يأخذ الباقي؛ وقيمة العقد لا تتغير ولا يُستخلَص', () => {
+    const { project, supplier } = setup({ margins: { materials: 0 }, cap: 120_000 })
+    cost(project.id, 150_000, 'materials', 20, supplier.id)
+    expect(cpExtract(project.id, 5).totals.grossMinor).toBe(120_000)
+    expect(() => cpExtract(project.id, 0)).toThrow(/السقف التعاقدي/)
+    const order = ceilingOrder(project.id, 200_000)
+    expect(order).toMatchObject({ status: 'draft', amountMinor: 0, ceilingChange: { fromMinor: 120_000, toMinor: 200_000 } })
+    expect(order.quantityChange).toBeUndefined()
+    expect(S().projects.find((p) => p.id === project.id)?.costPlusCeilingMinor).toBe(120_000) // المسودة لا تُطبَّق
+    expect(() => cpExtract(project.id, 0)).toThrow(/السقف التعاقدي/)
+    expect(() => S().setChangeOrderStatus(order.id, 'invoiced')).toThrow(/لا يُستخلَص/)
+    S().setChangeOrderStatus(order.id, 'approved')
+    expect(S().changeOrders.find((o) => o.id === order.id)).toMatchObject({ status: 'approved', ceilingChange: { fromMinor: 120_000, toMinor: 200_000 } })
+    expect(S().projects.find((p) => p.id === project.id)?.costPlusCeilingMinor).toBe(200_000)
+    expect(effectiveContractValue(project.contractValueMinor, S().changeOrders.filter((o) => o.projectId === project.id))).toBe(project.contractValueMinor)
+    const second = cpExtract(project.id, 0)
+    expect(second.totals.grossMinor).toBe(30_000)
+    expect(second.costPlus).toMatchObject({ capMinor: 200_000, cappedBillableMinor: 150_000, priorClaimedMinor: 120_000, currentMinor: 30_000 })
+    expect(() => cpExtract(project.id, 0)).toThrow()
+  })
+  it('الحُرّاس: غير cost_plus · مبلغ غير صفر · سقف غير صحيح أو مطابق · هبوط تحت المُفوتر · أمر متقادم بعد تغيّر السقف · مشروع بلا سقف يُحدَّد بأمر', () => {
+    const std = setup({ contractType: 'unit_rate' })
+    expect(() => ceilingOrder(std.project.id, 100)).toThrow(/لعقد تكلفة \+ هامش فقط/)
+    expect(() => S().addChangeOrder({ projectId: std.project.id, titleAr: 'قيمة', amountMinor: 1_000 })).not.toThrow()
+    const { project, supplier } = setup({ margins: { materials: 0 }, cap: 120_000 })
+    cost(project.id, 150_000, 'materials', 20, supplier.id)
+    cpExtract(project.id, 5)
+    expect(() => ceilingOrder(project.id, 200_000, { amountMinor: 1_000 })).toThrow(/لا يغيّر قيمة العقد/)
+    expect(() => ceilingOrder(project.id, 0)).toThrow(/مبلغ صحيح موجب/)
+    expect(() => ceilingOrder(project.id, 120_000)).toThrow(/يطابق السقف الحالي/)
+    expect(() => S().addChangeOrder({ projectId: project.id, titleAr: 'بلا مبلغ', amountMinor: 0 })).toThrow(/لا تكون صفراً/)
+    const low = ceilingOrder(project.id, 100_000)
+    expect(low.status).toBe('draft')
+    expect(() => S().setChangeOrderStatus(low.id, 'approved')).toThrow(/أقل من المستخلصات والفواتير التراكمية/)
+    expect(S().projects.find((p) => p.id === project.id)?.costPlusCeilingMinor).toBe(120_000)
+    const stale = ceilingOrder(project.id, 200_000)
+    const applied = ceilingOrder(project.id, 180_000)
+    S().setChangeOrderStatus(applied.id, 'approved')
+    expect(() => S().setChangeOrderStatus(stale.id, 'approved')).toThrow(/تغيّر السقف منذ إنشاء/)
+    expect(S().changeOrders.find((o) => o.id === stale.id)?.status).toBe('draft')
+    const open = setup({ margins: { materials: 0 } })
+    const firstCap = ceilingOrder(open.project.id, 500_000)
+    expect(firstCap.ceilingChange).toEqual({ fromMinor: null, toMinor: 500_000 })
+    S().setChangeOrderStatus(firstCap.id, 'approved')
+    expect(S().projects.find((p) => p.id === open.project.id)?.costPlusCeilingMinor).toBe(500_000)
+    // التعديل المباشر يبقى مرفوضاً بعد الاستخلص ويوجّه إلى أمر السقف
+    expect(() => S().updateProject(project.id, { costPlusCeilingMinor: 300_000 })).toThrow(/ارفع السقف بأمر تغيير/)
   })
 })

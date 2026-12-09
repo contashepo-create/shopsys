@@ -2,6 +2,7 @@
  * البند 2 — لوحة مستخلص «تكلفة + هامش»: تفصيل الفئات (التكلفة المؤهلة · الهامش · المستحق)،
  * السقف، المستخلصات السابقة، قيمة هذا المستخلص، وما استُبعد (غير قابل للفوترة / أحدث من التاريخ)،
  * ونسبة الإنجاز تكلفة-إلى-تكلفة (IFRS 15) إن وُجدت موازنة. عرض فقط — الحساب في core/costPlus.ts.
+ * عند بلوغ السقف: إرشاد إلى أمر السقف (1.0.79) — اللوحة لا تنشئ الأمر.
  */
 import { costPlusProgressPercent, costPlusRecognizedRevenueMinor } from '../../core/costPlus.ts'
 import type { CostPlusPreview } from '../hooks/useCostPlusPreview.ts'
@@ -83,7 +84,7 @@ export function CostPlusExtractPanel({ preview, fmt, currencySymbol }: { preview
           مستبعد من الفوترة:{b.excludedNonBillableMinor > 0 ? ` ${fmt(b.excludedNonBillableMinor)} موسوم «غير قابل للفوترة»` : ''}{b.excludedLaterDatedMinor > 0 ? ` · ${fmt(b.excludedLaterDatedMinor)} تكاليف أحدث من تاريخ المستخلص` : ''}
         </div>
       )}
-      {nothing && <div className="rounded-lg bg-rose-500/10 text-rose-700 px-2 py-1 text-[12px] font-bold" data-extract-cost-plus-nothing>لا تكاليف مؤهلة جديدة — لا يُصدر مستخلص بقيمة صفر</div>}
+      {nothing && <div className="rounded-lg bg-rose-500/10 text-rose-700 px-2 py-1 text-[12px] font-bold" data-extract-cost-plus-nothing>لا تكاليف مؤهلة جديدة — لا يُصدر مستخلص بقيمة صفر{b.capAppliedMinor > 0 && b.priorClaimedMinor >= b.cappedBillableMinor ? <span data-extract-cost-plus-cap-reached> — بلغت المستخلصات السقف التعاقدي: ارفع السقف بأمر تغيير (نوع «سقف عقد التكلفة + هامش») من نافذة المشروع ثم اعتمده.</span> : null}</div>}
     </div>
   )
 }

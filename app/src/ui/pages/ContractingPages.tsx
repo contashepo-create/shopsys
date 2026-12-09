@@ -907,7 +907,8 @@ export function ProjectsPage() {
   const [coDate, setCoDate] = useState(todayLocalIso())
   const [coAmount, setCoAmount] = useState('')
   const [coDeduct, setCoDeduct] = useState(false)
-  const [coKind, setCoKind] = useState<'amount' | 'quantity'>('amount')
+  const [coKind, setCoKind] = useState<'amount' | 'quantity' | 'ceiling'>('amount')
+  const [coCeiling, setCoCeiling] = useState('')
   const [coItem, setCoItem] = useState('')
   const [coQty, setCoQty] = useState('')
   const coPending = useRef(false)
@@ -917,10 +918,11 @@ export function ProjectsPage() {
     try {
       const item = boqItems.find(row => row.projectId === coFor.id && row.id === Number(coItem) && !row.quantityChange)
       if (coKind === 'quantity' && (!item || !coQty.trim())) throw new Error('اختر بند العقد وأدخل كمية الزيادة')
+      if (coKind === 'ceiling' && !coCeiling.trim()) throw new Error('أدخل السقف الجديد')
       const amount = coKind === 'quantity' ? quantityChangeValue(Number(coQty), item!.unitPriceMinor) : (coDeduct ? -toMinor(coAmount, cur.decimals) : toMinor(coAmount, cur.decimals))
-      const co = await withProjectExtractCommit(coFor.id, projectExtractFingerprint(useDataStore.getState(), coFor.id), () => useRawDataStore.getState().addChangeOrder({ projectId: coFor.id, titleAr: coTitle.trim(), amountMinor: amount, date: coDate, ...(item && coKind === 'quantity' ? { quantityChange: { originalBoqItemId: item.id, qty: Number(coQty) } } : {}) }))
-      toast.show(`أُنشئ أمر التغيير ${co.number} (مسودة) — اعتمده ليدخل قيمة العقد ✅`)
-      setCoFor(null); setCoTitle(''); setCoAmount(''); setCoDeduct(false); setCoKind('amount'); setCoItem(''); setCoQty('')
+      const co = await withProjectExtractCommit(coFor.id, projectExtractFingerprint(useDataStore.getState(), coFor.id), () => useRawDataStore.getState().addChangeOrder({ projectId: coFor.id, titleAr: coTitle.trim(), amountMinor: amount, date: coDate, ...(item && coKind === 'quantity' ? { quantityChange: { originalBoqItemId: item.id, qty: Number(coQty) } } : {}), ...(coKind === 'ceiling' ? { ceilingChangeToMinor: toMinor(coCeiling, cur.decimals) } : {}) }))
+      toast.show(co.ceilingChange ? `أُنشئ أمر السقف ${co.number} (مسودة) — اعتمده ليُطبَّق السقف الجديد على المشروع ✅` : `أُنشئ أمر التغيير ${co.number} (مسودة) — اعتمده ليدخل قيمة العقد ✅`)
+      setCoFor(null); setCoTitle(''); setCoAmount(''); setCoDeduct(false); setCoKind('amount'); setCoItem(''); setCoQty(''); setCoCeiling('')
     } catch (e) { toast.show(e instanceof ProjectCommitUnconfirmedError ? 'سُجّل الأمر محلياً وتعذر تأكيد الحفظ — راجع السجل قبل إعادة المحاولة' : (e as Error).message, 'error') }
     finally { coPending.current = false }
   }
@@ -929,7 +931,7 @@ export function ProjectsPage() {
     coPending.current = true
     try {
       await withProjectExtractCommit(coFor.id, projectExtractFingerprint(useDataStore.getState(), coFor.id), () => useRawDataStore.getState().setChangeOrderStatus(orderId, status))
-      toast.show(status === 'approved' ? 'اعتُمد أمر التغيير' : status === 'rejected' ? 'رُفض أمر التغيير' : 'عُلّم أمر التغيير كمستخلص')
+      toast.show(status === 'approved' ? (changeOrders.find(o => o.id === orderId)?.ceilingChange ? 'اعتُمد أمر السقف — طُبِّق السقف الجديد على المشروع' : 'اعتُمد أمر التغيير') : status === 'rejected' ? 'رُفض أمر التغيير' : 'عُلّم أمر التغيير كمستخلص')
     } catch (e) { toast.show(e instanceof ProjectCommitUnconfirmedError ? 'سُجل القرار محلياً وتعذر تأكيد الحفظ — راجع السجل قبل إعادة المحاولة' : (e as Error).message, 'error') }
     finally { coPending.current = false }
   }
@@ -1427,7 +1429,7 @@ export function ProjectsPage() {
                         {p.status === 'active' && (
                           <>
                             <button onClick={() => openAdvance(p)} title="دفعة مقدمة من العميل" className="p-2 rounded-lg text-slate-400 hover:text-sky-600 hover:bg-sky-500/10 transition-all hover:scale-110"><Wallet2 className="w-4 h-4" /></button>
-                            <button onClick={() => { setCoDate(todayLocalIso()); setCoFor(p) }} title="أمر تغيير على العقد" className="p-2 rounded-lg text-slate-400 hover:text-violet-600 hover:bg-violet-500/10 transition-all hover:scale-110"><FilePlus2 className="w-4 h-4" /></button>
+                            <button onClick={() => { setCoDate(todayLocalIso()); setCoKind('amount'); setCoFor(p) }} title="أمر تغيير على العقد" className="p-2 rounded-lg text-slate-400 hover:text-violet-600 hover:bg-violet-500/10 transition-all hover:scale-110"><FilePlus2 className="w-4 h-4" /></button>
                             {pr && pr.retentionHeldMinor > 0 && (
                               <button onClick={() => openRelease(p)} title={`الإفراج عن المحتجز (${fmt(pr.retentionHeldMinor)}) وإقفال المشروع`} className="p-2 rounded-lg text-slate-400 hover:text-amber-600 hover:bg-amber-500/10 transition-all hover:scale-110"><Banknote className="w-4 h-4" /></button>
                             )}
@@ -1547,6 +1549,7 @@ export function ProjectsPage() {
               <div className="rounded-xl border border-orange-500/30 bg-orange-500/5 p-3 space-y-2" data-project-cost-plus-card>
                 <div className="flex flex-wrap items-center justify-between gap-2 text-[12px]">
                   <b className="text-orange-800 dark:text-orange-200">عقد تكلفة + هامش — التكاليف المؤهلة والفوترة</b>
+                  <button type="button" data-project-cost-plus-ceiling-raise onClick={() => { setCoDate(todayLocalIso()); setCoKind('ceiling'); setCoTitle('رفع السقف التعاقدي'); setCoFor(viewingLive) }} className="text-[11px] font-bold text-violet-700 dark:text-violet-300 hover:underline">أمر تغيير لرفع السقف</button>
                   <span className="text-slate-500" data-project-cost-plus-margins>{COST_KINDS.map((k) => `${COST_KIND_LABELS[k].nameAr} ${projectCostPlusMargins(viewingLive)[k]}٪`).join(' · ')}{viewingLive.costPlusCeilingMinor ? ` · سقف ${fmt(viewingLive.costPlusCeilingMinor)} ${cur.symbol}` : ' · بلا سقف'}</span>
                 </div>
                 {viewingCostPlus.breakdown ? (
@@ -1993,7 +1996,7 @@ export function ProjectsPage() {
       </Modal>
 
       {/* أمر تغيير */}
-      <Modal open={!!coFor} onClose={() => setCoFor(null)} title={coFor ? `أمر تغيير — ${coFor.nameAr}` : ''} subtitle="مستند أمر تغيير: تعديل نطاق العقد وقيمته">
+      <Modal open={!!coFor} onClose={() => { setCoFor(null); setCoKind('amount') }} title={coFor ? `أمر تغيير — ${coFor.nameAr}` : ''} subtitle="مستند أمر تغيير: تعديل نطاق العقد وقيمته — أو سقف عقد التكلفة + هامش">
         {coFor && (
           <div className="space-y-3">
             <div className="text-[12px] text-slate-500 bg-violet-500/5 rounded-xl p-3">
@@ -2001,8 +2004,12 @@ export function ProjectsPage() {
             </div>
             <Field label="تاريخ أمر التغيير" hint="تاريخ المستند؛ الاعتماد يسجل وقته الفعلي ويؤثر فوراً ولا يتأجل بهذا التاريخ"><input type="date" value={coDate} onChange={event => setCoDate(event.target.value)} className={inputCls} aria-label="تاريخ أمر التغيير" /></Field>
             <Field label="عنوان أمر التغيير"><input value={coTitle} onChange={(e) => setCoTitle(e.target.value)} placeholder="أعمال إضافية للواجهة…" className={inputCls} /></Field>
-            <Field label="نوع أمر التغيير"><select aria-label="نوع أمر التغيير" value={coKind} onChange={event => setCoKind(event.target.value as 'amount' | 'quantity')} className={inputCls}><option value="amount">قيمة إجمالية</option><option value="quantity">زيادة كمية بند من العقد</option></select></Field>
-            {coKind === 'quantity' ? <div className="space-y-2"><Field label="بند العقد الأصلي"><select aria-label="بند أمر تغيير الكمية" value={coItem} onChange={event => setCoItem(event.target.value)} className={inputCls}><option value="">اختر البند</option>{boqItems.filter(item => item.projectId === coFor.id && !item.quantityChange).map(item => <option key={item.id} value={item.id}>{item.code} — {item.descriptionAr} ({item.unit})</option>)}</select></Field><Field label="كمية الزيادة"><input aria-label="كمية أمر التغيير" value={coQty} onChange={event => setCoQty(event.target.value)} inputMode="decimal" className={inputCls} /></Field>{(() => { const item = boqItems.find(row => row.projectId === coFor.id && row.id === Number(coItem) && !row.quantityChange); if (!item || !coQty.trim()) return null; try { return <p className="rounded bg-slate-100 dark:bg-slate-800 p-2 text-sm" role="status">قيمة الزيادة قبل الضريبة: <b>{fmt(quantityChangeValue(Number(coQty), item.unitPriceMinor))} {cur.symbol}</b> ({coQty} {item.unit} × {fmt(item.unitPriceMinor)} {cur.symbol})</p> } catch (error) { return <p role="alert" className="text-rose-600 text-xs">{(error as Error).message}</p> } })()}<p className="text-xs text-slate-500">زيادة فقط بسعر وحدة العقد. عند الاعتماد تُنشأ شريحة مستقلة للمستخلص دون تغيير كميات أو نسب المستخلصات السابقة؛ التخفيض الكمي يحتاج مراجعة يدوية.</p></div> : <div className="grid grid-cols-2 gap-3">
+            <Field label="نوع أمر التغيير"><select aria-label="نوع أمر التغيير" data-change-order-kind value={coKind} onChange={event => { const next = event.target.value as 'amount' | 'quantity' | 'ceiling'; setCoKind(next); if (next === 'ceiling' && !coTitle.trim()) setCoTitle('رفع السقف التعاقدي') }} className={inputCls}><option value="amount">قيمة إجمالية</option><option value="quantity">زيادة كمية بند من العقد</option>{coFor && projectContractType(coFor) === 'cost_plus' && <option value="ceiling">سقف عقد التكلفة + هامش</option>}</select></Field>
+            {coKind === 'quantity' ? <div className="space-y-2"><Field label="بند العقد الأصلي"><select aria-label="بند أمر تغيير الكمية" value={coItem} onChange={event => setCoItem(event.target.value)} className={inputCls}><option value="">اختر البند</option>{boqItems.filter(item => item.projectId === coFor.id && !item.quantityChange).map(item => <option key={item.id} value={item.id}>{item.code} — {item.descriptionAr} ({item.unit})</option>)}</select></Field><Field label="كمية الزيادة"><input aria-label="كمية أمر التغيير" value={coQty} onChange={event => setCoQty(event.target.value)} inputMode="decimal" className={inputCls} /></Field>{(() => { const item = boqItems.find(row => row.projectId === coFor.id && row.id === Number(coItem) && !row.quantityChange); if (!item || !coQty.trim()) return null; try { return <p className="rounded bg-slate-100 dark:bg-slate-800 p-2 text-sm" role="status">قيمة الزيادة قبل الضريبة: <b>{fmt(quantityChangeValue(Number(coQty), item.unitPriceMinor))} {cur.symbol}</b> ({coQty} {item.unit} × {fmt(item.unitPriceMinor)} {cur.symbol})</p> } catch (error) { return <p role="alert" className="text-rose-600 text-xs">{(error as Error).message}</p> } })()}<p className="text-xs text-slate-500">زيادة فقط بسعر وحدة العقد. عند الاعتماد تُنشأ شريحة مستقلة للمستخلص دون تغيير كميات أو نسب المستخلصات السابقة؛ التخفيض الكمي يحتاج مراجعة يدوية.</p></div> : coKind === 'ceiling' ? <div className="space-y-2" data-co-ceiling-fields>
+              <div className="text-[12px] text-slate-500 bg-violet-500/5 rounded-xl p-3">أمر السقف لعقد تكلفة + هامش: مبلغه <b>صفر</b> (قيمة العقد التقديرية لا تتغير)؛ يُطبَّق السقف الجديد على المشروع عند <b>الاعتماد</b> فقط بشرط ألا يهبط تحت المستخلصات والفواتير التراكمية — <b>لا قيد</b>، والسقف القديم يُثبت في الأمر.</div>
+              <div className="text-[12px] text-slate-600 dark:text-slate-300" data-co-ceiling-current>السقف الحالي: <b>{coFor.costPlusCeilingMinor ? fmt(coFor.costPlusCeilingMinor) : 'بلا سقف'}</b> · المستخلصات التراكمية: <b>{fmt(projectExtracts.filter(e => e.projectId === coFor.id).reduce((a, e) => a + e.totals.grossMinor, 0))}</b> {cur.symbol}</div>
+              <Field label={`السقف الجديد (صافي بلا ضريبة، ${cur.symbol})`} hint={`السقف الحالي: ${coFor.costPlusCeilingMinor ? fmt(coFor.costPlusCeilingMinor) : 'بلا سقف'} · المستخلصات التراكمية: ${fmt(projectExtracts.filter(e => e.projectId === coFor.id).reduce((a, e) => a + e.totals.grossMinor, 0))}`}><input aria-label="السقف الجديد" data-co-ceiling-input value={coCeiling} onChange={e => setCoCeiling(e.target.value)} inputMode="decimal" className={inputCls} /></Field>
+            </div> : <div className="grid grid-cols-2 gap-3">
               <Field label={`القيمة (${cur.symbol})`}><input value={coAmount} onChange={(e) => setCoAmount(e.target.value)} inputMode="decimal" className={inputCls} /></Field>
               <Field label="الاتجاه">
                 <div className="flex gap-2">
@@ -2016,7 +2023,7 @@ export function ProjectsPage() {
                 <div className="text-[11px] font-bold text-slate-400">أوامر التغيير السابقة</div>
                 {changeOrders.filter((o) => o.projectId === coFor.id).map((o) => (
                   <div key={o.id} className="flex items-center justify-between text-[12px] bg-slate-50 dark:bg-slate-800/50 rounded-lg px-3 py-2">
-                    <span><b>{o.number}</b> — {o.titleAr} ({o.amountMinor >= 0 ? '+' : '−'}{fmt(Math.abs(o.amountMinor))}) · {o.date}{o.quantityChange && ` · زيادة ${o.quantityChange.qty} ${o.quantityChange.unit}`}</span>
+                    <span data-change-order-row={o.ceilingChange ? 'ceiling' : o.quantityChange ? 'quantity' : 'amount'}><b>{o.number}</b> — {o.titleAr} ({o.ceilingChange ? `سقف: من ${o.ceilingChange.fromMinor != null ? fmt(o.ceilingChange.fromMinor) : 'بلا سقف'} إلى ${fmt(o.ceilingChange.toMinor)}` : `${o.amountMinor >= 0 ? '+' : '−'}${fmt(Math.abs(o.amountMinor))}`}) · {o.date}{o.quantityChange && ` · زيادة ${o.quantityChange.qty} ${o.quantityChange.unit}`}</span>
                     {o.status === 'draft' ? (
                       <span className="flex gap-1">
                         <button onClick={() => void decideChangeOrder(o.id, 'approved')} className="text-emerald-600 font-bold hover:underline">اعتماد</button>
@@ -2024,8 +2031,8 @@ export function ProjectsPage() {
                       </span>
                     ) : o.status === 'approved' ? (
                       <span className="flex gap-2 items-center">
-                        <span className="font-bold text-emerald-600">✅ معتمد</span>
-                        <button onClick={() => void decideChangeOrder(o.id, 'invoiced')} title="عُدّ ضمن مستخلص صادر" className="text-sky-600 font-bold hover:underline">تعليم كمُستخلَص</button>
+                        <span className="font-bold text-emerald-600">✅ معتمد{o.ceilingChange ? ' — السقف الجديد مُطبَّق' : ''}</span>
+                        {!o.ceilingChange && <button onClick={() => void decideChangeOrder(o.id, 'invoiced')} title="عُدّ ضمن مستخلص صادر" className="text-sky-600 font-bold hover:underline">تعليم كمُستخلَص</button>}
                       </span>
                     ) : (
                       <span className={`font-bold ${o.status === 'invoiced' ? 'text-sky-600' : 'text-rose-500'}`}>{CHANGE_ORDER_STATUS_LABELS[o.status].icon} {CHANGE_ORDER_STATUS_LABELS[o.status].nameAr}</span>
@@ -2035,7 +2042,7 @@ export function ProjectsPage() {
               </div>
             )}
             <DocOutcome>الأثر: <b>لا قيد</b> عند إنشاء أمر التغيير أو اعتماده — يعدّل قيمة العقد ونسب الإنجاز فقط؛ القيد يتولد في المستخلص التالي (<b>4107</b> إيراداً و<b>1104</b> ذمةً و<b>1105</b> محتجزاً).</DocOutcome>
-            <Btn onClick={() => void saveChangeOrder()} className="w-full" disabled={!coTitle.trim() || (coKind === 'amount' ? !coAmount : !coItem || !coQty)}>إنشاء أمر التغيير (مسودة)</Btn>
+            <Btn onClick={() => void saveChangeOrder()} className="w-full" disabled={!coTitle.trim() || (coKind === 'amount' ? !coAmount : coKind === 'ceiling' ? !coCeiling.trim() : !coItem || !coQty)}>{coKind === 'ceiling' ? 'إنشاء أمر السقف (مسودة)' : 'إنشاء أمر التغيير (مسودة)'}</Btn>
           </div>
         )}
       </Modal>

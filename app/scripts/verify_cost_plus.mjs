@@ -12,6 +12,8 @@
  * 4) الواجهة: لوحة الحقول في النموذجين، لوحة المستخلص بدل المبلغ/BOQ، العلم في البطاقة
  *    والمصروفات، جدول الفئات في الطباعة، صفوف العقد في بطاقة التقرير، المعالج يستثني هذه العقود.
  * 5) الثوابت العشر (auditKit) على كل القيود.
+ * 6) (1.0.79) رفع السقف بعد الاستخلص **بأمر تغيير معتمد** فقط: مسودة بمبلغ صفر تُثبت السقف القديم؛
+ *    الاعتماد يطبّق السقف الجديد بشرط ألا يهبط تحت المُفوتر وأن السقف لم يتغير؛ لا يُستخلَص؛ قيمة العقد ثابتة.
  * تشغيل: node --experimental-strip-types scripts/verify_cost_plus.mjs
  */
 import { readFileSync } from 'node:fs'
@@ -21,7 +23,7 @@ globalThis.window = { localStorage: globalThis.localStorage, addEventListener: (
 mem.set('shopsys-app', JSON.stringify({ state: { setup: { requireOpenShiftForSales: false, allowNegativeTreasury: true, countryCode: 'SA', activityId: 'contracting', vatPercent: 15, taxRegistrationStatus: 'registered', completed: true }, companySetup: { requireOpenShiftForSales: false, allowNegativeTreasury: true, countryCode: 'SA', activityId: 'contracting', vatPercent: 15, taxRegistrationStatus: 'registered', completed: true } } }))
 
 const { useDataStore, EMPTY_EXTENDED } = await import('../src/data/repo.ts')
-const { CONTRACT_TYPE_LABELS, COST_KINDS, COST_PLUS_MARGIN_MAX_PERCENT, validateContractTypeFields, projectContractType, projectCostPlusMargins, projectCostPlusCeilingMinor, costPlusMarkupMinor, assertProjectContractFieldsSafe, contractPosition } = await import('../src/core/contracting.ts')
+const { CONTRACT_TYPE_LABELS, COST_KINDS, COST_PLUS_MARGIN_MAX_PERCENT, validateContractTypeFields, effectiveContractValue, projectContractType, projectCostPlusMargins, projectCostPlusCeilingMinor, costPlusMarkupMinor, assertProjectContractFieldsSafe, contractPosition } = await import('../src/core/contracting.ts')
 const { computeCostPlusBreakdown, costPlusProgressPercent, costPlusRecognizedRevenueMinor, costPlusNothingToBillMessage } = await import('../src/core/costPlus.ts')
 const { renderExtractHtml } = await import('../src/ui/print/printExtract.ts')
 const { todayLocalIso } = await import('../src/core/time.ts')
@@ -121,6 +123,24 @@ cost(cap.project.id, 150_000, 'materials', cap.supplierId)
 const cappedEx = cp(cap.project.id)
 ok('السقف: 150,000 تُخفَّض إلى 120,000 ويُذكر المقدار', cappedEx.totals.grossMinor === 120_000 && cappedEx.costPlus.capAppliedMinor === 30_000 && cappedEx.costPlus.capMinor === 120_000)
 throws('بعد بلوغ السقف: لا مستخلص دون تسوية/إشعار', /السقف التعاقدي/, () => cp(cap.project.id))
+/* 1.0.79 — رفع السقف بأمر تغيير معتمد (cap: مستخلص 120,000 من تكاليف 150,000 بسقف 120,000) */
+const capOrder = S().addChangeOrder({ projectId: cap.project.id, titleAr: 'رفع السقف التعاقدي', amountMinor: 0, ceilingChangeToMinor: 200_000 })
+ok('أمر السقف: مسودة بمبلغ صفر تُثبت السقف القديم (120,000 → 200,000) ولا تُطبَّق', capOrder.status === 'draft' && capOrder.amountMinor === 0 && capOrder.ceilingChange?.fromMinor === 120_000 && capOrder.ceilingChange?.toMinor === 200_000 && S().projects.find((p) => p.id === cap.project.id)?.costPlusCeilingMinor === 120_000)
+throws('أمر السقف: المسودة لا تفتح المستخلص', /السقف التعاقدي/, () => cp(cap.project.id))
+throws('أمر السقف: مبلغ غير صفر مرفوض', /لا يغيّر قيمة العقد/, () => S().addChangeOrder({ projectId: cap.project.id, titleAr: 'سقف', amountMinor: 5, ceilingChangeToMinor: 200_000 }))
+throws('أمر السقف: السقف المطابق للحالي مرفوض', /يطابق السقف الحالي/, () => S().addChangeOrder({ projectId: cap.project.id, titleAr: 'سقف', amountMinor: 0, ceilingChangeToMinor: 120_000 }))
+throws('أمر السقف: أمر بلا مبلغ وبلا سقف مرفوض (قيمة صفر)', /لا تكون صفراً/, () => S().addChangeOrder({ projectId: cap.project.id, titleAr: 'لا شيء', amountMinor: 0 }))
+const lowOrder = S().addChangeOrder({ projectId: cap.project.id, titleAr: 'خفض', amountMinor: 0, ceilingChangeToMinor: 100_000 })
+throws('أمر السقف: الهبوط تحت المُفوتر (1,000 < 1,200) مرفوض عند الاعتماد', /أقل من المستخلصات والفواتير التراكمية/, () => S().setChangeOrderStatus(lowOrder.id, 'approved'))
+ok('أمر السقف: الرفض لا يُطبِّق شيئاً — السقف 120,000 والأمر يبقى مسودة', S().projects.find((p) => p.id === cap.project.id)?.costPlusCeilingMinor === 120_000 && S().changeOrders.find((o) => o.id === lowOrder.id)?.status === 'draft')
+throws('أمر السقف: لا يُعلَّم مُستخلَصاً', /لا يُستخلَص/, () => S().setChangeOrderStatus(capOrder.id, 'invoiced'))
+const capContractValueBefore = S().projects.find((p) => p.id === cap.project.id).contractValueMinor
+S().setChangeOrderStatus(capOrder.id, 'approved')
+ok('أمر السقف: الاعتماد يطبّق 200,000 على المشروع وقيمة العقد الفعلية كما هي', S().projects.find((p) => p.id === cap.project.id)?.costPlusCeilingMinor === 200_000 && S().changeOrders.find((o) => o.id === capOrder.id)?.status === 'approved' && effectiveContractValue(capContractValueBefore, S().changeOrders.filter((o) => o.projectId === cap.project.id)) === capContractValueBefore)
+const afterRaise = cp(cap.project.id)
+ok('أمر السقف: المستخلص التالي = 150,000 − 120,000 = 30,000 بسقف 200,000', afterRaise.totals.grossMinor === 30_000 && afterRaise.costPlus.capMinor === 200_000 && afterRaise.costPlus.priorClaimedMinor === 120_000)
+throws('أمر السقف: أمر متقادم بعد تغيّر السقف مرفوض', /تغيّر السقف منذ إنشاء/, (() => { const stale = S().addChangeOrder({ projectId: cap.project.id, titleAr: 'قديم', amountMinor: 0, ceilingChangeToMinor: 300_000 }); const other = S().addChangeOrder({ projectId: cap.project.id, titleAr: 'آخر', amountMinor: 0, ceilingChangeToMinor: 250_000 }); S().setChangeOrderStatus(other.id, 'approved'); return () => S().setChangeOrderStatus(stale.id, 'approved') })())
+throws('أمر السقف: التعديل المباشر يبقى مرفوضاً ويوجّه إلى الأمر', /ارفع السقف بأمر تغيير/, () => S().updateProject(cap.project.id, { costPlusCeilingMinor: 400_000 }))
 const capFinal = setup({ costPlusMargins: { materials: 0 }, costPlusCeilingMinor: 80_000 })
 cost(capFinal.project.id, 90_000, 'materials', capFinal.supplierId)
 const finalEx = cp(capFinal.project.id, { isFinal: true })
@@ -136,6 +156,7 @@ const read = (p) => readFileSync(new URL(p, import.meta.url), 'utf8')
 const pagesSrc = read('../src/ui/pages/ContractingPages.tsx'), fieldsSrc = read('../src/ui/contracting/CostPlusContractFields.tsx'), panelSrc = read('../src/ui/contracting/CostPlusExtractPanel.tsx'), printSrc = read('../src/ui/print/printExtract.ts'), reportsSrc = read('../src/ui/pages/ContractingReportsPage.tsx'), wizardSrc = read('../src/ui/windows/ExtractWizardWindowView.tsx')
 ok('حقول cost_plus في نموذجي الإنشاء والتعديل فقط عند اختيار النوع', /contractType === 'cost_plus' && \(\s*<CostPlusContractFields anchorPrefix="project"/.test(pagesSrc) && /epContractType === 'cost_plus' && \(\s*<CostPlusContractFields anchorPrefix="project-edit"/.test(pagesSrc) && /data-project-cost-plus-panel/.test(fieldsSrc) && /data-project-cost-plus-margin=\{kind\}/.test(fieldsSrc) && /data-project-cost-plus-ceiling/.test(fieldsSrc))
 ok('هامش الكميات يُعطَّل لـ cost_plus في النموذجين', (pagesSrc.match(/disabled=\{contractType === 'lump_sum' \|\| contractType === 'cost_plus'\}/g) ?? []).length === 1 && (pagesSrc.match(/disabled=\{epContractType === 'lump_sum' \|\| epContractType === 'cost_plus'\}/g) ?? []).length === 1)
+ok('أمر السقف في الواجهة: زر البطاقة ونوع «سقف» في أمر التغيير وتمرير السقف للمخزن', /data-project-cost-plus-ceiling-raise/.test(pagesSrc) && /<option value="ceiling">/.test(pagesSrc) && /ceilingChangeToMinor: toMinor\(coCeiling, cur\.decimals\)/.test(pagesSrc) && /data-extract-cost-plus-cap-reached/.test(panelSrc))
 ok('مسار الإنشاء والتعديل يحفظان الهوامش والسقف لنوع cost_plus فقط', (pagesSrc.match(/costPlusMargins: (epContractType|contractType) === 'cost_plus' \? parseCostPlusMarginsInput\(/g) ?? []).length === 2 && (pagesSrc.match(/costPlusCeilingMinor: (epContractType|contractType) === 'cost_plus' && (epCostPlusCeiling|costPlusCeiling)\.trim\(\) \? toMinor\(/g) ?? []).length === 2)
 ok('المستخلص: الوضع cost_plus يُشتق من نوع المشروع في مساري الإنشاء والتعديل', /projectContractType\(project\) === 'cost_plus' \? 'cost_plus'/.test(pagesSrc) && /ex\.costPlus \? 'cost_plus' : hasLines/.test(pagesSrc) && /if \(ex\.costPlus\) \{\s*\/\/ البند 2/.test(pagesSrc))
 ok('المستخلص: اللوحة بدل المبلغ/BOQ والعلم يُرسل والقيمة من اللوحة', (pagesSrc.match(/<CostPlusExtractPanel preview=\{exCostPlus\}/g) ?? []).length === 2 && (pagesSrc.match(/costPlus: exMode === 'cost_plus' \? true : undefined/g) ?? []).length === 3 && (pagesSrc.match(/exMode === 'cost_plus' \? Math\.max\(0, exCostPlus\.breakdown\?\.currentMinor \?\? 0\)/g) ?? []).length === 2)

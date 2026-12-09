@@ -145,7 +145,7 @@ import {
   type CustodyFile, type CustodyTx, type CustodySummary,
 } from '../core/custody.ts'
 import { isQuotationLostReason, normalizeDiscountPercent, quotationLineAllocations, quotationSnapshot, QUOTATION_LOST_REASON_LABELS, QUOTATION_STATUS_LABELS, QUOTATION_ACCEPTANCE_CHANNEL_LABELS, QUOTATION_SEND_CHANNEL_LABELS, type QuotationEvent, type QuotationSendChannel, type QuotationAcceptanceChannel, type QuotationLostReason } from '../core/contracting.ts'
-import { computeExtractLines, budgetVarianceReport, validateProject, validateRevenueRecognition, netFromInclusiveVat, validateContractTypeFields, projectQuantityTolerancePercent as projectQuantityTolerance, projectContractType, projectCostPlusCeilingMinor, projectCostPlusMargins, COST_KINDS, computeExtractTotals, type ContractType, projectCommitments, type ProjectCommitments, CommitmentOverBudgetError, buildExtractEntry, buildProjectCostEntry, buildRetentionReleaseEntry, projectProfit, validateQuotation, quotationTotals, quotationLineNetMinor, QUOTATION_TRANSITIONS, type Project, type ProjectOperationalStatus, type RevenueRecognitionBasis, type LegacyCustomerReviewDocument, type LegacyCustomerReviewEvidence, type CostKind, type ExtractTotals, type ProjectProfit, type Quotation, type QuotationLine, type QuotationStatus,
+import { computeExtractLines, budgetVarianceReport, validateProject, validateRevenueRecognition, netFromInclusiveVat, validateContractTypeFields, validateCostPlusCeilingChange, projectQuantityTolerancePercent as projectQuantityTolerance, projectContractType, projectCostPlusCeilingMinor, projectCostPlusMargins, COST_KINDS, computeExtractTotals, type ContractType, projectCommitments, type ProjectCommitments, CommitmentOverBudgetError, buildExtractEntry, buildProjectCostEntry, buildRetentionReleaseEntry, projectProfit, validateQuotation, quotationTotals, quotationLineNetMinor, QUOTATION_TRANSITIONS, type Project, type ProjectOperationalStatus, type RevenueRecognitionBasis, type LegacyCustomerReviewDocument, type LegacyCustomerReviewEvidence, type CostKind, type ExtractTotals, type ProjectProfit, type Quotation, type QuotationLine, type QuotationStatus,
   validateBoqItem, boqItemTotal, effectiveContractValue,
   validateSubContract, buildSubCertificateEntry, buildSubPaymentEntry, buildSubRetentionReleaseEntry, buildSubAdvanceEntry,
   validateBond, buildBondIssueEntry, buildBondReleaseEntry, buildBondForfeitEntry, buildDailyWorkSettlementEntry, computeWip, type ExtractLineComputed, type ExtractLineInput, type ProjectBudgetLine, type BudgetVarianceRow,
@@ -3306,7 +3306,8 @@ interface DataState {
   updateBoqItem: (id: number, changes: { code?: string; descriptionAr?: string; unit?: string; qty?: number; unitPriceMinor?: number; estCostMinor?: number }) => BoqItem
   updateBoqProgress: (id: number, progressPercent: number) => void
   removeBoqItem: (id: number) => void
-  addChangeOrder: (args: { projectId: number; titleAr: string; amountMinor: number; date?: string; quantityChange?: { originalBoqItemId: number; qty: number } }) => ChangeOrder
+  /** ceilingChangeToMinor: أمر سقف لعقد cost_plus (المبلغ صفر) — يُطبَّق على المشروع عند الاعتماد (1.0.79). */
+  addChangeOrder: (args: { projectId: number; titleAr: string; amountMinor: number; date?: string; quantityChange?: { originalBoqItemId: number; qty: number }; ceilingChangeToMinor?: number }) => ChangeOrder
   setChangeOrderStatus: (id: number, status: 'approved' | 'invoiced' | 'rejected') => void
   /** دفعة مقدمة من عميل المشروع: نقدية ← 2109 (التزام حتى تنفيذ الأعمال) */
   receiveClientAdvance: (args: { projectId: number; amountMinor: number; treasury: string; date?: string; terminalPayment?: { terminalId: string; providerReference: string; cardLast4?: string }; /** واقعة الضريبة عند القبض ومستندها — إلزامية في السعودية */ taxFact?: ProjectAdvanceTaxFact; /** تأكيد المستخدم قراءة الواقعة الضريبية وتاريخ الاستحقاق */ confirmed?: boolean }) => void
@@ -17862,7 +17863,7 @@ export const useRawDataStore = create<DataState>()(
         const nextGross = updatedItems.length && financialChanged && nextInclusive ? total : (changes.contractGrossMinor !== undefined ? changes.contractGrossMinor : project.contractGrossMinor)
         if (newValue !== project.contractValueMinor || (changes.retentionPercent !== undefined && changes.retentionPercent !== project.retentionPercent)) assertProjectOperationalRunning(project)
         if (hasExtracts && newValue !== project.contractValueMinor) throw new Error('صدرت مستخلصات — لا تغير قيمة العقد مباشرة')
-        if (hasExtracts && contractBasisChanged(project, changes)) throw new Error('صدرت مستخلصات — لا يتغير نوع العقد ولا هوامش/سقف التكلفة + هامش بعد الاستخلص؛ عالج التسوية بامتثال مستند أو أنشئ مشروعاً بديلاً')
+        if (hasExtracts && contractBasisChanged(project, changes)) throw new Error('صدرت مستخلصات — لا يتغير نوع العقد ولا هوامش/سقف التكلفة + هامش بعد الاستخلص مباشرةً؛ ارفع السقف بأمر تغيير (نوع «سقف») ويُطبَّق عند الاعتماد، وعالج الهوامش بامتثال مستند أو مشروع بديل')
         const updated: Project = { ...project, ...changes, contractValueMinor: newValue, ...(nextGross !== undefined ? { contractGrossMinor: nextGross } : {}), boqSections: sections }
         const errors = validateProject(updated)
         errors.push(...validateContractRecognitionFields(updated))
@@ -17887,7 +17888,7 @@ export const useRawDataStore = create<DataState>()(
         if (!project) throw new Error('المشروع غير موجود')
         if ((changes.contractValueMinor !== undefined && changes.contractValueMinor !== project.contractValueMinor) || (changes.retentionPercent !== undefined && changes.retentionPercent !== project.retentionPercent)) assertProjectOperationalRunning(project)
         const hasExtracts = state.projectExtracts.some((e) => e.projectId === id)
-        if (hasExtracts && contractBasisChanged(project, changes)) throw new Error('صدرت مستخلصات — لا يتغير نوع العقد ولا هوامش/سقف التكلفة + هامش بعد الاستخلص؛ عالج التسوية بامتثال مستند أو أنشئ مشروعاً بديلاً')
+        if (hasExtracts && contractBasisChanged(project, changes)) throw new Error('صدرت مستخلصات — لا يتغير نوع العقد ولا هوامش/سقف التكلفة + هامش بعد الاستخلص مباشرةً؛ ارفع السقف بأمر تغيير (نوع «سقف») ويُطبَّق عند الاعتماد، وعالج الهوامش بامتثال مستند أو مشروع بديل')
         if (changes.retentionPercent !== undefined && changes.retentionPercent !== project.retentionPercent && state.projectExtracts.some(row => row.projectId === id && row.isFinal)) throw new Error('صدر مستخلص ختامي — لا تتغير نسبة المحتجز قبل مراجعة إعادة الفتح')
         // ذمم المستخلصات وتوزيع تحصيلاتها يستنتجان العميل من المشروع؛ تغيير الرابط
         // بأثر رجعي ينقل الدين وحده ويترك التحصيل على العميل القديم.
@@ -20531,7 +20532,16 @@ export const useRawDataStore = create<DataState>()(
         assertProjectOperationalRunning(project)
         if (state.projectExtracts.some(row => row.projectId === project.id && row.isFinal)) throw new Error('صدر مستخلص ختامي — راجع إقفال المشروع قبل إضافة أمر تغيير')
         if (!args.titleAr.trim()) throw new Error('عنوان أمر التغيير مطلوب')
-        if (!Number.isSafeInteger(args.amountMinor) || args.amountMinor === 0) throw new Error('قيمة أمر التغيير لا تكون صفراً')
+        const ceilingOrder = args.ceilingChangeToMinor != null
+        if (!Number.isSafeInteger(args.amountMinor) || (args.amountMinor === 0 && !ceilingOrder)) throw new Error('قيمة أمر التغيير لا تكون صفراً')
+        if (ceilingOrder && args.amountMinor !== 0) throw new Error('أمر السقف لا يغيّر قيمة العقد — يكون مبلغه صفراً ويُطبَّق السقف الجديد عند الاعتماد')
+        if (ceilingOrder && args.quantityChange) throw new Error('أمر السقف لا يحمل زيادة كمية — أنشئ أمرين منفصلين')
+        let ceilingChange: ChangeOrder['ceilingChange']
+        if (ceilingOrder) {
+          const errors = validateCostPlusCeilingChange(project, args.ceilingChangeToMinor!)
+          if (errors.length) throw new Error(errors.join(' — '))
+          ceilingChange = { fromMinor: projectCostPlusCeilingMinor(project), toMinor: args.ceilingChangeToMinor! }
+        }
         let quantityChange: ChangeOrder['quantityChange']
         if (args.quantityChange && project.contractType === 'lump_sum') throw new Error('العقد المقطوعي لا تُغيَّر كمياته — سجّل أمر التغيير بالقيمة لنطاق جديد')
         if (args.quantityChange) {
@@ -20551,7 +20561,7 @@ export const useRawDataStore = create<DataState>()(
         const id = nextId(state.changeOrders)
         const order: ChangeOrder = {
           id, projectId: args.projectId, number: `CO-${String(id).padStart(4, '0')}`,
-          titleAr: args.titleAr.trim(), amountMinor: args.amountMinor, ...(quantityChange ? { quantityChange } : {}),
+          titleAr: args.titleAr.trim(), amountMinor: args.amountMinor, ...(quantityChange ? { quantityChange } : {}), ...(ceilingChange ? { ceilingChange } : {}),
           status: 'draft', date, createdAt: localIsoTimestamp(), approvedAt: null,
         }
         set({ changeOrders: [...state.changeOrders, order] })
@@ -20563,9 +20573,35 @@ export const useRawDataStore = create<DataState>()(
         if (!order) throw new Error('أمر التغيير غير موجود')
         if (status === 'approved' || status === 'invoiced') { const project = state.projects.find(p => p.id === order.projectId); if (!project) throw new Error('المشروع غير موجود'); assertProjectOperationalRunning(project) }
         // المسارات: draft→approved|rejected ثم approved→invoiced (فُوتر ضمن مستخلص)
+        if (status === 'invoiced' && order.ceilingChange) throw new Error('أمر السقف لا يُستخلَص — يُطبَّق على المشروع عند الاعتماد ولا يدخل مستخلصاً')
         if (status === 'invoiced') {
           if (order.status !== 'approved') throw new Error('لا يُستخلَص إلا أمر تغيير معتمد')
         } else if (order.status !== 'draft') throw new Error('أمر التغيير محسوم بالفعل')
+        /* 1.0.79 — أمر السقف (cost_plus): يُطبَّق السقف الجديد على المشروع عند الاعتماد فقط، بعد إثبات
+           أن السقف لم يتغير منذ إنشاء الأمر (وإلا فهو متقادم) وأنه لا يهبط تحت ما فُوتر تراكمياً
+           (المستخلصات + فواتير المشروع الإضافية الصافية). لا قيد — السقف حد فوترة لا قيمة عقد. */
+        let ceilingProjectId: number | undefined
+        let ceilingToMinor = 0
+        if (status === 'approved' && order.ceilingChange) {
+          const scoped = getBranchScopedDataState(state)
+          const projects = state.projects.filter(p => p.id === order.projectId)
+          if (projects.length !== 1 || projects[0].status !== 'active' || !scoped.projects.some(p => p.id === order.projectId)) throw new Error('المشروع غير متاح في الفرع الحالي')
+          const ceilingProject = projects[0]
+          assertProjectCustomerBranch(state, ceilingProject)
+          if (state.projectExtracts.some(row => row.projectId === order.projectId && row.isFinal)) throw new Error('صدر مستخلص ختامي — لا يُعدَّل السقف بعد الإقفال')
+          const errors = validateCostPlusCeilingChange(ceilingProject, order.ceilingChange.toMinor)
+          if (errors.length) throw new Error(`أمر السقف متقادم أو غير صالح: ${errors.join(' — ')} — أعد إنشاءه`)
+          if (projectCostPlusCeilingMinor(ceilingProject) !== order.ceilingChange.fromMinor) throw new Error('تغيّر السقف منذ إنشاء أمر السقف — أعد إنشاءه على السقف الحالي')
+          const projectInvoices = state.sales.filter(invoice => invoice.projectId === order.projectId)
+          const invoiceIds = new Set(projectInvoices.map(invoice => invoice.id))
+          assertQuantityCreditBillingBasis(state, order.projectId)
+          const billing = computeProjectBillingGuard({ contractValueMinor: ceilingProject.contractValueMinor, changeOrders: state.changeOrders.filter(row => row.projectId === order.projectId), extracts: state.projectExtracts.filter(row => row.projectId === order.projectId), saleInvoices: projectInvoices, saleReturns: state.saleReturns.filter(row => invoiceIds.has(row.saleId)) })
+          const claimed = state.projectExtracts.filter(row => row.projectId === order.projectId).reduce((a, e) => a + e.totals.grossMinor, 0)
+          if (!Number.isSafeInteger(claimed) || !Number.isSafeInteger(billing.extraInvoicedNetMinor)) throw new Error('قيمة المستخلصات أو الفواتير الإضافية غير آمنة — راجع البيانات')
+          if (order.ceilingChange.toMinor < claimed + billing.extraInvoicedNetMinor) throw new Error(`السقف الجديد (${fmtMinorPlain(order.ceilingChange.toMinor)}) أقل من المستخلصات والفواتير التراكمية (${fmtMinorPlain(claimed + billing.extraInvoicedNetMinor)}) — لا يهبط السقف تحت ما فُوتر`)
+          ceilingProjectId = order.projectId
+          ceilingToMinor = order.ceilingChange.toMinor
+        }
         if (status === 'approved' && state.projectExtracts.some(row => row.projectId === order.projectId && row.isFinal)) throw new Error('صدر مستخلص ختامي — راجع إقفال المشروع قبل اعتماد أمر تغيير')
         // لا يُعتمد تخفيض يهبط بقيمة العقد تحت الأعمال التي فُوترت بالفعل.
         if (status === 'approved' && order.amountMinor < 0) {
@@ -20600,7 +20636,10 @@ export const useRawDataStore = create<DataState>()(
           o.id === id ? { ...o, status, ...(quantityChange ? { quantityChange } : {}), approvedAt: status === 'approved' ? new Date().toISOString() : o.approvedAt } : o)
         const nextBoq = addedItem ? [...state.boqItems, addedItem] : state.boqItems
         assertQuantityChangeLinks(nextBoq.filter(item => item.projectId === order.projectId), nextOrders.filter(row => row.projectId === order.projectId))
-        set({ changeOrders: nextOrders, ...(addedItem ? { boqItems: nextBoq } : {}) })
+        set({
+          changeOrders: nextOrders, ...(addedItem ? { boqItems: nextBoq } : {}),
+          ...(ceilingProjectId != null ? { projects: state.projects.map(p => p.id === ceilingProjectId ? { ...p, costPlusCeilingMinor: ceilingToMinor } : p) } : {}),
+        })
       },
 
       receiveClientAdvance: (args) => {
