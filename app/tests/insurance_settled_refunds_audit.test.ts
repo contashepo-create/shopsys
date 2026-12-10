@@ -138,7 +138,7 @@ it('لا يجمع مطالبتين مكررتين لنفس الزيارة أو �
 
 it('لا تتجاوز عملية الصرف صلاحية خزينة الموظف ولا تغير حساباً مخصصاً قديماً', () => {
   const s = useDataStore.getState()
-  s.addCustomAccount({ code: '2119', nameAr: 'حساب تاريخي', parentCode: '2' })
+  s.addCustomAccount({ code: '2120', nameAr: 'حساب تاريخي', parentCode: '2' })
   const patient = s.addClinicPatient({ nameAr: 'مريض', phone: '', gender: 'male', birthDate: '', medicalHistory: '', notes: '' })
   const provider = s.addInsuranceProvider({ nameAr: 'تأمين', coveragePercent: 70 })
   const visit = s.registerInsuredVisit({ patientId: patient.id, providerId: provider.id, kind: 'checkup', complaint: '', diagnosis: '', treatment: '', feeMinor: 10000, vatPercent: 0 })
@@ -149,7 +149,7 @@ it('لا تتجاوز عملية الصرف صلاحية خزينة الموظف
   const before = useRawDataStore.getState()
   expect(() => s.payInsuranceRefund({ claimId: claim.id, amountMinor: 1000, treasury: '1101', reason: 'صرف' })).toThrow(/غير مسموح/)
   expect(useRawDataStore.getState().journal).toEqual(before.journal)
-  expect(useRawDataStore.getState().customAccounts.find(a => a.code === '2119')?.nameAr).toBe('حساب تاريخي')
+  expect(useRawDataStore.getState().customAccounts.find(a => a.code === '2120')?.nameAr).toBe('حساب تاريخي')
 })
 
 it('لا تُصرف مطالبة فرع آخر من الخزينة الحالية', () => {

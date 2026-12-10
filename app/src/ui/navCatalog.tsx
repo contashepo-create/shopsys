@@ -266,6 +266,7 @@ export const NAV_SECTIONS: NavSection[] = [
       { id: 'treasury', nameAr: 'الخزائن والبنوك', icon: PiggyBank, path: '/accounting/treasury' },
       { id: 'payment-terminals', nameAr: 'ماكينات الدفع', icon: CreditCard, path: '/accounting/payment-terminals' },
       { id: 'assets', nameAr: 'الأصول والإهلاك', icon: TrendingDown, path: '/accounting/assets' },
+      { id: 'ifrs', nameAr: 'IFRS 15/9 — المخصصات وتكاليف العقود', icon: HandCoins, path: '/accounting/ifrs' },
       { id: 'ext-commissions', nameAr: 'العمولات (لي وعليّ)', icon: HandCoins, path: '/accounting/external-commissions' },
       { id: 'opening', nameAr: 'الأرصدة الافتتاحية', icon: Scale, path: '/accounting/opening-balances' },
       { id: 'settlements', nameAr: 'التسويات الشاملة', icon: SlidersHorizontal, path: '/accounting/settlements' },

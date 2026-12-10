@@ -10,7 +10,7 @@ import { PartyQuickPicker } from '../components/KeyboardPickers.tsx'
  */
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
-import { Plus, HardHat, Eye, BookOpenText, Banknote, TrendingUp, Receipt, Hammer, Wallet2, FilePlus2, Printer, HandCoins, Pencil, Trash2, ShoppingCart, Truck, Users2, FileText, FileCheck2 } from 'lucide-react'
+import { Plus, HardHat, Eye, BookOpenText, Banknote, TrendingUp, Receipt, Hammer, Wallet2, FilePlus2, Printer, HandCoins, Pencil, Trash2, ShoppingCart, Truck, Users2, FileText, FileCheck2, FileWarning } from 'lucide-react'
 import { getEffectiveActiveBranch, useDataStore, useRawDataStore } from '../../data/repo.ts'
 import { withInvoiceCommitLock } from '../../data/invoiceCommitLock.ts'
 import { projectExtractFingerprint, ProjectCommitUnconfirmedError, withProjectExtractCommit } from '../../data/projectExtractCommit.ts'
@@ -1438,6 +1438,7 @@ export function ProjectsPage() {
                             )}
                           </>
                         )}
+                        <button onClick={() => navigate(`/accounting/ifrs?tab=onerous&project=${p.id}`)} data-onerous-open={p.id} title="العقد الضعيف وتكاليف العقد (IFRS 15) — مركز الخسارة وتقدير تكلفة الإكمال" className="p-2 rounded-lg text-slate-400 hover:text-amber-600 hover:bg-amber-500/10 transition-all hover:scale-110"><FileWarning className="w-4 h-4" /></button>
                         <button onClick={() => setFsFor(p)} data-final-settlement-open={p.id} title="التسوية الختامية — مسودة للمراجعة، والاعتماد وحده يُقفل المشروع" className="p-2 rounded-lg text-slate-400 hover:text-emerald-600 hover:bg-emerald-500/10 transition-all hover:scale-110"><FileCheck2 className="w-4 h-4" /></button>
                         <button
                           onClick={() => setCommFor(p)}

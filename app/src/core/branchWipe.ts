@@ -62,7 +62,7 @@ export const BRANCH_WIPE_KEY_LABELS: Readonly<Record<string, string>> = {
   sales: 'مبيعات', saleReturns: 'مرتجعات مبيعات', purchases: 'مشتريات', purchaseReturns: 'مرتجعات مشتريات', purchaseOrders: 'أوامر شراء',
   deliveryNotes: 'سندات تسليم', vouchers: 'سندات قبض/صرف', cheques: 'شيكات', custodyFiles: 'ملفات عهدة', custodyTxs: 'حركات عهدة',
   projects: 'مشاريع', projectSurveys: 'حصر مشاريع', projectExtracts: 'مستخلصات', projectExtractDrafts: 'مسودات مستخلصات', projectCosts: 'تكاليف مشاريع',
-  projectBudgets: 'موازنات مشاريع', changeOrders: 'أوامر تغيير', clientAdvances: 'دفعات مقدمة', clientAdvanceRefunds: 'استرداد دفعات', boqItems: 'بنود كميات',
+  projectBudgets: 'موازنات مشاريع', changeOrders: 'أوامر تغيير', clientAdvances: 'دفعات مقدمة', clientAdvanceRefunds: 'استرداد دفعات', eclAdjustments: 'تعديلات المخصص الائتماني', badDebtWriteOffs: 'تخفيض ديون معدومة', contractCostAssets: 'تكاليف عقود', onerousEstimates: 'تقديرات عقود ضعيفة', boqItems: 'بنود كميات',
   subContracts: 'عقود باطن', subCertificates: 'شهادات باطن', subPayments: 'مدفوعات باطن', retentionReleases: 'إفراج محتجز', projectFinalSettlements: 'تسويات ختامية',
   journal: 'قيود اليومية', stockMoves: 'حركات مخزون', stocktakes: 'جرد', wastages: 'هدر', consumptions: 'استهلاك', transfers: 'تحويلات مخزون',
   quotations: 'عروض أسعار', installments: 'أقساط', installmentPlans: 'خطط أقساط', assets: 'أصول', payrollRuns: 'مسير رواتب', payrollSlips: 'مسيرات رواتب',

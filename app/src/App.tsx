@@ -156,6 +156,7 @@ const AppearancePage = lazy(() => import('./ui/pages/AppearancePage.tsx').then((
 const TelegramPage = lazy(() => import('./ui/pages/TelegramPage.tsx').then((module) => ({ default: module.TelegramPage })))
 const AssetsPage = lazy(() => import('./ui/pages/AssetsPage.tsx').then((module) => ({ default: module.AssetsPage })))
 const ExternalCommissionsPage = lazy(() => import('./ui/pages/ExternalCommissionsPage.tsx').then((module) => ({ default: module.ExternalCommissionsPage })))
+const IfrsProvisionsPage = lazy(() => import('./ui/pages/IfrsProvisionsPage.tsx').then((module) => ({ default: module.IfrsProvisionsPage })))
 
 function usePageTitle(): string {
   const { pathname } = useLocation()
@@ -268,6 +269,7 @@ const APP_ROUTES = (<>
 <Route path="/accounting/payment-terminals" element={<PaymentTerminalsPage />} />
 <Route path="/accounting/cheques" element={<ChequesPage />} />
 <Route path="/accounting/assets" element={<AssetsPage />} />
+<Route path="/accounting/ifrs" element={<IfrsProvisionsPage />} />
 <Route path="/accounting/external-commissions" element={<ExternalCommissionsPage />} />
 <Route path="/branches" element={<BranchesPage />} />
 <Route path="/reports" element={<ReportsPage />} />

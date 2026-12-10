@@ -104,6 +104,13 @@ export const VAT_SOURCE_BOXES: Record<SourceType, VatBox> = {
   external_commission: 'input',
   laundry: 'output',
   reversal: 'directional',
+  // 1.0.83 (د4): حركات IFRS 15/9 لا تُرحّل 2102 قطعًا — تصنيف اتجاهي محايد يبقي الجدول حاصرًا
+  ecl_adjustment: 'directional',
+  bad_debt_writeoff: 'directional',
+  onerous_estimate: 'directional',
+  contract_cost: 'directional',
+  contract_cost_amortization: 'directional',
+  contract_cost_writeoff: 'directional',
 }
 
 export const VAT_SOURCE_LABELS: Record<SourceType, string> = {
@@ -184,6 +191,13 @@ export const VAT_SOURCE_LABELS: Record<SourceType, string> = {
   external_commission: 'عمولة لدى الغير',
   laundry: 'مغسلة',
   reversal: 'قيد عاكس',
+  // 1.0.83 (د4)
+  ecl_adjustment: 'تعديل المخصص الائتماني',
+  bad_debt_writeoff: 'تخفيض دين معدوم',
+  onerous_estimate: 'تقدير عقد ضعيف',
+  contract_cost: 'رأسمالة تكلفة عقد',
+  contract_cost_amortization: 'طفو تكلفة عقد',
+  contract_cost_writeoff: 'إعدام تكلفة عقد',
 }
 
 /** القيود البلا مصدر (بيانات خارجية) تُعامل كاليدوية اتجاهياً وتظهر بصف مستقل للمراجعة. */

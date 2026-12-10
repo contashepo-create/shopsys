@@ -81,6 +81,11 @@ import { projectNetQuantityHistory, type ProjectNetQuantityReport } from '../cor
 import { assertAdvanceRecoveryBasis, allocateProjectAdvance, undoProjectAdvanceRecovery, restoredAdvanceVatShare, type ProjectAdvanceAllocation } from '../core/projectAdvanceRecovery.ts'
 import { planAdvanceCredit } from '../core/projectAdvanceCreditPlan.ts'
 import { planProjectAdvanceCreditEntry } from '../core/projectAdvanceCreditEntry.ts'
+import {
+  amortizationDueMinor, buildBadDebtWriteOffLines, buildContractCostAmortizationLines, buildContractCostCapitalizationLines, buildContractCostWriteOffLines, buildEclAdjustmentLines, buildOnerousProvisionLines,
+  CAPITALIZABLE_EXPENSE_ACCOUNTS, eclAdjustmentMinor, eclRequiredMinor, eclShareForDebts, IFRS_ACCOUNTS, onerousPosition, openDebtsFromStatement, pickOldestDebts, revenueBasedDueMinor, straightLineDueMinor, validateEclRates,
+  type AmortizationMethod, type BadDebtWriteOff, type ContractCostAsset, type ContractCostKind, type EclAdjustment, type EclRates, type OnerousEstimate,
+} from '../core/ifrsProvisions.ts'
 import { advanceTaxPortion, buildAdvanceRefundEntry, buildClientAdvanceTaxEntry, buildExtractEntryWithAdvanceTax, isValidAdvanceTaxEvidence, planProjectAdvanceTax, type ProjectAdvanceTaxEvidence, type ProjectAdvanceTaxFact } from '../core/projectAdvanceTax.ts'
 import { validateCommissionParty, buildEarnedAccrualEntry, buildEarnedCollectEntry, buildOwedAccrualEntry, buildOwedPayEntry, type CommissionParty, type CommissionDirection } from '../core/commissions.ts'
 import { validateStaffCommission, buildStaffCommissionAccrual, buildStaffCommissionPayout, buildStaffCommissionCancel, unpaidCommissionsMinor, type StaffCommission, type StaffCommissionSource } from '../core/staffCommissions.ts'
@@ -125,7 +130,7 @@ import { planFefo, applyFefo, isValidExpiryDate, purchaseExpiryGuard, ExpiredSto
 import { validateWastage, buildWastageEntry, wastageTotalMinor } from '../core/wastage.ts'
 import { validateOpening, buildOpeningDeltaEntry, buildCapitalDeclarationEntry, openingKey, OPENING_KIND_LABELS, OPENING_COVERED_SYSTEM_KEYS, type OpeningItemDetail, type OpeningKind } from '../core/openingBalances.ts'
 import { validateSettlement, buildSettlementEntry, settlementVariance, SETTLEMENT_LABELS, type SettlementInput } from '../core/settlement.ts'
-import { customerStatement, supplierStatement, statementBalance, customerUnitDocs, supplierUnitDocs, type StatementRow } from '../core/statements.ts'
+import { agingFromStatement, customerStatement, supplierStatement, statementBalance, customerUnitDocs, supplierUnitDocs, type AgingBuckets, type StatementRow } from '../core/statements.ts'
 import { openCustomerSpecializedDocuments, openSupplierSpecializedDocuments } from '../core/openPartyDocuments.ts'
 import { convertFxToBookMinor, describeFxLeg, validateFxLeg, type FxLeg } from '../core/foreignCurrency.ts'
 import { buildFxConversionEntry, computeFxConversion, fxConversionFlows, fxConversionHistoryIssues, fxHoldingsFromFlows, proportionalFxCost, validateFxConversion, FX_GAIN_ACCOUNT, FX_LOSS_ACCOUNT, type FxConversionDoc, type FxFlow, type FxHolding } from '../core/fxTreasury.ts'
@@ -1952,6 +1957,40 @@ export interface MarketPriceEntry {
   note?: string
 }
 
+/** 1.0.83 (د4): معاينة المخصص الائتماني حتى تاريخ — شرائح كل عميل × النسب = المطلوب، والقائم والتعديل. */
+export interface EclProvisionPreview {
+  asOf: string
+  rates: EclRates
+  rows: { customerId: number; nameAr: string; buckets: AgingBuckets }[]
+  buckets: AgingBuckets
+  requiredMinor: number
+  /** رصيد 1199 الدائن حتى التاريخ. */
+  provisionBalanceMinor: number
+  /** موجب = زيادة المصروف، سالب = عكس، صفر = لا قيد. */
+  adjustmentMinor: number
+}
+
+/** 1.0.83 (د4): مركز العقد الضعيف — الأرقام من الدفتر والتقدير من المالك. */
+export interface OnerousPositionView {
+  projectId: number
+  projectNameAr: string
+  contractType: Project['contractType']
+  costsIncurredMinor: number
+  contractEffectiveMinor: number
+  creditsNetMinor: number
+  completionCostMinor: number
+  expectedRevenueMinor: number
+  expectedCostMinor: number
+  lossMinor: number
+  /** القيمة الدفترية لأصول تكلفة العقد النشطة للمشروع — تُخفَّض أولًا. */
+  unamortizedContractCostMinor: number
+  writeDownMinor: number
+  provisionRequiredMinor: number
+  provisionMinor: number
+  movementMinor: number
+  estimates: OnerousEstimate[]
+}
+
 interface DataState {
   seeded: boolean
   items: Item[]
@@ -2045,6 +2084,12 @@ interface DataState {
   retentionReleases: RetentionRelease[]
   /** 1.0.81 (د3) — التسويات الختامية للمشاريع: مسودة للمراجعة، والاعتماد يُنهي المشروع */
   projectFinalSettlements: ProjectFinalSettlement[]
+  /* ─── 1.0.83 (د4): IFRS 15/9 — نسب المخصص الائتماني (لا ترحيل بلا إدخال المالك) وحركاتها وتكاليف العقود والعقود الضعيفة ─── */
+  eclRates: EclRates | null
+  eclAdjustments: EclAdjustment[]
+  badDebtWriteOffs: BadDebtWriteOff[]
+  contractCostAssets: ContractCostAsset[]
+  onerousEstimates: OnerousEstimate[]
   quotations: Quotation[] // عروض أسعار ومناقصات (طلب المالك)
   /* عمق المقاولات (مقارنة pro-acc — طلب المالك) */
   boqItems: BoqItem[] // جداول الكميات لكل مشروع
@@ -3314,6 +3359,22 @@ interface DataState {
   /** الاعتماد وحده يُقفل المشروع (إن كان جاريًا) ويثبّت لقطة الأرقام — لا قيد جديد. */
   approveFinalSettlement: (projectId: number, expectedFingerprint: string) => ProjectFinalSettlement
   deleteFinalSettlementDraft: (projectId: number) => void
+  /* ─── 1.0.83 (د4): IFRS 15/9 — المخصص الائتماني · تخفيض الديون المعدومة · العقود الضعيفة · تكاليف العقود ─── */
+  /** نسب المصفوفة (0–100 لكل شريحة) — لا ترحيل قبل إدخالها من المالك. */
+  setEclRates: (rates: EclRates) => void
+  getEclProvisionPreview: (asOf?: string) => EclProvisionPreview
+  /** يرحّل التعديل (زيادة أو عكس) بشرط مطابقة المعاينة المعتمدة. */
+  postEclAdjustment: (args: { asOf?: string; expectedAdjustmentMinor: number; note?: string }) => EclAdjustment
+  /** يخفّض دين عميل قائمًا (FIFO الأقدم) ويسدد به الفواتير المفتوحة ويظهر في الكشف. */
+  postBadDebtWriteOff: (args: { customerId: number; amountMinor: number; date?: string; reason: string; evidenceReference: string }) => BadDebtWriteOff
+  getOnerousPosition: (projectId: number, completionCostMinor?: number) => OnerousPositionView
+  postOnerousEstimate: (args: { projectId: number; completionCostMinor: number; date?: string; note: string; evidenceReference?: string }) => OnerousEstimate
+  /** يرأمِل مصروفًا مرحَّلًا (عمولة/تكلفة) إلى أصل تكلفة عقد بطريقة طفو يختارها المالك. */
+  capitalizeContractCost: (args: { kind: ContractCostKind; sourceEntryId: number; amountMinor: number; projectId: number | null; amortization: AmortizationMethod; startDate: string; endDate?: string | null; date?: string; notes?: string }) => ContractCostAsset
+  /** يطفو المستحق التراكمي حتى التاريخ (خط مستقيم أو بنسبة الإيراد) إلى المصروف الأصلي. */
+  amortizeContractCost: (args: { assetId: number; date?: string }) => ContractCostAsset
+  /** يعدم أصل تكلفة عقد (عقد ضعيف) إلى 5122. */
+  writeOffContractCost: (args: { assetId: number; amountMinor?: number; date?: string; reason: string }) => ContractCostAsset
   /** ربحية مشروع محسوبة من مستخلصاته وتكاليفه */
   getProjectProfit: (projectId: number) => ProjectProfit
   /**
@@ -3931,6 +3992,39 @@ function fmtMinorPlain(minor: number): string {
   return (minor / 100).toLocaleString('en-US', { maximumFractionDigits: 2 })
 }
 
+/** 1.0.83 (د4): صلاحية حركات IFRS المالية — صلاحية النشاط نفسها التي تحمي اعتماد التسوية الختامية. */
+function assertIfrsPermission(state: DataState, action: string): void {
+  if (state.currentUserId == null) return
+  const scoped = getBranchScopedDataState(state)
+  const user = scoped.appUsers.find((row) => row.id === state.currentUserId && row.active)
+  if (!user || !effectivePermissionsFor(user, rolesWithOverrides(scoped.roleOverrides, scoped.customRoles, appSetupForState(state).activityId)).has('ops.activity.use')) throw new Error(`لا تملك صلاحية ${action}`)
+}
+
+/** 1.0.83 (د4): تاريخ حركة مالية — ليس في سنة مقفلة. */
+function assertIfrsDate(state: DataState, date: string, label: string): void {
+  const branch = getEffectiveActiveBranch(state)
+  const closed = dateInClosedYear(date, fiscalYearsForBranch(useAppStore.getState().fiscalYears, branch?.id ?? null, Boolean(branch?.isMain)))
+  if (closed) throw new Error(`تاريخ ${label} داخل السنة المالية المقفلة «${closed.nameAr}»`)
+}
+
+/** 1.0.83 (د4): رصيد المخصص الائتماني الدائن (1199) حتى تاريخ من قيود الفرع. */
+function eclProvisionBalanceMinor(journal: readonly JournalEntry[], asOf: string): number {
+  let balance = 0
+  for (const entry of journal) {
+    if (entry.date > asOf || entry.reversedByEntryId != null) continue
+    for (const line of entry.lines) if (line.accountCode === IFRS_ACCOUNTS.creditLossProvision) balance += line.credit - line.debit
+  }
+  return Math.max(0, balance)
+}
+
+/** 1.0.83 (د4): التكاليف المرحَّلة للمشروع من كل مصادرها — نفس مصادر بطاقة الربحية. */
+function projectCostsIncurredMinor(scoped: DataState, projectId: number): number {
+  const direct = scoped.projectCosts.filter((row) => row.projectId === projectId).reduce((sum, row) => sum + (row.lines && row.lines.length > 0 ? row.lines.reduce((n, line) => n + line.netMinor, 0) : row.amountMinor), 0)
+  const payroll = useRawDataStore.getState().getProjectPayrollCosts(projectId).reduce((sum, row) => sum + row.amountMinor, 0)
+  const returns = useRawDataStore.getState().getProjectCostBreakdown(projectId).purchaseReturns.reduce((sum, row) => sum + row.totalMinor, 0)
+  return direct + payroll - returns
+}
+
 function approvalStamp(state: Pick<DataState, 'appUsers' | 'currentUserId'>, approvedBy?: string): { approvedBy: string; requestedBy: string } {
   const requester = state.appUsers.find((u) => u.id === state.currentUserId)?.nameAr ?? 'المالك'
   return { approvedBy: approvedBy ?? requester, requestedBy: requester }
@@ -4136,7 +4230,7 @@ function usedRefCodes(state: Pick<DataState, 'sales' | 'purchases' | 'saleReturn
 
 /** إصدار persist لقاعدة shopsys-data — مصدر وحيد تستورده صفحات النسخ والتليجرام
  *  (9 = أكواد مرجعية للفواتير، 8 = ملفات العهد المتكاملة + استرداد السلف على شهور، 7 = خزائن متعددة + دفع مجزأ) */
-export const DATA_VERSION = 26 // 26: التسوية الختامية للمشاريع — 18: تسجيل الدخول الفعلي + الصرف الداخلي — 19: العروض الترويجية/الباقات — 20: الفروع الحقيقية — 21: استحقاقات مصروفات الشراء ومراكز تكلفة مركبات الأسطول — 22: مراكز التكلفة العامة — 23: بنود المصروف القابلة لإعادة الاستخدام — 24: شجرة وموازنات المراكز العامة — 25: تحويل سداد استحقاقات المصروفات إلى سندات صرف ظاهرة
+export const DATA_VERSION = 27 // 27: حركات IFRS 15/9 (مخصص ائتماني · عقود ضعيفة · تكاليف عقود) — 26: التسوية الختامية للمشاريع — 18: تسجيل الدخول الفعلي + الصرف الداخلي — 19: العروض الترويجية/الباقات — 20: الفروع الحقيقية — 21: استحقاقات مصروفات الشراء ومراكز تكلفة مركبات الأسطول — 22: مراكز التكلفة العامة — 23: بنود المصروف القابلة لإعادة الاستخدام — 24: شجرة وموازنات المراكز العامة — 25: تحويل سداد استحقاقات المصروفات إلى سندات صرف ظاهرة
 
 /**
  * الحارس المركزي للرصيد السالب (طلب المالك):
@@ -4546,6 +4640,7 @@ const BRANCH_STAMP_ID_KEYS = [
   'sales', 'saleReturns', 'purchases', 'purchaseReturns', 'purchaseOrders', 'deliveryNotes',
   'vouchers', 'cheques', 'custodyFiles', 'custodyTxs', 'projects', 'projectDeletionRecords', 'quotationDeletionRecords', 'surveyDeletionRecords', 'projectSurveys', 'projectCloseouts', 'projectExtractDrafts', 'projectExtracts',
   'projectCosts', 'retentionReleases', 'projectFinalSettlements', 'projectBudgets', 'projectTasks', 'changeOrders',
+  'eclAdjustments', 'badDebtWriteOffs', 'contractCostAssets', 'onerousEstimates',
   'clientAdvances', 'clientAdvanceRefunds', 'boqItems', 'subContracts', 'subCertificates', 'subPayments',
   'subAdvances', 'bonds', 'dailyWorkers', 'dailyWorkRecords', 'materialRequisitions',
   'clientSettlements', 'equipment', 'rentalContracts', 'rentalInvoices', 'equipmentCosts',
@@ -5614,6 +5709,11 @@ function calculateOpenClientInvoices(raw: DataState, customerId: number, include
     if (voucher.reversalEntryId || voucher.kind !== 'receipt' || voucher.counterAccountCode !== '1104' || voucher.partyKind !== 'customer' || voucher.partyId !== customerId) continue
     for (const a of voucher.allocations ?? []) settled.set(a.docKey, (settled.get(a.docKey) ?? 0) + a.appliedMinor)
   }
+  // 1.0.83 (د4): تخفيض الدين المعدوم يُطفئ الفواتير المفتوحة بتخصيصه المحفوظ — فلا يبقى دين مُخفَّض مفتوحًا في معالج التحصيل
+  for (const writeOff of state.badDebtWriteOffs) {
+    if (writeOff.customerId !== customerId) continue
+    for (const a of writeOff.allocations) settled.set(a.docKey, (settled.get(a.docKey) ?? 0) + a.appliedMinor)
+  }
   const open: OpenInvoice[] = []
   // الافتتاحي ذمة أقدم من المستندات، ويظهر أيضاً في كشف العميل. تجاهله
   // يجعل الشيك يُسند للمستخلص رغم وجود دين أقدم، ويُظهر المشروع مسدداً خطأً.
@@ -6018,6 +6118,11 @@ export function getBranchScopedDataState(state: DataState): DataState {
   const scopedProjectFinalSettlements = state.projectFinalSettlements.filter(
     (row) => inBranchOrRelated(row, scopedProjectIds.has(row.projectId)),
   )
+  // 1.0.83 (د4): حركات IFRS — بالفرع الختم، أو بارتباط العميل/المشروع
+  const scopedEclAdjustments = state.eclAdjustments.filter((row) => inBranchOrRelated(row, true))
+  const scopedBadDebtWriteOffs = state.badDebtWriteOffs.filter((row) => inBranchOrRelated(row, scopedCustomerIds.has(row.customerId)))
+  const scopedContractCostAssets = state.contractCostAssets.filter((row) => inBranchOrRelated(row, row.projectId == null ? true : scopedProjectIds.has(row.projectId)))
+  const scopedOnerousEstimates = state.onerousEstimates.filter((row) => inBranchOrRelated(row, scopedProjectIds.has(row.projectId)))
   const scopedProjectBudgets = state.projectBudgets.filter(
     (b) => inBranchOrRelated(b, scopedProjectIds.has(b.projectId)),
   )
@@ -6363,6 +6468,10 @@ export function getBranchScopedDataState(state: DataState): DataState {
     projectCosts: scopedProjectCosts,
     retentionReleases: scopedRetentionReleases,
     projectFinalSettlements: scopedProjectFinalSettlements,
+    eclAdjustments: scopedEclAdjustments,
+    badDebtWriteOffs: scopedBadDebtWriteOffs,
+    contractCostAssets: scopedContractCostAssets,
+    onerousEstimates: scopedOnerousEstimates,
     projectBudgets: scopedProjectBudgets,
     projectTasks: scopedProjectTasks,
     changeOrders: scopedChangeOrders,
@@ -7457,6 +7566,9 @@ export const useRawDataStore = create<DataState>()(
             ['projectCosts', 'supplierId', 'suppliers', true],
             ['retentionReleases', 'projectId', 'projects', false],
             ['projectFinalSettlements', 'projectId', 'projects', false],
+            ['contractCostAssets', 'projectId', 'projects', true],
+            ['onerousEstimates', 'projectId', 'projects', false],
+            ['badDebtWriteOffs', 'customerId', 'customers', true],
             ['projectBudgets', 'projectId', 'projects', false],
             ['projectTasks', 'projectId', 'projects', false],
             ['changeOrders', 'projectId', 'projects', false],
@@ -8830,6 +8942,7 @@ export const useRawDataStore = create<DataState>()(
       projectExpenseCategories: [...DEFAULT_PROJECT_EXPENSE_CATEGORIES],
       retentionReleases: [],
       projectFinalSettlements: [],
+      eclRates: null, eclAdjustments: [], badDebtWriteOffs: [], contractCostAssets: [], onerousEstimates: [],
       quotations: [],
       deliveryNotes: [],
       boqItems: [],
@@ -13073,12 +13186,19 @@ export const useRawDataStore = create<DataState>()(
           staff_commission: 'استحقاق عمولة موظف له سجل بدورة حياة — ألغِ العمولة من شاشة عمولات الموظفين',
           staff_commission_payout: 'صرف عمولة موظف مسجل في سجلها — استرده بسند قبض إن لزم لا بعكس القيد',
           staff_commission_cancel: 'قيد إلغاء عمولة — لا يُعكس؛ سجّل عمولة جديدة إن لزم',
+          // 1.0.83 (د4): حركات IFRS لها سجلاتها — التصحيح من السجل لا بعكس القيد
+          ecl_adjustment: 'تعديل مخصص ائتماني له سجل يثبت لقطة الشرائح والنسب — صحّح النسب ثم رحّل تعديلًا جديدًا يعكس الفارق تلقائيًا',
+          bad_debt_writeoff: 'تخفيض دين معدوم أسدد به فواتير العميل المفتوحة — لا يُعكس؛ صحّحه بسند قبض موثق من صفحة العميل',
+          onerous_estimate: 'تقدير عقد ضعيف له سجل — سجّل تقديرًا جديدًا (خسارة أقل تخفّض المخصص بالفارق) لا بعكس القيد',
+          contract_cost_amortization: 'طفو تكلفة عقد مربوط بأصل التكلفة — صحّحه من سجل تكاليف العقود لا بعكس القيد',
+          contract_cost_writeoff: 'إعدام تكلفة عقد مربوط بأصل التكلفة — صحّحه من سجل تكاليف العقود لا بعكس القيد',
         }
         const guardMsg = guarded[original.sourceType]
         if (guardMsg) throw new Error(`لا يُعكس هذا القيد مباشرة: ${guardMsg}`)
         // قائمة السماح المغلقة: أي sourceType جديد مستقبلاً يُحجب تلقائياً حتى
         // يُقرر مساره التصحيحي — يستحيل تكرار ثغرة «نوع جديد نسيناه في القائمة»
-        const reversible = new Set<JournalEntry['sourceType']>(['manual', 'receipt_voucher', 'payment_voucher', 'insured_sale', 'reversal'])
+        // 1.0.83 (د4): رأسمالة تكلفة عقد تُعكس فقط ما لم يُطفأ منها شيء — ويُغلق الأصل مع قيده (أدناه)
+        const reversible = new Set<JournalEntry['sourceType']>(['manual', 'receipt_voucher', 'payment_voucher', 'insured_sale', 'reversal', 'contract_cost'])
         if (!reversible.has(original.sourceType)) {
           throw new Error('هذا القيد وُلد من مستند له دفتر مساعد — صححه من مستنده الأصلي (مرتجع/استرداد/تسوية) لا بعكس القيد')
         }
@@ -13114,6 +13234,15 @@ export const useRawDataStore = create<DataState>()(
           if (state.vehicleCostEntries.some((entry) => entry.journalEntryId === original.id)) {
             throw new Error('لا يُعكس هذا القيد مباشرة: مرتبط بمركز تكلفة مركبة — صححه من مستند المصروف/الصيانة')
           }
+        }
+        // 1.0.83 (د4): عكس رأسمالة تكلفة عقد يغلق أصل التكلفة مع قيده — وإلا بقي الأصل نشطًا يُطفأ من مصروف أُعيد أصلًا
+        let updatedContractCostAssets = state.contractCostAssets
+        if (original.sourceType === 'contract_cost') {
+          const asset = state.contractCostAssets.find((row) => row.id === original.sourceId && row.journalEntryId === original.id)
+          if (!asset) throw new Error('أصل تكلفة العقد المرتبط بهذا القيد غير موجود — لا يُعكس منفردًا')
+          if (asset.amortizations.length > 0 || asset.writtenOffMinor > 0 || asset.amortizedMinor > 0) throw new Error('لا يُعكس قيد رأسمالة طُفئ منه شيء أو أُعدم جزء منه — صحّح الفرق بقيد يدوي موثق')
+          assertIfrsPermission(state, 'إلغاء رأسمالة تكلفة عقد')
+          updatedContractCostAssets = state.contractCostAssets.map((row) => row.id === asset.id ? { ...row, status: 'reversed' as const } : row)
         }
         // G10: قيد بيع بتغطية تأمينية — عكسه المحاسبي وحده يترك المخزون مخصوماً
         // والمطالبة مفتوحة (تُحصَّل عن بيع أُلغي!): نرجع البضاعة ونغلق المطالبة معاً
@@ -13212,6 +13341,7 @@ export const useRawDataStore = create<DataState>()(
           items: updatedItems,
           batches: updatedBatches,
           serials: updatedSerials,
+          contractCostAssets: updatedContractCostAssets,
           insuranceClaims: insuredReversalClaimId == null ? updatedClaims : updatedClaims.map(claim => claim.id === insuredReversalClaimId ? { ...claim, saleReversal: { journalEntryId: newId, shift: insuredReversalShift! } } : claim),
         })
         return reversal
@@ -20536,6 +20666,263 @@ export const useRawDataStore = create<DataState>()(
         if (settlement.status !== 'draft') throw new Error('التسوية الختامية معتمدة — لا تُحذف')
         set({ projectFinalSettlements: raw.projectFinalSettlements.filter((row) => row.id !== settlement.id) } as Partial<DataState>)
       },
+
+      /* ─── 1.0.83 (د4): IFRS 15/9 — كل حركة قيد واحد موثق بالدليل الذي أنشأها؛ لا ترحيل بلا موافقة المالك ─── */
+      setEclRates: (rates) => {
+        const state = get()
+        if (!validateEclRates(rates)) throw new Error('نسب المخصص الائتماني أعداد صحيحة من 0 إلى 100 لكل شريحة')
+        assertIfrsPermission(get(), 'تعديل نسب المخصص الائتماني')
+        const now = new Date().toISOString(), by = activeUserName(state)
+        set({ eclRates: { current: rates.current, d31_60: rates.d31_60, d61_90: rates.d61_90, over90: rates.over90 }, auditLog: appendAudit(state.auditLog, [{ at: now, user: by, kind: 'ops', title: `تعديل نسب المخصص الائتماني المتوقع: ${rates.current}٪ · ${rates.d31_60}٪ · ${rates.d61_90}٪ · ${rates.over90}٪ (0–30 · 31–60 · 61–90 · +90)` }]) } as Partial<DataState>)
+      },
+      getEclProvisionPreview: (asOf) => {
+        const state = get(), scoped = getBranchScopedDataState(state)
+        const rates = state.eclRates
+        if (!rates || !validateEclRates(rates)) throw new Error('نسب المخصص الائتماني غير محددة — أدخلها أولًا؛ لا يُرحَّل مخصص بلا نسب من المالك')
+        const day = asOf ?? todayLocalIso()
+        if (!isValidExpiryDate(day) || day > todayLocalIso()) throw new Error('تاريخ المعاينة غير صالح أو في المستقبل')
+        const rows = scoped.customers.map((customer) => ({ customerId: customer.id, nameAr: customer.nameAr, buckets: agingFromStatement(get().getCustomerStatementRows(customer.id).filter((row) => row.date.slice(0, 10) <= day), day) }))
+        const buckets: AgingBuckets = rows.reduce((acc, row) => ({ currentMinor: acc.currentMinor + row.buckets.currentMinor, d31_60Minor: acc.d31_60Minor + row.buckets.d31_60Minor, d61_90Minor: acc.d61_90Minor + row.buckets.d61_90Minor, over90Minor: acc.over90Minor + row.buckets.over90Minor, totalMinor: acc.totalMinor + row.buckets.totalMinor }), { currentMinor: 0, d31_60Minor: 0, d61_90Minor: 0, over90Minor: 0, totalMinor: 0 })
+        const requiredMinor = eclRequiredMinor(buckets, rates)
+        const provisionBalanceMinor = eclProvisionBalanceMinor(scoped.journal, day)
+        return { asOf: day, rates, rows, buckets, requiredMinor, provisionBalanceMinor, adjustmentMinor: eclAdjustmentMinor(requiredMinor, provisionBalanceMinor) }
+      },
+      postEclAdjustment: (args) => {
+        const state = get()
+        assertIfrsPermission(state, 'ترحيل تعديل المخصص الائتماني')
+        const preview = get().getEclProvisionPreview(args.asOf)
+        assertIfrsDate(state, preview.asOf, 'التعديل')
+        if (preview.adjustmentMinor !== args.expectedAdjustmentMinor) throw new Error('تغيّرت أعمار الذمم أو رصيد المخصص منذ المعاينة — أعد المعاينة ثم اعتمد التعديل')
+        if (preview.adjustmentMinor === 0) throw new Error('لا تعديل — رصيد المخصص يطابق المطلوب حتى التاريخ')
+        const date = preview.asOf, note = (args.note ?? '').trim()
+        const last = state.eclAdjustments.reduce((max, row) => (row.date > max ? row.date : max), '')
+        if (last && date < last) throw new Error(`تاريخ التعديل يسبق آخر تعديل (${last}) — راجع التسلسل`)
+        const lines = buildEclAdjustmentLines(preview.adjustmentMinor)
+        const entryId = nextId(state.journal, state.idFloors?.journal ?? 0)
+        const id = nextId(state.eclAdjustments), number = `ECL-${String(id).padStart(4, '0')}`
+        const now = localIsoTimestamp(), by = activeUserName(state)
+        const entry: JournalEntry = {
+          id: entryId, entryNumber: entryId, date, description: `تعديل المخصص الائتماني المتوقع ${number} حتى ${date} — ${preview.adjustmentMinor > 0 ? 'زيادة' : 'عكس'} ${Math.abs(preview.adjustmentMinor)}`,
+          sourceType: 'ecl_adjustment', sourceId: id, sourceCollection: 'eclAdjustments', lines,
+          createdBy: by, createdAt: now, reversedByEntryId: null, reversesEntryId: null,
+        }
+        const doc: EclAdjustment = { id, number, date, asOf: preview.asOf, rates: preview.rates, buckets: preview.buckets, requiredMinor: preview.requiredMinor, previousMinor: preview.provisionBalanceMinor, adjustmentMinor: preview.adjustmentMinor, journalEntryId: entryId, note, createdAt: now, ...approvalStamp(state) }
+        set({ eclAdjustments: [...state.eclAdjustments, doc], journal: [...state.journal, entry], auditLog: appendAudit(state.auditLog, [{ at: now, user: by, kind: 'ops', title: `تعديل مخصص ائتماني ${number} حتى ${date}: المطلوب ${preview.requiredMinor} · القائم ${preview.provisionBalanceMinor} · ${preview.adjustmentMinor > 0 ? 'زيادة' : 'عكس'} ${Math.abs(preview.adjustmentMinor)}${note ? ` — ${note}` : ''}` }]) } as Partial<DataState>)
+        return doc
+      },
+      postBadDebtWriteOff: (args) => {
+        const state = get(), scoped = getBranchScopedDataState(state)
+        assertIfrsPermission(state, 'تخفيض الديون المعدومة')
+        const rates = state.eclRates
+        if (!rates || !validateEclRates(rates)) throw new Error('نسب المخصص الائتماني غير محددة — أدخلها أولًا قبل تخفيض أي دين')
+        const customer = scoped.customers.find((row) => row.id === args.customerId)
+        if (!customer) throw new Error('العميل غير موجود في هذا الفرع')
+        const now = localIsoTimestamp(), date = args.date ?? now.slice(0, 10)
+        if (!isValidExpiryDate(date) || date > now.slice(0, 10)) throw new Error('تاريخ التخفيض غير صالح أو في المستقبل')
+        assertIfrsDate(state, date, 'التخفيض')
+        const reason = args.reason.trim(), evidenceReference = args.evidenceReference.trim()
+        if (!reason || !evidenceReference) throw new Error('سبب التخفيض ومرجع المستند (قرار/حكم/محضر) إلزاميان')
+        if (!Number.isSafeInteger(args.amountMinor) || args.amountMinor <= 0) throw new Error('مبلغ التخفيض غير صالح')
+        const rows = get().getCustomerStatementRows(customer.id).filter((row) => row.date.slice(0, 10) <= date)
+        const debts = openDebtsFromStatement(rows)
+        const outstanding = debts.reduce((sum, debt) => sum + debt.remaining, 0)
+        if (args.amountMinor > outstanding) throw new Error(`التخفيض يتجاوز دين العميل القائم حتى التاريخ (${outstanding})`)
+        const picked = pickOldestDebts(debts, args.amountMinor)
+        const provisionShareMinor = eclShareForDebts(picked, date, rates, eclProvisionBalanceMinor(scoped.journal, date))
+        // الفواتير المفتوحة تُسدد بالأقدم حتى يبقى دفتر التحصيل مطابقًا للكشف
+        const allocations: { docKey: string; appliedMinor: number }[] = []
+        let left = args.amountMinor
+        for (const invoice of [...calculateOpenClientInvoices(state, customer.id)].sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0))) {
+          if (left <= 0) break
+          const openMinor = invoice.dueMinor - invoice.settledMinor
+          if (openMinor <= 0) continue
+          const take = Math.min(openMinor, left)
+          allocations.push({ docKey: invoice.docKey, appliedMinor: take })
+          left -= take
+        }
+        // سطر 1104 يحمل العميل فيدخل كشفه من الدفتر (AUDIT-011) — فلا ينفصل الحساب المراقب عن مجموع الأرصدة
+        const lines = buildBadDebtWriteOffLines({ amountMinor: args.amountMinor, provisionShareMinor })
+          .map((line) => line.accountCode === '1104' ? { ...line, partyKind: 'customer' as const, partyId: customer.id } : line)
+        const entryId = nextId(state.journal, state.idFloors?.journal ?? 0)
+        const id = nextId(state.badDebtWriteOffs), number = `BDW-${String(id).padStart(4, '0')}`
+        const entry: JournalEntry = {
+          id: entryId, entryNumber: entryId, date, description: `تخفيض دين معدوم ${number} — ${customer.nameAr}: ${args.amountMinor} (من المخصص ${provisionShareMinor})`,
+          sourceType: 'bad_debt_writeoff', sourceId: id, sourceCollection: 'badDebtWriteOffs', lines,
+          createdBy: activeUserName(state), createdAt: now, reversedByEntryId: null, reversesEntryId: null,
+        }
+        const doc: BadDebtWriteOff = { id, number, customerId: customer.id, date, amountMinor: args.amountMinor, provisionShareMinor, expenseMinor: args.amountMinor - provisionShareMinor, reason, evidenceReference, allocations, journalEntryId: entryId, createdAt: now, ...approvalStamp(state) }
+        set({ badDebtWriteOffs: [...state.badDebtWriteOffs, doc], journal: [...state.journal, entry], auditLog: appendAudit(state.auditLog, [{ at: now, user: activeUserName(state), kind: 'ops', title: `تخفيض دين معدوم ${number} لـ«${customer.nameAr}» — ${args.amountMinor} (مخصص ${provisionShareMinor} · مصروف ${args.amountMinor - provisionShareMinor}) — ${reason}` }]) } as Partial<DataState>)
+        return doc
+      },
+      getOnerousPosition: (projectId, completionCostMinor) => {
+        const raw = get(), scoped = getBranchScopedDataState(raw)
+        const project = scoped.projects.find((row) => row.id === projectId)
+        if (!project) throw new Error('المشروع غير موجود في هذا الفرع')
+        assertProjectCustomerBranch(raw, project)
+        const snapshot = finalSettlementView(raw, project, () => {}).snapshot
+        const costsIncurredMinor = projectCostsIncurredMinor(scoped, projectId)
+        const estimates = scoped.onerousEstimates.filter((row) => row.projectId === projectId)
+        const provisionMinor = estimates.reduce((sum, row) => sum + row.movementMinor, 0)
+        // IFRS 15 §65: الخسارة تُطفئ أولًا أصل تكلفة العقد غير المطفأ للمشروع، والمخصص للباقي فقط
+        const contractCostAssets = scoped.contractCostAssets.filter((row) => row.projectId === projectId && row.status === 'active')
+        const unamortizedContractCostMinor = contractCostAssets.reduce((sum, row) => sum + row.amountMinor - row.amortizedMinor - row.writtenOffMinor, 0)
+        const completion = completionCostMinor ?? estimates.at(-1)?.completionCostMinor ?? 0
+        if (!Number.isSafeInteger(completion) || completion < 0) throw new Error('تقدير تكلفة الإكمال غير صالح')
+        // عقد تكلفة + هامش: الإيراد يتبع التكلفة بهامش الفئة — يُقدَّر بهامش المتحقق حتى الآن وبحدود السقف؛
+        // العقد الآخر: الإيراد = العقد الفعلي − صافي الإشعارات الدائنة.
+        const creditsNetMinor = scoped.projectExtracts.filter((row) => row.projectId === projectId).reduce((sum, row) => sum + (row.refundedMinor ?? 0) - (row.refundedTaxMinor ?? 0), 0)
+        const expectedCostMinor = costsIncurredMinor + completion
+        let expectedRevenueMinor: number
+        if (projectContractType(project) === 'cost_plus') {
+          const cap = projectCostPlusCeilingMinor(project)
+          const marginRatio = costsIncurredMinor > 0 ? snapshot.executedNetMinor / costsIncurredMinor : null
+          expectedRevenueMinor = marginRatio == null ? snapshot.contractEffectiveMinor : Math.round(expectedCostMinor * marginRatio)
+          if (cap != null && expectedRevenueMinor > cap) expectedRevenueMinor = cap
+        } else expectedRevenueMinor = Math.max(0, snapshot.contractEffectiveMinor - creditsNetMinor)
+        const { lossMinor } = onerousPosition({ expectedRevenueMinor, expectedCostMinor, provisionMinor })
+        const writeDownMinor = Math.min(unamortizedContractCostMinor, lossMinor)
+        const provisionRequiredMinor = lossMinor - writeDownMinor
+        // حركة المخصص = المطلوب بعد تخفيض الأصول − القائم؛ والأصول المخفَّضة لا تُستعاد إن صار العقد رابحًا (§66)
+        const movementMinor = provisionRequiredMinor - provisionMinor
+        return { projectId, projectNameAr: project.nameAr, contractType: projectContractType(project), costsIncurredMinor, contractEffectiveMinor: snapshot.contractEffectiveMinor, creditsNetMinor, completionCostMinor: completion, expectedRevenueMinor, expectedCostMinor, lossMinor, unamortizedContractCostMinor, writeDownMinor, provisionRequiredMinor, provisionMinor, movementMinor, estimates }
+      },
+      postOnerousEstimate: (args) => {
+        const state = get(), scoped = getBranchScopedDataState(state)
+        assertIfrsPermission(state, 'تقدير العقد الضعيف')
+        const now = localIsoTimestamp(), date = args.date ?? now.slice(0, 10)
+        if (!isValidExpiryDate(date) || date > now.slice(0, 10)) throw new Error('تاريخ التقدير غير صالح أو في المستقبل')
+        assertIfrsDate(state, date, 'التقدير')
+        const view = get().getOnerousPosition(args.projectId, args.completionCostMinor)
+        const note = args.note.trim(), evidenceReference = (args.evidenceReference ?? '').trim()
+        if (!note) throw new Error('ملاحظة التقدير (أساس تكلفة الإكمال) إلزامية')
+        const last = view.estimates.reduce((max, row) => (row.date > max ? row.date : max), '')
+        if (last && date < last) throw new Error(`تاريخ التقدير يسبق آخر تقدير (${last}) — راجع التسلسل`)
+        const id = nextId(state.onerousEstimates)
+        let journal = state.journal
+        let contractCostAssets = state.contractCostAssets
+        const writeOffEntryIds: number[] = []
+        // §65: تخفيض أصول تكلفة العقد أولًا (5122 مقابل 1115/1116) — بالأقدم أولًا — والمخصص للباقي
+        let toWriteDown = view.writeDownMinor
+        for (const asset of scoped.contractCostAssets.filter((row) => row.projectId === args.projectId && row.status === 'active').sort((a, b) => a.id - b.id)) {
+          if (toWriteDown <= 0) break
+          const carrying = asset.amountMinor - asset.amortizedMinor - asset.writtenOffMinor
+          const amount = Math.min(carrying, toWriteDown)
+          if (amount <= 0) continue
+          const writeOffEntryId = nextId(journal, state.idFloors?.journal ?? 0)
+          const writeOffEntry: JournalEntry = { id: writeOffEntryId, entryNumber: writeOffEntryId, date, description: `تخفيض تكلفة عقد ${asset.number} ضمن خسارة العقد الضعيف — ${amount}`, sourceType: 'contract_cost_writeoff', sourceId: asset.id, sourceCollection: 'contractCostAssets', lines: buildContractCostWriteOffLines({ kind: asset.kind, amountMinor: amount }), createdBy: activeUserName(state), createdAt: now, reversedByEntryId: null, reversesEntryId: null }
+          journal = [...journal, writeOffEntry]
+          const writtenOffMinor = asset.writtenOffMinor + amount
+          contractCostAssets = contractCostAssets.map((row) => row.id === asset.id ? { ...row, writtenOffMinor, status: writtenOffMinor + row.amortizedMinor >= row.amountMinor ? 'fully_amortized' as const : 'active' as const, writeOffs: [...row.writeOffs, { id: row.writeOffs.length + 1, date, amountMinor: amount, journalEntryId: writeOffEntryId, reason: `خسارة العقد الضعيف — التقدير #${id}` }] } : row)
+          writeOffEntryIds.push(writeOffEntryId)
+          toWriteDown -= amount
+        }
+        let entryId: number | null = null
+        if (view.movementMinor !== 0) {
+          entryId = nextId(journal, state.idFloors?.journal ?? 0)
+          journal = [...journal, { id: entryId, entryNumber: entryId, date, description: `تقدير عقد ضعيف لمشروع «${view.projectNameAr}»: خسارة ${view.lossMinor} · ${view.movementMinor > 0 ? 'زيادة' : 'تخفيض'} المخصص ${Math.abs(view.movementMinor)}`, sourceType: 'onerous_estimate', sourceId: id, sourceCollection: 'onerousEstimates', lines: buildOnerousProvisionLines(view.movementMinor, view.projectNameAr), createdBy: activeUserName(state), createdAt: now, reversedByEntryId: null, reversesEntryId: null } satisfies JournalEntry]
+        }
+        const doc: OnerousEstimate = { id, projectId: args.projectId, date, completionCostMinor: args.completionCostMinor, costsIncurredMinor: view.costsIncurredMinor, expectedRevenueMinor: view.expectedRevenueMinor, expectedCostMinor: view.expectedCostMinor, lossMinor: view.lossMinor, contractCostWrittenOffMinor: view.writeDownMinor, contractCostWriteOffEntryIds: writeOffEntryIds, previousProvisionMinor: view.provisionMinor, movementMinor: view.movementMinor, journalEntryId: entryId, note, evidenceReference, createdAt: now, ...approvalStamp(state) }
+        set({ onerousEstimates: [...state.onerousEstimates, doc], journal, contractCostAssets, auditLog: appendAudit(state.auditLog, [{ at: now, user: activeUserName(state), kind: 'ops', title: `تقدير عقد ضعيف لمشروع «${view.projectNameAr}»: التكلفة المتوقعة ${view.expectedCostMinor} · الإيراد المتوقع ${view.expectedRevenueMinor} · الخسارة ${view.lossMinor} · تخفيض أصول التكلفة ${view.writeDownMinor} · حركة المخصص ${view.movementMinor} — ${note}` }]) } as Partial<DataState>)
+        return doc
+      },
+      capitalizeContractCost: (args) => {
+        const state = get(), scoped = getBranchScopedDataState(state)
+        assertIfrsPermission(state, 'رأسمالة تكاليف العقود')
+        const project = args.projectId == null ? null : scoped.projects.find((row) => row.id === args.projectId)
+        if (args.projectId != null && !project) throw new Error('المشروع غير موجود في هذا الفرع')
+        if (project) assertProjectCustomerBranch(state, project)
+        const now = localIsoTimestamp(), date = args.date ?? now.slice(0, 10)
+        if (!isValidExpiryDate(date) || date > now.slice(0, 10)) throw new Error('تاريخ الرأسمالة غير صالح أو في المستقبل')
+        assertIfrsDate(state, date, 'الرأسمالة')
+        if (!Number.isSafeInteger(args.amountMinor) || args.amountMinor <= 0) throw new Error('مبلغ تكلفة العقد غير صالح')
+        const source = scoped.journal.find((row) => row.id === args.sourceEntryId)
+        if (!source) throw new Error('قيد المصدر غير موجود في هذا الفرع')
+        if (source.reversedByEntryId != null || source.reversesEntryId != null) throw new Error('قيد المصدر معكوس أو عاكس — لا تُرأمَل منه تكلفة')
+        if (args.amortization !== 'straight_line' && args.amortization !== 'revenue') throw new Error('طريقة الطفو غير صالحة')
+        if (date < source.date) throw new Error('تاريخ الرأسمالة يسبق قيد المصدر — راجع التسلسل')
+        // سطر المصروف القابل من القيد: المتاح = مدين − دائن على الحساب − ما رُأمِل سلفًا من السطر نفسه
+        const perAccount = new Map<string, number>()
+        for (const line of source.lines) if (CAPITALIZABLE_EXPENSE_ACCOUNTS.has(line.accountCode)) perAccount.set(line.accountCode, (perAccount.get(line.accountCode) ?? 0) + line.debit - line.credit)
+        const capitalized = new Map<string, number>()
+        for (const asset of scoped.contractCostAssets.filter((row) => row.sourceEntryId === source.id && row.status !== 'reversed')) capitalized.set(asset.expenseAccountCode, (capitalized.get(asset.expenseAccountCode) ?? 0) + asset.amountMinor)
+        const expenseAccountCode = [...perAccount.entries()].filter(([code, available]) => available - (capitalized.get(code) ?? 0) >= args.amountMinor).map(([code]) => code)[0]
+        if (!expenseAccountCode) {
+          const available = [...perAccount.entries()].map(([code, value]) => `${code}: ${value - (capitalized.get(code) ?? 0)}`).join('، ') || 'لا سطر مصروف قابل للرأسمالة في القيد'
+          throw new Error(`المبلغ يتجاوز المتاح للرأسمالة من قيد المصدر (${available})`)
+        }
+        if (args.amortization === 'straight_line') {
+          if (!args.endDate || !isValidExpiryDate(args.startDate) || !isValidExpiryDate(args.endDate) || args.endDate < args.startDate) throw new Error('الطفو خطًا مستقيمًا يشترط بداية ونهاية صحيحتين للمدة')
+          if (args.startDate < source.date) throw new Error('بداية مدة الطفو تسبق قيد المصدر')
+        } else if (!project) throw new Error('الطفو بنسبة الإيراد يشترط مشروعًا للعقد')
+        const lines = buildContractCostCapitalizationLines({ kind: args.kind, amountMinor: args.amountMinor, expenseAccountCode })
+        const entryId = nextId(state.journal, state.idFloors?.journal ?? 0)
+        const id = nextId(state.contractCostAssets), number = `CCA-${String(id).padStart(4, '0')}`
+        const entry: JournalEntry = { id: entryId, entryNumber: entryId, date, description: `رأسمالة ${args.kind === 'obtain' ? 'تكلفة الحصول على عقد' : 'تكلفة الوفاء بعقد'} ${number}${project ? ` — ${project.nameAr}` : ''}`, sourceType: 'contract_cost', sourceId: id, sourceCollection: 'contractCostAssets', lines, createdBy: activeUserName(state), createdAt: now, reversedByEntryId: null, reversesEntryId: null }
+        const doc: ContractCostAsset = { id, number, kind: args.kind, projectId: args.projectId, date, sourceEntryId: source.id, expenseAccountCode, amountMinor: args.amountMinor, amortization: args.amortization, startDate: args.startDate, endDate: args.endDate ?? null, amortizedMinor: 0, writtenOffMinor: 0, journalEntryId: entryId, status: 'active', notes: (args.notes ?? '').trim(), amortizations: [], writeOffs: [], createdAt: now, ...approvalStamp(state) }
+        set({ contractCostAssets: [...state.contractCostAssets, doc], journal: [...state.journal, entry], auditLog: appendAudit(state.auditLog, [{ at: now, user: activeUserName(state), kind: 'ops', title: `رأسمالة تكلفة عقد ${number} (${args.kind === 'obtain' ? 'حصول' : 'وفاء'}) — ${args.amountMinor} من ${expenseAccountCode} · طفو ${args.amortization === 'straight_line' ? 'خط مستقيم' : 'بنسبة الإيراد'}` }]) } as Partial<DataState>)
+        return doc
+      },
+      amortizeContractCost: (args) => {
+        const state = get(), scoped = getBranchScopedDataState(state)
+        assertIfrsPermission(state, 'طفو تكاليف العقود')
+        const asset = scoped.contractCostAssets.find((row) => row.id === args.assetId)
+        if (!asset) throw new Error('أصل تكلفة العقد غير موجود في هذا الفرع')
+        if (asset.status !== 'active') throw new Error('أصل تكلفة العقد غير نشط (مطفأ بالكامل أو مُعدَم)')
+        const now = localIsoTimestamp(), date = args.date ?? now.slice(0, 10)
+        if (!isValidExpiryDate(date) || date > now.slice(0, 10)) throw new Error('تاريخ الطفو غير صالح أو في المستقبل')
+        assertIfrsDate(state, date, 'الطفو')
+        if (date < asset.date) throw new Error('تاريخ الطفو يسبق رأسمالة الأصل')
+        const last = asset.amortizations.reduce((max, row) => (row.date > max ? row.date : max), '')
+        if (last && date < last) throw new Error(`تاريخ الطفو يسبق آخر طفو (${last}) — راجع التسلسل`)
+        let cumulative: number, basis: string
+        if (asset.amortization === 'straight_line') {
+          cumulative = straightLineDueMinor({ amountMinor: asset.amountMinor, startDate: asset.startDate, endDate: asset.endDate!, asOf: date })
+          basis = `خط مستقيم ${asset.startDate} ← ${asset.endDate}`
+        } else {
+          const project = scoped.projects.find((row) => row.id === asset.projectId)
+          if (!project) throw new Error('مشروع العقد غير موجود في هذا الفرع')
+          assertProjectCustomerBranch(state, project)
+          const snapshot = finalSettlementView(get(), project, () => {}).snapshot
+          cumulative = revenueBasedDueMinor({ amountMinor: asset.amountMinor, recognizedRevenueMinor: snapshot.executedNetMinor, contractRevenueMinor: snapshot.contractEffectiveMinor })
+          basis = `بنسبة الإيراد المعترف به ${snapshot.executedNetMinor} ÷ ${snapshot.contractEffectiveMinor}`
+        }
+        const amount = amortizationDueMinor(cumulative, asset)
+        if (amount <= 0) throw new Error('لا طفو مستحق حتى هذا التاريخ — المستحق التراكمي طُفئ سلفًا')
+        const lines = buildContractCostAmortizationLines({ kind: asset.kind, amountMinor: amount, expenseAccountCode: asset.expenseAccountCode })
+        const entryId = nextId(state.journal, state.idFloors?.journal ?? 0)
+        const entry: JournalEntry = { id: entryId, entryNumber: entryId, date, description: `طفو تكلفة عقد ${asset.number} — ${amount} إلى ${asset.expenseAccountCode}`, sourceType: 'contract_cost_amortization', sourceId: asset.id, sourceCollection: 'contractCostAssets', lines, createdBy: activeUserName(state), createdAt: now, reversedByEntryId: null, reversesEntryId: null }
+        const amortizedMinor = asset.amortizedMinor + amount
+        const status = amortizedMinor + asset.writtenOffMinor >= asset.amountMinor ? 'fully_amortized' : 'active'
+        const updated: ContractCostAsset = { ...asset, amortizedMinor, status, amortizations: [...asset.amortizations, { id: nextId(asset.amortizations), date, amountMinor: amount, journalEntryId: entryId, basis }] }
+        set({ contractCostAssets: state.contractCostAssets.map((row) => (row.id === asset.id ? updated : row)), journal: [...state.journal, entry], auditLog: appendAudit(state.auditLog, [{ at: now, user: activeUserName(state), kind: 'ops', title: `طفو تكلفة عقد ${asset.number}: ${amount} (${basis})` }]) } as Partial<DataState>)
+        return updated
+      },
+      writeOffContractCost: (args) => {
+        const state = get(), scoped = getBranchScopedDataState(state)
+        assertIfrsPermission(state, 'إعدام تكاليف العقود')
+        const asset = scoped.contractCostAssets.find((row) => row.id === args.assetId)
+        if (!asset) throw new Error('أصل تكلفة العقد غير موجود في هذا الفرع')
+        if (asset.status === 'reversed') throw new Error('أصل تكلفة العقد أُلغيت رأسمالته — لا يُعدَم')
+        if (asset.status === 'written_off') throw new Error('أصل تكلفة العقد مُعدَم بالفعل')
+        // أصول المشروع تُخفَّض ضمن تقدير العقد الضعيف (§65) لا يدويًا — وإلا ازدحم المصروف
+        if (asset.projectId != null) throw new Error('أصل تكلفة العقد مرتبط بمشروع — يُخفَّض تلقائيًا ضمن تقدير العقد الضعيف، لا يُعدَم يدويًا')
+        const reason = args.reason.trim()
+        if (!reason) throw new Error('سبب الإعدام إلزامي')
+        const remaining = asset.amountMinor - asset.amortizedMinor - asset.writtenOffMinor
+        const amount = args.amountMinor ?? remaining
+        if (!Number.isSafeInteger(amount) || amount <= 0 || amount > remaining) throw new Error(`مبلغ الإعدام غير صالح — المتبقي ${remaining}`)
+        const now = localIsoTimestamp(), date = args.date ?? now.slice(0, 10)
+        if (!isValidExpiryDate(date) || date > now.slice(0, 10)) throw new Error('تاريخ الإعدام غير صالح أو في المستقبل')
+        assertIfrsDate(state, date, 'الإعدام')
+        if (date < asset.date) throw new Error('تاريخ الإعدام يسبق رأسمالة الأصل')
+        const lines = buildContractCostWriteOffLines({ kind: asset.kind, amountMinor: amount })
+        const entryId = nextId(state.journal, state.idFloors?.journal ?? 0)
+        const entry: JournalEntry = { id: entryId, entryNumber: entryId, date, description: `إعدام تكلفة عقد ${asset.number} — ${amount} — ${reason}`, sourceType: 'contract_cost_writeoff', sourceId: asset.id, sourceCollection: 'contractCostAssets', lines, createdBy: activeUserName(state), createdAt: now, reversedByEntryId: null, reversesEntryId: null }
+        const writtenOffMinor = asset.writtenOffMinor + amount
+        const updated: ContractCostAsset = { ...asset, writtenOffMinor, status: 'written_off', writeOffs: [...asset.writeOffs, { id: asset.writeOffs.length + 1, date, amountMinor: amount, journalEntryId: entryId, reason }] }
+        set({ contractCostAssets: state.contractCostAssets.map((row) => (row.id === asset.id ? updated : row)), journal: [...state.journal, entry], auditLog: appendAudit(state.auditLog, [{ at: now, user: activeUserName(state), kind: 'ops', title: `إعدام تكلفة عقد ${asset.number}: ${amount} إلى 5122 — ${reason}` }]) } as Partial<DataState>)
+        return updated
+      },
       assertProjectExtractOriginals: (projectId) => {
         const raw = get()
         const scoped = getBranchScopedDataState(raw)
@@ -25211,6 +25598,12 @@ export const useRawDataStore = create<DataState>()(
           projectExpenseCategories: s.projectExpenseCategories && s.projectExpenseCategories.length ? s.projectExpenseCategories : [...DEFAULT_PROJECT_EXPENSE_CATEGORIES],
           retentionReleases: s.retentionReleases ?? [],
           projectFinalSettlements: s.projectFinalSettlements ?? [], // لقطات ما قبل 26: لا تسويات
+          // 27 (1.0.83): حقول IFRS 15/9 — لقطات ما قبلها بلا نسب ولا حركات
+          eclRates: s.eclRates ?? null,
+          eclAdjustments: Array.isArray(s.eclAdjustments) ? s.eclAdjustments : [],
+          badDebtWriteOffs: Array.isArray(s.badDebtWriteOffs) ? s.badDebtWriteOffs : [],
+          contractCostAssets: Array.isArray(s.contractCostAssets) ? s.contractCostAssets : [],
+          onerousEstimates: Array.isArray(s.onerousEstimates) ? s.onerousEstimates : [],
           clinicVisits: s.clinicVisits ?? [],
           treatmentPlans: s.treatmentPlans ?? [],
           clinicCollections: s.clinicCollections ?? [],

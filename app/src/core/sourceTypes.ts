@@ -17,6 +17,7 @@ export const SOURCE_TYPE_VALUES = [
   'staff_commission_payout', 'staff_commission_cancel', 'party_offset', 'fx_conversion',
   'opening', 'manual', 'year_closing', 'asset_purchase', 'asset_payment', 'asset_disposal',
   'depreciation', 'external_commission', 'laundry', 'reversal',
+  'ecl_adjustment', 'bad_debt_writeoff', 'onerous_estimate', 'contract_cost', 'contract_cost_amortization', 'contract_cost_writeoff',
 ] as const satisfies readonly SourceType[]
 
 /**
@@ -90,6 +91,13 @@ export const SOURCE_REFERENCE_COLLECTIONS = {
   client_advance: 'projects',
   client_advance_refund: 'clientAdvanceRefunds',
   reversal: 'journal',
+  // 1.0.83 (د4): كل قيد IFRS مرتبط بمستنده (الطفو/الإعدام يشيران إلى أصل التكلفة نفسه)
+  ecl_adjustment: 'eclAdjustments',
+  bad_debt_writeoff: 'badDebtWriteOffs',
+  onerous_estimate: 'onerousEstimates',
+  contract_cost: 'contractCostAssets',
+  contract_cost_amortization: 'contractCostAssets',
+  contract_cost_writeoff: 'contractCostAssets',
 } as const satisfies Partial<Record<SourceType, string>>
 
 /** المجموعات المسموحة للمصادر التي تختار أكثر من نوع مستند؛ يختارها المنشئ صراحةً. */

@@ -9,6 +9,7 @@ import { assertMaterialIssueHistoryPreserved } from '../core/materialIssueHistor
 import { assertProjectDocumentHistoryPreserved } from '../core/projectDocumentHistoryGuard.ts'
 import { assertProjectOperationalHistoryPreserved } from '../core/projectOperationalHistoryGuard.ts'
 import { assertProjectFinalHistoryPreserved, assertProjectFinancialHistoryPreserved } from '../core/projectFinancialHistoryGuard.ts'
+import { assertIfrsHistoryPreserved } from '../core/ifrsHistoryGuard.ts'
 import { assertPayrollProjectHistoryPreserved } from '../core/payrollProjectHistoryGuard.ts'
 import { assertJournalHistoryPreserved } from '../core/ledgerHistoryGuard.ts'
 import { wipedBranchIds, withoutWipedBranchRows } from '../core/branchWipe.ts'
@@ -165,7 +166,7 @@ export function mergeConcurrentSnapshots(base: string | null, local: string, rem
       return next ? JSON.stringify([row.operationalStatus, row.operationalStatusHistory]) !== JSON.stringify([next.operationalStatus, next.operationalStatusHistory]) : row.operationalStatus != null || row.operationalStatusHistory != null
     })
   }
-  const projectWorkChanged = (side: Record<string, unknown>) => ['projectExtracts', 'projectCosts', 'purchases', 'sales', 'clientAdvances', 'clientAdvanceRefunds', 'changeOrders', 'boqItems', 'projectSurveys', 'projectExtractDrafts', 'projectCloseouts', 'projectTasks', 'projectBudgets', 'materialRequisitions', 'custodyFiles', 'custodyTxs', 'subContracts', 'subCertificates', 'subAdvances', 'bonds', 'dailyWorkRecords', 'staffCommissions', 'payrollRuns', 'payrollSlips', 'journal'].some(key => hasChanged(side, key))
+  const projectWorkChanged = (side: Record<string, unknown>) => ['projectExtracts', 'projectCosts', 'purchases', 'sales', 'clientAdvances', 'clientAdvanceRefunds', 'changeOrders', 'boqItems', 'projectSurveys', 'projectExtractDrafts', 'projectCloseouts', 'projectTasks', 'projectBudgets', 'materialRequisitions', 'custodyFiles', 'custodyTxs', 'subContracts', 'subCertificates', 'subAdvances', 'bonds', 'dailyWorkRecords', 'staffCommissions', 'payrollRuns', 'payrollSlips', 'contractCostAssets', 'onerousEstimates', 'journal'].some(key => hasChanged(side, key))
   if (!jsonEqual(parseJsonValue(local), parseJsonValue(remote)) && ((statusChanged(localState) && projectWorkChanged(remoteState)) || (statusChanged(remoteState) && projectWorkChanged(localState)))) throw new Error('تعارض تغيير حالة المشروع مع عمليات متزامنة — أعد التحميل والمراجعة')
   // العداد والخطابات قرار واحد: دمج إضافتين مستقلتين قد يحفظ رقماً واحداً مرتين
   // حتى لو اتفق الطرفان على قيمة العداد. نرفض الدمج ويعاد فتح اللقطة الأحدث.
@@ -195,6 +196,7 @@ export function mergeConcurrentSnapshots(base: string | null, local: string, rem
         assertMaterialIssueHistoryPreserved(prior, state)
         assertProjectDocumentHistoryPreserved(prior, state)
         assertProjectFinancialHistoryPreserved(prior, state)
+        assertIfrsHistoryPreserved(prior, state)
         assertPayrollProjectHistoryPreserved(prior, state)
       }
     }
@@ -310,7 +312,7 @@ export function mergeConcurrentSnapshots(base: string | null, local: string, rem
     for (const record of records) {
       if (!record || oldIds.has(record.id) || typeof record.projectId !== 'number') continue
       const id = record.projectId
-      for (const name of ['projects', 'boqItems', 'projectSurveys', 'projectExtractDrafts', 'projectExtracts', 'clientAdvances', 'clientAdvanceRefunds', 'changeOrders']) {
+      for (const name of ['projects', 'boqItems', 'projectSurveys', 'projectExtractDrafts', 'projectExtracts', 'clientAdvances', 'clientAdvanceRefunds', 'changeOrders', 'contractCostAssets', 'onerousEstimates']) {
         const select = (source: Record<string, unknown>) => Array.isArray(source[name]) ? (source[name] as Array<Record<string, unknown>>).filter(row => row && (name === 'projects' ? row.id === id : row.projectId === id)) : []
         if (JSON.stringify(select(before)) !== JSON.stringify(select(other))) throw new Error('تعارض إصدار محضر مع تغيير متزامن في المشروع — أعد تحميل البيانات')
       }
@@ -335,7 +337,7 @@ export function mergeConcurrentSnapshots(base: string | null, local: string, rem
       const prior = old.find(row => row?.id === order.id)
       if (prior && (prior.status === 'approved' || prior.status === 'invoiced')) continue
       const id = order.projectId
-      for (const name of ['projects', 'boqItems', 'projectExtracts', 'projectSurveys', 'projectExtractDrafts', 'changeOrders', 'clientAdvances', 'clientAdvanceRefunds']) {
+      for (const name of ['projects', 'boqItems', 'projectExtracts', 'projectSurveys', 'projectExtractDrafts', 'changeOrders', 'clientAdvances', 'clientAdvanceRefunds', 'contractCostAssets', 'onerousEstimates']) {
         const select = (source: Record<string, unknown>) => Array.isArray(source[name]) ? (source[name] as Array<Record<string, unknown>>).filter(row => row && (name === 'projects' ? row.id === id : row.projectId === id)) : []
         if (JSON.stringify(select(before)) !== JSON.stringify(select(other))) throw new Error('تعارض اعتماد تغيير الكميات مع تعديل المشروع بالتزامن — أعد تحميل البيانات')
       }
@@ -371,7 +373,7 @@ export function mergeConcurrentSnapshots(base: string | null, local: string, rem
       const old = prior.find(row => row?.id === extract.id)
       if (JSON.stringify(old?.refunds ?? []) === JSON.stringify(extract.refunds ?? [])) continue
       const id = extract.projectId
-      for (const name of ['projects', 'boqItems', 'projectExtracts', 'projectSurveys', 'projectExtractDrafts', 'projectCloseouts', 'clientAdvances', 'clientAdvanceRefunds', 'changeOrders', 'retentionReleases']) {
+      for (const name of ['projects', 'boqItems', 'projectExtracts', 'projectSurveys', 'projectExtractDrafts', 'projectCloseouts', 'clientAdvances', 'clientAdvanceRefunds', 'changeOrders', 'retentionReleases', 'contractCostAssets', 'onerousEstimates']) {
         const select = (source: Record<string, unknown>) => Array.isArray(source[name]) ? (source[name] as Array<Record<string, unknown>>).filter(row => row && (name === 'projects' ? row.id === id : row.projectId === id)) : []
         if (JSON.stringify(select(before)) !== JSON.stringify(select(other))) throw new Error('تعارض إشعار الكميات مع تعديل المشروع بالتزامن — أعد تحميل البيانات')
       }
@@ -392,7 +394,7 @@ export function mergeConcurrentSnapshots(base: string | null, local: string, rem
     for (const release of rows(issuing, 'retentionReleases')) {
       if (!release || oldIds.has(release.id) || typeof release.projectId !== 'number') continue
       const id = release.projectId
-      for (const name of ['projects', 'projectExtracts', 'retentionReleases', 'clientAdvances', 'clientAdvanceRefunds', 'boqItems', 'changeOrders', 'projectSurveys', 'projectExtractDrafts', 'projectCloseouts']) {
+      for (const name of ['projects', 'projectExtracts', 'retentionReleases', 'clientAdvances', 'clientAdvanceRefunds', 'boqItems', 'changeOrders', 'projectSurveys', 'projectExtractDrafts', 'projectCloseouts', 'contractCostAssets', 'onerousEstimates']) {
         const select = (source: Record<string, unknown>) => rows(source, name).filter(row => row && (name === 'projects' ? row.id === id : row.projectId === id))
         if (JSON.stringify(select(before)) !== JSON.stringify(select(other))) throw new Error('تعارض تحصيل المحتجز مع تغيير متزامن في المشروع — أعد تحميل البيانات')
       }
@@ -410,7 +412,7 @@ export function mergeConcurrentSnapshots(base: string | null, local: string, rem
     for (const settlement of rows(issuing, 'projectFinalSettlements')) {
       if (!settlement || settlement.status !== 'approved' || approvedBefore.has(settlement.id) || typeof settlement.projectId !== 'number') continue
       const id = settlement.projectId
-      for (const name of ['projects', 'projectExtracts', 'retentionReleases', 'clientAdvances', 'clientAdvanceRefunds', 'boqItems', 'changeOrders', 'projectSurveys', 'projectExtractDrafts', 'projectCloseouts', 'projectFinalSettlements']) {
+      for (const name of ['projects', 'projectExtracts', 'retentionReleases', 'clientAdvances', 'clientAdvanceRefunds', 'boqItems', 'changeOrders', 'projectSurveys', 'projectExtractDrafts', 'projectCloseouts', 'projectFinalSettlements', 'contractCostAssets', 'onerousEstimates']) {
         const select = (source: Record<string, unknown>) => rows(source, name).filter(row => row && (name === 'projects' ? row.id === id : row.projectId === id))
         if (JSON.stringify(select(before)) !== JSON.stringify(select(other))) throw new Error('تعارض اعتماد التسوية الختامية مع تغيير متزامن في المشروع — أعد تحميل البيانات')
       }
@@ -433,7 +435,7 @@ export function mergeConcurrentSnapshots(base: string | null, local: string, rem
       const recoveryRows = (source: Record<string, unknown>) => select(source, 'projectExtracts').filter(row => row.advanceRecoveryMinor != null && row.advanceRecoveryMinor !== 0 || row.advanceAllocations != null)
       const changedRecoveries = JSON.stringify(recoveryRows(before)) !== JSON.stringify(recoveryRows(issuing))
       if (!changedAdvances && !changedRecoveries) continue
-      for (const name of ['projects', 'clientAdvances', 'clientAdvanceRefunds', 'projectExtracts']) if (JSON.stringify(select(before, name)) !== JSON.stringify(select(other, name))) throw new Error('تعارض استرداد مقدمات المشروع مع تغيير متزامن — أعد تحميل البيانات')
+      for (const name of ['projects', 'clientAdvances', 'clientAdvanceRefunds', 'projectExtracts', 'contractCostAssets', 'onerousEstimates']) if (JSON.stringify(select(before, name)) !== JSON.stringify(select(other, name))) throw new Error('تعارض استرداد مقدمات المشروع مع تغيير متزامن — أعد تحميل البيانات')
       // فحص محافظ للّقطة نفسها فقط: لا ندمج قرار المقدمة مع تغيير
       // صلاحية أو فرع أو أصل مالي يمكن أن يغيّر أسس الترحيل. مخزن
       // الفترات مستقل ولا تشمل هذه المقارنة التغييرات التي تقع فيه.
@@ -553,6 +555,13 @@ export function newJournalEntries(nextPayloadJson: string, previousPayloadJson: 
     if (!next) throw new Error('تعذّر قراءة اللقطة الجديدة للتحقق من تاريخ المشروع المالي — لم يُحفظ التغيير')
     const financialKeys = ['clientAdvances', 'clientAdvanceRefunds', 'projectExtracts', 'retentionReleases', 'projects', 'journal', 'paymentTerminalTransactions']
     if (financialKeys.some(key => JSON.stringify(previousForGuards[key]) !== JSON.stringify(next[key]))) assertProjectFinancialHistoryPreserved(previousForGuards, next)
+  // 1.0.83 (د4): حركات IFRS 15/9 موثقة بقيد — لا تُسقط ولا تُغيَّر أصولها في الحفظ المباشر أيضًا
+  for (const key of ['eclAdjustments', 'badDebtWriteOffs', 'contractCostAssets', 'onerousEstimates']) {
+    if (previousForGuards && JSON.stringify(previousForGuards[key]) !== JSON.stringify(next?.[key])) {
+      if (!next) throw new Error('تعذّر قراءة اللقطة الجديدة للتحقق من تاريخ حركات IFRS — لم يُحفظ التغيير')
+      assertIfrsHistoryPreserved(previousForGuards, next)
+    }
+  }
   }
   // يحمي الحفظ غير المتعارض أيضاً من حذف أو تعديل تاريخ الدفتر في اللقطة.
   // البيانات التاريخية غير المتغيرة لا تُمنع من الحفظ بسبب تلف قديم؛ لكن

@@ -95,7 +95,7 @@ it('يعرض سجل النسخة وكشف العميل ويشترط الإقرا
   const customer = useDataStore.getState().customers.at(-1)!
   const project = s.addProject({ nameAr: 'مشروع مفقود العميل', clientId: customer.id, clientName: customer.nameAr, contractValueMinor: 10000, retentionPercent: 0, startDate: '2025-01-01', notes: '' })
   s.addProjectExtract({ projectId: project.id, grossMinor: 8000, vatPercent: 0, payment: 'credit', description: 'آجل' })
-  const backup = JSON.stringify(buildBackup({ appState: null, storeState: { state: JSON.parse(JSON.stringify(useRawDataStore.getState())), version: 26 }, appDataVersion: 26, shopName: 'منشأة' }))
+  const backup = JSON.stringify(buildBackup({ appState: null, storeState: { state: JSON.parse(JSON.stringify(useRawDataStore.getState())), version: 27 }, appDataVersion: 27, shopName: 'منشأة' }))
   useRawDataStore.setState({ customers: [] })
   render(<MemoryRouter><ProjectsPage /></MemoryRouter>)
   fireEvent.click(screen.getByRole('button', { name: 'مراجعة الذمة' }))

@@ -71,7 +71,7 @@ describe('كشف مصروفات المشروع يقرأ السداد والضر�
     expect(m).toMatchObject({ paidMinor: 0, dueMinor: 0, stockMinor: 1_000_000 })
     // أي التزام 2xxx آخر (مصروف مستحق لجهة) آجل، ودائن خارج التصنيف يُكشف ولا يُبتلع
     expect(expenseSettlementOfEntry({ lines: [{ accountCode: '5110', debit: 10, credit: 0 }, { accountCode: '2999', debit: 0, credit: 10 }] })).toMatchObject({ dueMinor: 10, otherMinor: 0 })
-    expect(expenseSettlementOfEntry({ lines: [{ accountCode: '5110', debit: 10, credit: 0 }, { accountCode: '1199', debit: 0, credit: 10 }] }).otherMinor).toBe(10)
+    expect(expenseSettlementOfEntry({ lines: [{ accountCode: '5110', debit: 10, credit: 0 }, { accountCode: '1121', debit: 0, credit: 10 }] }).otherMinor).toBe(10)
   })
 
   it('المستند بلا بنود يأخذ ضريبته وسداده من قيده: فاتورة شراء مربوطة كانت «بدون ضريبة · آجل بالكامل»', () => {

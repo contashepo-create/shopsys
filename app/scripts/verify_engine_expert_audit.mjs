@@ -36,7 +36,7 @@ const ok = (n, c, extra = '') => { if (c) { pass++; console.log(`  ✅ ${n}`) } 
 const repoSrc = readFileSync(new URL('../src/data/repo.ts', import.meta.url), 'utf8')
 ok('ث0 كل كتابة تمر بالحارس المركزي داخل غلاف set (assertJournalIntegrity + normalizeJournalDates)', repoSrc.includes('assertJournalIntegrity(state.journal, nextJournal') && repoSrc.includes('normalizeJournalDates(rawJournal)'))
 ok('ث0 حارس سالب الخزينة موصول بنفس الغلاف', repoSrc.includes('assertTreasuryNotNegative(state.journal, nextJournal'))
-ok('ث0 قائمة القيود القابلة للعكس مغلقة (manual/سندات/تغطية تأمين/عكس) — أي نوع جديد محجوب تلقائياً', repoSrc.includes("new Set<JournalEntry['sourceType']>(['manual', 'receipt_voucher', 'payment_voucher', 'insured_sale', 'reversal'])"))
+ok('ث0 قائمة القيود القابلة للعكس مغلقة (manual/سندات/تغطية تأمين/عكس/رأسمالة تكلفة عقد قبل طفوها) — أي نوع جديد محجوب تلقائياً', repoSrc.includes("new Set<JournalEntry['sourceType']>(['manual', 'receipt_voucher', 'payment_voucher', 'insured_sale', 'reversal', 'contract_cost'])"))
 const guardSrc = readFileSync(new URL('../src/core/ledgerGuard.ts', import.meta.url), 'utf8')
 ok('ث0 السنة المقفلة لا يُستثنى منها إلا قيد الإقفال نفسه', guardSrc.includes("CLOSED_YEAR_EXEMPT: readonly SourceType[] = ['year_closing']"))
 ok('ث0 الحارس يمنع التعديل الصامت لسطور/تاريخ/وصف/مصدر القيد المرحّل (Append-Only)', guardSrc.includes('تعديل صامت لسطور القيد') && guardSrc.includes('تغيير تاريخ القيد') && guardSrc.includes('تغيير وصف أو مصدر القيد'))
