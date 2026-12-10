@@ -25,6 +25,7 @@
  */
 import { create } from 'zustand'
 import { desktopBridge } from './desktopBridge.ts'
+import { flushDeferredDesktopWrites } from './persistentStorage.ts'
 
 const SESSION_AUTH_KEY = 'tahakam-session-authenticated'
 
@@ -64,6 +65,8 @@ export function markSessionAuthenticated(): void {
    * للتو — يجب أن تفتح البوابة حتى لو فشلت الكتابة في sessionStorage
    * (تخزين محظور — مثل تطبيق سطح المكتب على file://). */
   useSessionAuthStore.setState({ authenticated: true })
+  /* 1.0.84: كتابة ما قبل الجلسة (ترحيل إصدار قديم) كان مُؤجَّلًا — الآن صارت العملية الرئيسية تقبله. */
+  void flushDeferredDesktopWrites()
 }
 
 function clearSessionFlag(): void {

@@ -612,6 +612,7 @@ export default function App() {
      حقيقي، وفشل القراءة يعرض شاشة استرداد بدل المعالج (والكتابة ممنوعة). */
   const [hydrationFailure, setHydrationFailure] = useState<string | null>(null)
   const [storageConflict, setStorageConflict] = useState<{ storeName: string; message: string } | null>(null)
+  const [hydrationTimeout, setHydrationTimeout] = useState(false)
   useEffect(() => {
     const onConflict = (event: Event) => {
       const detail = (event as CustomEvent<{ storeName?: unknown; message?: unknown }>).detail
@@ -643,7 +644,14 @@ export default function App() {
     const offData = useDataStore.persist.onFinishHydration(check)
     check()
     const poll = setInterval(check, 500) /* فشل الترطيب لا يُطلق onFinishHydration */
-    return () => { offApp(); offData(); clearInterval(poll) }
+    /* 1.0.84: لا انتظار بلا نهاية — إن لم تُفتح القاعدة ولم يُبلَّغ عن سبب خلال
+       دقيقتين تُعرض رسالة تشرح الحالة مع إعادة المحاولة (كانت الدوّارة تدور أبدًا). */
+    const timeout = setTimeout(() => {
+      if (!useAppStore.persist.hasHydrated() || !useDataStore.persist.hasHydrated()) {
+        setHydrationTimeout(true)
+      }
+    }, 120_000)
+    return () => { offApp(); offData(); clearInterval(poll); clearTimeout(timeout) }
   }, [storesHydrated])
   // ترحيل سنوات ما قبل عزل الفروع: تُسند الفترات القديمة غير الموسومة إلى الرئيسي
   // قبل إظهار التطبيق؛ وإلا قد تُعامل فترة قديمة كأنها تغطي دفاتر كل الفروع.
@@ -1126,9 +1134,27 @@ export default function App() {
         <DataRecoveryScreen reason={hydrationFailure} />
       ) : !storesHydrated || !satClaimed ? (
         <div className="min-h-screen flex items-center justify-center bg-slate-50 dark:bg-slate-950">
-          <div className="text-center space-y-3">
+          <div className="text-center space-y-3 px-6">
             <div className="text-4xl animate-pulse">🏛️</div>
-            <div className="text-[13px] font-black text-slate-400">تَحَكَّم — جارٍ فتح قاعدة البيانات…</div>
+            {hydrationTimeout ? (
+              <>
+                <div className="text-[13px] font-black text-slate-600 dark:text-slate-300" data-hydration-timeout="true">
+                  تَحَكَّم — تعذّر فتح قاعدة البيانات خلال دقيقتين
+                </div>
+                <p className="text-xs text-slate-500 dark:text-slate-400 max-w-sm">
+                  لم يُبلَّغ عن خطأ محدد. أغلق التطبيق وافتحه مرة أخرى؛ إن تكرر الأمر فاستعد آخر نسخة احتياطية
+                  من مجلد النسخ بجانب قاعدة البيانات، أو تواصل مع الدعم مع ملف السجل main.log.
+                </p>
+                <button
+                  onClick={() => window.location.reload()}
+                  className="px-5 py-2 rounded-xl text-sm font-bold text-white bg-brand-600 hover:bg-brand-700 transition-colors"
+                >
+                  🔄 إعادة المحاولة
+                </button>
+              </>
+            ) : (
+              <div className="text-[13px] font-black text-slate-400">تَحَكَّم — جارٍ فتح قاعدة البيانات…</div>
+            )}
           </div>
         </div>
       ) : !legal ? (

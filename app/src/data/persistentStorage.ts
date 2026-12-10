@@ -67,6 +67,18 @@ function reportStorageConflict(storeName: string, message: string): void {
   }
 }
 
+/* 1.0.84: رسالة حارس الجلسة في العملية الرئيسية (desktop/main.ts — requireAuthorizedWebContents)؛
+   الكتابة قبل الدخول تُؤجَّل لا تُسقط الترطيب. */
+const UNAUTHORIZED_WRITE_MARKER = 'يلزم تسجيل الدخول قبل تنفيذ هذه العملية'
+export function isUnauthorizedWriteError(error: unknown): boolean {
+  return error instanceof Error && error.message.includes(UNAUTHORIZED_WRITE_MARKER)
+}
+
+/** فشل ترطيب متجر (ترحيل أو دمج أو كتابة ما بعد الترحيل) — يعرض شاشة الاسترداد بدل الانتظار اللانهائي. */
+export function reportHydrationFailure(storeName: string, error: unknown): void {
+  reportStorageConflict(storeName, `فشل فتح بيانات المتجر: ${error instanceof Error ? error.message : String(error)}`)
+}
+
 /** أخطاء قراءة المتاجر التي لم تُحمَّل (أو null) — تقرؤها الواجهة لعرض شاشة الاسترداد */
 export function desktopStorageFailure(): string | null {
   if (failedStores.size === 0) return null
@@ -819,17 +831,44 @@ export class DesktopStateStorage implements StateStorage {
 
   setItem(name: string, value: string): Promise<void> {
     if (this.paused) return Promise.reject(new Error('جارٍ حفظ البيانات وإغلاق البرنامج'))
-    return this.enqueue(name, async () => {
+    return this.enqueue(name, () => this.write(name, value), true)
+  }
+
+  /**
+   * 1.0.84 (تحديث طارئ): العملية الرئيسية ترفض أي كتابة قبل اعتماد جلسة الدخول
+   * («يلزم تسجيل الدخول قبل تنفيذ هذه العملية»). ترطيب المتجر بعد ترحيل إصدار
+   * قديم يتبعه zustand بكتابة فورية للقطة المهاجَرة — قبل صفحة الدخول — فكان
+   * الرفض يُسقط الترطيب كله وتبقى الشاشة «جارٍ فتح قاعدة البيانات» بلا نهاية.
+   * الحل: كتابة ما قبل الجلسة تُؤجَّل في الذاكرة (آخر قيمة لكل متجر) وتُكتب بعد
+   * نجاح الدخول؛ لا تُكتب أبدًا بلا جلسة، وإن أُغلق التطبيق بلا دخول أُعيد
+   * الترحيل في الإقلاع التالي (ترحيل متكرر الآمن).
+   */
+  private readonly deferredWrites = new Map<string, string>()
+
+  async flushDeferredWrites(): Promise<void> {
+    for (const name of [...this.deferredWrites.keys()]) {
+      await this.enqueue(name, async () => {
+        const pending = this.deferredWrites.get(name)
+        if (pending == null) return
+        this.deferredWrites.delete(name)
+        await this.write(name, pending)
+      }, true).catch(() => undefined /* ما زال بلا جلسة أو تعذّر الكتابة: تبقى/تعود مؤجَّلة أو مسجَّلة فاشلة */)
+    }
+  }
+
+  private async write(name: string, value: string): Promise<void> {
       if (failedStores.has(name)) {
         throw new Error(`لم تُحمَّل بيانات «${name}» — منع الحفظ حتى لا تُكتب فوقها. ${failedStores.get(name)}`)
       }
+      // قيمة أحدث من المكوّن تحل محل أي لقطة مؤجَّلة أقدم للمتجر نفسه
+      this.deferredWrites.delete(name)
       const current = await this.load(name)
       /* حارس الصدى (نوافذ الأقمار): قيمة مطابقة حرفياً لما في القاعدة تعني أن
          «الحفظ» مجرد انعكاس لتطبيق لقطة واردة من نافذة أخرى — تمريرها كان
          سيبثّ «تغيّرت اللقطة» من جديد في حلقة لا نهائية بين النوافذ. */
       if (current.payloadJson === value) return
       // تخزين SQLite النصي مقصود: لا تعتمد البيانات الجديدة على مفتاح جهاز
-      // أو safeStorage. اللقطات القديمة تُفك وتُرحّل تلقائياً عند أول قراءة.
+      // أو safeStorage. اللقطات القديمة تُفك وتُرحَّل تلقائيًا عند أول قراءة.
       const saveFrom = async (base: CachedSnapshot) => this.database.saveSnapshot({
         storeName: name,
         expectedRevision: base.revision,
@@ -842,6 +881,7 @@ export class DesktopStateStorage implements StateStorage {
       try {
         result = await saveFrom(current)
       } catch (error) {
+        if (isUnauthorizedWriteError(error)) { this.deferredWrites.set(name, value); return }
         /* تعارض مراجعة: نعيد قراءة اللقطة الأحدث ثم ندمج حقول/سجلات مستقلة
            وفق قاعدة ثلاثية. لا نختار فائزاً صامتاً إذا عدّل الطرفان الحقل نفسه. */
         if (!isRevisionConflict(error)) throw error
@@ -866,6 +906,7 @@ export class DesktopStateStorage implements StateStorage {
             journalEntries: newJournalEntries(merged, fresh.payloadJson),
           })
         } catch (retryError) {
+          if (isUnauthorizedWriteError(retryError)) { this.deferredWrites.set(name, value); return }
           if (isRevisionConflict(retryError)) {
             reportStorageConflict(name, 'تكررت تغييرات متزامنة أثناء الدمج؛ أُوقف الحفظ لمنع استبدال بيانات نافذة أخرى')
           }
@@ -876,7 +917,6 @@ export class DesktopStateStorage implements StateStorage {
         return
       }
       this.snapshots.set(name, { revision: result.revision, payloadJson: value })
-    }, true)
   }
 
   removeItem(name: string): Promise<void> {
@@ -897,6 +937,11 @@ export class DesktopStateStorage implements StateStorage {
 }
 
 const activeDesktopStores = new Set<DesktopStateStorage>()
+
+/** 1.0.84: بعد نجاح تسجيل الدخول تُكتب اللقطات المؤجَّلة لكل متجرات سطح المكتب النشطة. */
+export async function flushDeferredDesktopWrites(): Promise<void> {
+  await Promise.all([...activeDesktopStores].map((store) => store.flushDeferredWrites()))
+}
 const registeredPersistenceBridges = new WeakSet<object>()
 const registeredSnapshotBridges = new WeakSet<object>()
 

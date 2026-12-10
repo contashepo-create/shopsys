@@ -12,7 +12,7 @@ import { bindLegacyFiscalYearsToMain as bindFiscalYearsToMain, validateFiscalYea
 import { DEFAULT_RECEIPT_SETTINGS, headerLineItemsOf, identityHeaderVisible, validPrintAssetDataUrl, PRINT_ASSET_KINDS, fitPrintAssetLibrary, type IdentityHeaderKey, type PrintAsset, type PrintAssetKind, type ReceiptSettings, visibleHeaderLines } from '../core/receipt.ts'
 import type { QuotationTermsTemplate } from '../core/contracting.ts'
 import { createJSONStorage } from 'zustand/middleware'
-import { settingsAppStorage, registerExternalSnapshotApplier } from '../data/persistentStorage.ts'
+import { settingsAppStorage, registerExternalSnapshotApplier, reportHydrationFailure } from '../data/persistentStorage.ts'
 import { desktopBridge } from '../data/desktopBridge.ts'
 import { desktopDeviceIdentity } from '../data/desktopBridge.ts'
 import { DEFAULT_PRINTER_PROFILES, normalizePrinterProfiles, type PrinterProfile, type PrintRoute, type PrinterProfiles } from '../core/printers.ts'
@@ -1551,7 +1551,9 @@ export const useAppStore = create<AppState>()(
           baseReportPrint: state.baseReportPrint ?? state.reportPrint,
         }
       },
-      onRehydrateStorage: () => (state) => {
+      onRehydrateStorage: () => (state, error) => {
+        // 1.0.84: فشل الترطيب يُعلَن لشاشة الاسترداد بدل الانتظار اللانهائي
+        if (error && state === undefined) { reportHydrationFailure('shopsys-app', error); return }
         /* ث1: أي حمولة محفوظة تُسقط فوراً — لا تُعتمد قبل إعادة التحقق من
            التوقيع. تُعلَّم الحالة `checking` كي لا تُعرض شاشة القفل في نافذة
            الفحص (وإلا ومضت لعميل مفعّل) — `App.tsx` ينتظرها قبل الحكم. */

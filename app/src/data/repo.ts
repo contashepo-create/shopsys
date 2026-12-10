@@ -12,7 +12,7 @@ import { captureCustomerContact, normalizeCustomerProfile, type CustomerContactE
 import { create } from 'zustand'
 import { parseBackup } from '../core/backup.ts'
 import { persist, createJSONStorage } from 'zustand/middleware'
-import { appStorage, registerExternalSnapshotApplier } from './persistentStorage.ts'
+import { appStorage, registerExternalSnapshotApplier, reportHydrationFailure } from './persistentStorage.ts'
 import type { Item, Category } from '../core/items.ts'
 import { draftFromCategory, nextSku } from '../core/items.ts'
 import { buildPartyNote, normalizePartyNoteText, type PartyNote, type PartyNoteKind } from '../core/partyNotes.ts'
@@ -25365,6 +25365,11 @@ export const useRawDataStore = create<DataState>()(
       // Electron: لقطات SQLite الجديدة نصية؛ enc:v1 القديمة تُفك وتُرحّل عند القراءة.
       // المتصفح يبقي secureStorage المشفر عبر appStorage دون تغيير.
       storage: createJSONStorage(appStorage),
+      // 1.0.84: أي فشل في الترطيب (ترحيل/دمج/كتابة ما بعد الترحيل) يُعلَن لشاشة الاسترداد
+      // بدل انتظار لا ينتهي على «جارٍ فتح قاعدة البيانات».
+      onRehydrateStorage: () => (state, error) => {
+        if (error && state === undefined) reportHydrationFailure('shopsys-data', error)
+      },
       // ترحيل البيانات المحفوظة بالأشكال القديمة (أقسام هرمية، stockQty، مرتجعات وورديات وجرد)
       migrate: (persisted: unknown) => {
         const s = persisted as Partial<DataState>
