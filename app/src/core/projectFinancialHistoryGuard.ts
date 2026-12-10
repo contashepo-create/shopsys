@@ -157,6 +157,8 @@ function allocationTotals(projectId: number, advances: Row[], extracts: Row[]): 
     if (extract.projectId !== projectId) continue
     const recovery = extract.advanceRecoveryMinor === undefined ? 0 : extract.advanceRecoveryMinor
     if (!Number.isSafeInteger(recovery) || (recovery as number) < 0) throw new Error('استرداد المستخلص غير صالح — راجع التخصيص')
+    // النسخة 3 تعلن إعادة مقدمة بإشعار: بلا سجلات إشعارات لا يُقبل إعلانها (1.0.82 مسار تشغيلي لا يُختلق)
+    if (extract.quantityCreditVersion === 3 && !Array.isArray(extract.refunds)) throw new Error('إعادة مقدمة بالإشعار غير مثبتة — راجع الأدلة')
     const allocations = extract.advanceAllocations
     if (allocations == null) { if (recovery !== 0) complete = false; continue }
     if (!Array.isArray(allocations)) throw new Error('توزيع استرداد المقدمة غير صالح — راجع الأدلة')
@@ -179,6 +181,28 @@ function allocationTotals(projectId: number, advances: Row[], extracts: Row[]): 
       vat.set(row.advanceId, vatSum)
     }
     if (total !== recovery) throw new Error('توزيع استرداد المقدمة لا يطابق مبلغ المستخلص — راجع الأدلة')
+    // 1.0.82 (د2): الإشعار الذي أعاد جزءًا من المقدمة يخصم تخصيصه المعكوس (وحصته الضريبية) من رصيد الدفعة
+    if (extract.quantityCreditVersion === 3 && Array.isArray(extract.refunds)) {
+      for (const refund of extract.refunds) {
+        if (!refund || typeof refund !== 'object' || !Number.isSafeInteger(refund.restoredAdvanceMinor) || (refund.restoredAdvanceMinor as number) < 0) throw new Error('إعادة مقدمة بالإشعار غير مثبتة — راجع الأدلة')
+        let restored = 0
+        for (const value of (refund.restoredAdvanceAllocations as Row[] | undefined) ?? []) {
+          if (!value || typeof value !== 'object') throw new Error('توزيع إعادة المقدمة غير صالح — راجع الأدلة')
+          const row = value as Row, advance = byId.get(row.advanceId)
+          if (!advance || !Number.isSafeInteger(row.amountMinor) || (row.amountMinor as number) <= 0 || row.journalEntryId !== advance.journalEntryId) throw new Error('توزيع إعادة المقدمة غير صالح — راجع الأدلة')
+          restored += row.amountMinor as number
+          const sum = (amounts.get(row.advanceId) ?? 0) - (row.amountMinor as number)
+          if (!Number.isSafeInteger(restored) || !Number.isSafeInteger(sum) || sum < 0) throw new Error('مجموع تخصيص المقدمة غير آمن — راجع الأدلة')
+          amounts.set(row.advanceId, sum)
+          const share = row.vatMinor === undefined ? 0 : row.vatMinor
+          if (!Number.isSafeInteger(share) || (share as number) < 0 || (share as number) > (row.amountMinor as number)) throw new Error('حصة ضريبة إعادة المقدمة غير صالحة — راجع الأدلة')
+          const vatSum = (vat.get(row.advanceId) ?? 0) - (share as number)
+          if (!Number.isSafeInteger(vatSum) || vatSum < 0) throw new Error('مجموع حصص ضريبة المقدمة غير آمن — راجع الأدلة')
+          vat.set(row.advanceId, vatSum)
+        }
+        if (restored !== (refund.restoredAdvanceMinor as number)) throw new Error('توزيع إعادة المقدمة لا يطابق مبلغ الإشعار — راجع الأدلة')
+      }
+    }
   }
   return { complete, amounts, vat }
 }
@@ -221,7 +245,11 @@ export function assertProjectFinancialHistoryPreserved(current: Row, incoming: R
     const beforeRecovered = lenient(old.recoveredMinor), afterRecovered = lenient(candidate.recoveredMinor)
     const beforeRecoveredVat = counter(old.recoveredVatMinor), afterRecoveredVat = counter(candidate.recoveredVatMinor)
     if (afterRecoveredVat > vatTotal || afterRecoveredVat > afterRecovered) throw new Error('حصة ضريبة المقدمة المستردة تتجاوز الضريبة أو المسترد — راجع الأدلة')
-    if (beforeRecoveredVat !== afterRecoveredVat && (beforeRecovered === afterRecovered || afterRecoveredVat < beforeRecoveredVat)) throw new Error('حصة ضريبة المقدمة تغيّرت دون استرداد — راجع الأدلة')
+    // الحصة تتحرك مع المسترد في الاتجاه نفسه فقط: زيادة بالاسترداد، نقصان بإعادة المقدمة بالإشعار (1.0.82)؛
+    // وحركة النقصان تُطابق أدناه توزيع الإعادة الموثق وحصته، فلا تُقبل بصمت.
+    const recoveredUp = afterRecovered > beforeRecovered, recoveredDown = afterRecovered < beforeRecovered
+    const vatUp = afterRecoveredVat > beforeRecoveredVat, vatDown = afterRecoveredVat < beforeRecoveredVat
+    if (beforeRecoveredVat !== afterRecoveredVat && (beforeRecovered === afterRecovered || (recoveredUp && vatDown) || (recoveredDown && vatUp))) throw new Error('حصة ضريبة المقدمة تغيّرت دون استرداد — راجع الأدلة')
     const beforeRefunded = counter(old.refundedMinor), afterRefunded = counter(candidate.refundedMinor)
     const beforeRefundedVat = counter(old.refundedVatMinor), afterRefundedVat = counter(candidate.refundedVatMinor)
     if (afterRefunded < beforeRefunded || afterRefundedVat < beforeRefundedVat) throw new Error('مردود الدفعة لا ينقص — راجع الأدلة')
@@ -311,10 +339,13 @@ export function assertProjectFinancialHistoryPreserved(current: Row, incoming: R
         let sum = 0
         for (const row of records) {
           if (row.projectId !== projectId) continue
-          // النسخة التجريبية تعكس المقدمة بإشعار، ولا يدعمها مسار الترحيل الحالي.
-          if (extract && row.quantityCreditVersion === 3) throw new Error('استرداد مقدمة بإشعار تجريبي يحتاج مراجعة منفصلة')
-          const amount = extract ? (row.advanceRecoveryMinor === undefined ? 0 : row.advanceRecoveryMinor) : row.recoveredMinor
-          if (!Number.isSafeInteger(amount) || (amount as number) < 0 || !Number.isSafeInteger(sum + (amount as number))) throw new Error('مجموع استرداد المقدمة غير صالح — راجع الأدلة')
+          // 1.0.82 (د2): النسخة 3 تعكس جزءًا من المقدمة بإشعار؛ الصافي = الاسترداد − المعاد.
+          // القيمتان تُفحصان قبل الطرح: null/'150' − 0 يُهرَّبان رقميًا وإلا فمرّ الفساد بصمت.
+          const recovered = extract ? (row.advanceRecoveryMinor === undefined ? 0 : row.advanceRecoveryMinor) : row.recoveredMinor
+          const restored = extract && row.quantityCreditVersion === 3 && Array.isArray(row.refunds) ? (row.refunds as Row[]).reduce((n, refund) => n + ((refund?.restoredAdvanceMinor as number) ?? 0), 0) : 0
+          if (!Number.isSafeInteger(recovered) || (recovered as number) < 0 || !Number.isSafeInteger(restored) || restored < 0) throw new Error('مجموع استرداد المقدمة غير صالح — راجع الأدلة')
+          const amount = (recovered as number) - restored
+          if (!Number.isSafeInteger(sum + amount)) throw new Error('مجموع استرداد المقدمة غير صالح — راجع الأدلة')
           // المسترد مع المردود لا يتجاوز أصل الدفعة
           if (!extract && (!Number.isSafeInteger(row.amountMinor) || (row.amountMinor as number) <= 0 || (amount as number) > (row.amountMinor as number) || (amount as number) + lenient(row.refundedMinor) > (row.amountMinor as number))) throw new Error('رصيد دفعة المقدمة غير صالح — راجع الأدلة')
           sum += amount as number

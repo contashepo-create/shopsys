@@ -36,12 +36,12 @@ function example() {
  const check = (ex = updated, entries = journal) => assertProjectExtractRefundIntegrity([ex], new Map(entries.map(row => [row.id, row])), { experimentalAdvanceReplay: true })
  return { p, updated, journal, advances, check }
 }
-it('يدقق تجريبياً إشعارين كميين مع إعادة المقدمة والضريبة والمحتجز وقيدي التسوية، دون تفعيل الترحيل', () => {
+it('يدقق إشعارين كميين مع إعادة المقدمة والضريبة والمحتجز وقيدي التسوية — مسار تشغيلي (1.0.82)', () => {
  const x = example()
  expect(() => x.check()).not.toThrow()
  expect(() => assertAdvanceRecoveryBasis(x.p.id, x.advances, [x.updated], new Map(x.journal.map(row => [row.id, row])), new Set(['1101']), { experimentalCreditReplay: true })).not.toThrow()
- expect(() => assertProjectExtractRefundIntegrity([x.updated], new Map(x.journal.map(row => [row.id, row])))).toThrow(/مراجعة/)
- expect(() => assertAdvanceRecoveryBasis(x.p.id, x.advances, [x.updated], new Map(x.journal.map(row => [row.id, row])), new Set(['1101']))).toThrow(/مراجعة/)
+ expect(() => assertProjectExtractRefundIntegrity([x.updated], new Map(x.journal.map(row => [row.id, row])))).not.toThrow()
+ expect(() => assertAdvanceRecoveryBasis(x.p.id, x.advances, [x.updated], new Map(x.journal.map(row => [row.id, row])), new Set(['1101']))).not.toThrow()
 })
 it('يرفض اختيار مقدمة أو توزيعا أو كميات أو أطراف قيد معدلة ولو بقي القيد متزناً', () => {
  const x = example()

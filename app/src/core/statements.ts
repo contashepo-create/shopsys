@@ -302,7 +302,7 @@ export function customerUnitDocs(args: {
   /** خدمات محافظ بجزء آجل على العميل */
   walletOps?: readonly { opNumber: string; date: string; customerId: number | null; status: string; chargeMinor: Minor; paidMinor: Minor; totals: { remainingMinor: Minor } }[]
   /** مستخلصات مقاولات آجلة لمشروعات مربوطة بالعميل + دفعات مقدمة وتحصيلات المشروع */
-  projectExtracts?: readonly { extractNumber: string; date: string; projectId: number; payment: string; totals: { dueMinor: Minor }; advanceRecoveryMinor?: Minor; refunds?: readonly { date: string; amountMinor: Minor; mode: string }[] }[]
+  projectExtracts?: readonly { extractNumber: string; date: string; projectId: number; payment: string; totals: { dueMinor: Minor }; advanceRecoveryMinor?: Minor; refunds?: readonly { date: string; amountMinor: Minor; mode: string; restoredAdvanceMinor?: Minor }[] }[]
   linkedProjectIds?: readonly number[]
   /**
    * خطط أقساط العميل — قيودها (هامش تمويل مدين، مقدم وسدادات دائنة) لا سندات لها
@@ -401,7 +401,9 @@ export function customerUnitDocs(args: {
        (مراجعة نواة المحاسبة §74: الكشف انفصل عن الدفتر بمقدار الاسترداد) */
     rows.push({ docLabel: `مستخلص ${ex.extractNumber} (${status})`, date: ex.date, operationMinor: ex.totals.dueMinor, debitMinor: ex.totals.dueMinor, creditMinor: recovery + cashPaid })
     for (const r of ex.refunds ?? []) {
-      if (r.mode === 'customer_credit') rows.push({ docLabel: `إشعار دائن مستخلص ${ex.extractNumber}`, date: r.date, operationMinor: r.amountMinor, debitMinor: 0, creditMinor: r.amountMinor })
+      // 1.0.82 (د2): الجزء المعاد إلى المقدمة لا يخفّض ذمة العميل — رصيد الكشف يطابق قيد 1104
+      const clientCredit = r.amountMinor - (r.restoredAdvanceMinor ?? 0)
+      if (r.mode === 'customer_credit' && clientCredit > 0) rows.push({ docLabel: `إشعار دائن مستخلص ${ex.extractNumber}`, date: r.date, operationMinor: r.amountMinor, debitMinor: 0, creditMinor: clientCredit })
     }
   }
   for (const pl of args.installmentPlans ?? []) {

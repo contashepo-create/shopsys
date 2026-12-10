@@ -24,6 +24,7 @@ interface RecoveryExtract {
 
 /** تحقق من أرصدة المقدمات قبل الاعتماد عليها؛ السجل القديم بلا توزيع لا يُخترع له توزيع. */
 export function assertAdvanceRecoveryBasis(projectId: number, advances: readonly ProjectAdvanceRecord[], extracts: readonly RecoveryExtract[], journal: ReadonlyMap<number, JournalEntry>, treasuryCodes: ReadonlySet<string>, options?: { experimentalCreditReplay?: boolean }): void {
+  void options // خيار التجربة السابق لم يعد شرطًا (1.0.82): النسخة 3 تُدقق دائمًا
   const fail = (): never => { throw new FinancialDataReviewError('استرداد مقدمات المشروع', 'الدفعات أو تخصيصاتها لا تطابق قيودها') }
   const byId = new Map<number, ProjectAdvanceRecord>(), attributed = new Map<number, number>()
   let recovered = 0, lastId = 0, lastDate = '', lastEntryId = 0
@@ -73,9 +74,8 @@ export function assertAdvanceRecoveryBasis(projectId: number, advances: readonly
   const restoredByAdvance = new Map<number, number>()
   const creditEvents: { journalEntryId: number; date: string; allocations: readonly ProjectAdvanceAllocation[] }[] = []
   if (creditExtracts.length) {
-    // تجريب تدقيق التسلسل لا يفعّل ترحيل الإشعار ولا يجعل التقارير الأخرى
-    // متوافقة معه. المسارات الفعلية ترفض النسخة الجديدة حتى اكتمالها.
-    if (!options?.experimentalCreditReplay || !allAttributed) return fail()
+    // 1.0.82 (د2): إعادة المقدمة بالإشعار مسار تشغيلي — يُشترط التوزيع المثبت الكامل لإعادة التشغيل.
+    if (!allAttributed) return fail()
     const usedCreditEntries = new Set<number>()
     for (const extract of creditExtracts) {
       if (!extract.totals || !Array.isArray(extract.advanceAllocations) || !Array.isArray(extract.refunds) || !extract.refunds.length || (extract.advanceRecoveryMinor ?? 0) <= 0) return fail()
@@ -87,9 +87,12 @@ export function assertAdvanceRecoveryBasis(projectId: number, advances: readonly
         const entry = journal.get(refund.journalEntryId)
         if (!entry || entry.sourceType !== 'project_extract' || entry.sourceId !== extract.id || (entry.sourceCollection != null && entry.sourceCollection !== 'projectExtracts') || entry.date !== refund.date || entry.reversedByEntryId != null || entry.reversesEntryId != null || !Array.isArray(entry.lines)) return fail()
         try { assertBalanced(entry.lines) } catch { return fail() }
+        // المعاد يعود بتكوينه عند القبض: 2109 دائنًا بالصافي و2102 دائنًا بحصته الضريبية (المجموع = المعاد)
         const advanceLines = entry.lines.filter(line => line.accountCode === '2109')
         const credit2109 = advanceLines.reduce((sum, line) => sum + line.credit, 0)
-        if (!Number.isSafeInteger(credit2109) || advanceLines.some(line => line.debit !== 0) || credit2109 !== refund.restoredAdvanceMinor) return fail()
+        const restoredVat = (refund.restoredAdvanceAllocations as readonly { vatMinor?: number }[]).reduce((n, row) => n + (row.vatMinor ?? 0), 0)
+        const credit2102 = entry.lines.filter(line => line.accountCode === '2102' && line.credit > 0).reduce((sum, line) => sum + line.credit, 0)
+        if (!Number.isSafeInteger(credit2109) || advanceLines.some(line => line.debit !== 0) || credit2109 + restoredVat !== refund.restoredAdvanceMinor || credit2102 !== restoredVat) return fail()
         let plan: ReturnType<typeof planAdvanceCredit>
         try { plan = planAdvanceCredit({ dueMinor: extract.totals.dueMinor, recoveryMinor: extract.advanceRecoveryMinor!, allocations: extract.advanceAllocations, previous, amountMinor: refund.amountMinor, restoredAdvanceMinor: refund.restoredAdvanceMinor! }) } catch { return fail() }
         if (plan.allocations.length !== refund.restoredAdvanceAllocations.length || plan.allocations.some((row, index) => row.advanceId !== refund.restoredAdvanceAllocations![index]?.advanceId || row.journalEntryId !== refund.restoredAdvanceAllocations![index]?.journalEntryId || row.amountMinor !== refund.restoredAdvanceAllocations![index]?.amountMinor)) return fail()
@@ -99,7 +102,8 @@ export function assertAdvanceRecoveryBasis(projectId: number, advances: readonly
           claimed -= row.amountMinor
           attributed.set(row.advanceId, (attributed.get(row.advanceId) ?? 0) - row.amountMinor)
         }
-        creditEvents.push({ journalEntryId: refund.journalEntryId, date: refund.date, allocations: plan.allocations })
+        // التخصيص المخزَّن يحمل حصة كل جزء الضريبية (الخاصة بالجزء الأخير) — تُستخدم في إعادة التشغيل وتُطابق إعادة الحساب
+        creditEvents.push({ journalEntryId: refund.journalEntryId, date: refund.date, allocations: refund.restoredAdvanceAllocations })
         previous.push({ amountMinor: refund.amountMinor, restoredAdvanceMinor: refund.restoredAdvanceMinor!, allocations: refund.restoredAdvanceAllocations })
         previousId = refund.journalEntryId; previousDate = refund.date
       }
@@ -117,8 +121,7 @@ export function assertAdvanceRecoveryBasis(projectId: number, advances: readonly
     const running = advances.map(advance => advance.recoveredVatMinor != null ? { ...advance, recoveredMinor: 0, recoveredVatMinor: 0 } : { ...advance, recoveredMinor: 0 })
     const recoveryExtracts = extracts.filter(row => (row.advanceRecoveryMinor ?? 0) > 0)
     if (creditExtracts.length) {
-      // Replay only unambiguous journal events. The option remains experimental:
-      // this does not validate the customer, retention, tax or cash side.
+      // تُعاد فقط أحداث اليومية غير الملتبسة؛ التحقق من العميل والمحتجز والضريبة والنقد في مساره.
       const eventIds = new Set<number>(), extractIds = new Set<number>()
       const events: ({ kind: 'advance'; id: number; date: string } | { kind: 'recovery'; id: number; date: string; extract: RecoveryExtract } | { kind: 'credit'; id: number; date: string; allocations: readonly ProjectAdvanceAllocation[] })[] = []
       for (const advance of advances) events.push({ kind: 'advance', id: advance.journalEntryId, date: advance.date })
@@ -127,7 +130,8 @@ export function assertAdvanceRecoveryBasis(projectId: number, advances: readonly
         if (!Number.isSafeInteger(extract.id) || extract.id <= 0 || extractIds.has(extract.id) || !Number.isSafeInteger(extract.journalEntryId) || extract.journalEntryId <= 0 || !isValidExpiryDate(date) || !entry || entry.date !== date || entry.sourceType !== 'project_extract' || entry.sourceId !== extract.id || (entry.sourceCollection != null && entry.sourceCollection !== 'projectExtracts') || entry.reversedByEntryId != null || entry.reversesEntryId != null || !Array.isArray(entry.lines)) return fail()
         extractIds.add(extract.id)
         try { assertBalanced(entry.lines) } catch { return fail() }
-        const lines = entry.lines.filter(line => line.accountCode === '2109')
+        // 2109 يُطفأ بالصافي، وحصة الضريبة المستردة تُقيَّد 2102 مديناً (دفعة خاضعة) — المجموع = الاسترداد.
+        const lines = entry.lines.filter(line => line.accountCode === '2109' || (line.accountCode === '2102' && line.debit > 0))
         if (lines.some(line => !Number.isSafeInteger(line.debit) || !Number.isSafeInteger(line.credit) || line.credit !== 0 || line.debit < 0) || lines.reduce((sum, line) => sum + line.debit, 0) !== extract.advanceRecoveryMinor) return fail()
         events.push({ kind: 'recovery', id: extract.journalEntryId, date, extract })
       }
@@ -142,6 +146,9 @@ export function assertAdvanceRecoveryBasis(projectId: number, advances: readonly
           for (const part of event.allocations) {
             const advance = running.find(row => row.id === part.advanceId)
             if (!advance || advance.journalEntryId !== part.journalEntryId || advance.recoveredMinor < part.amountMinor) return fail()
+            // حصة الجزء الأخير (تقريب التوزيع العكسي) هي المرجع؛ ما خُزّن يجب أن يطابقها وإلا فالرصيد المعدل غير مثبت
+            const expectedVat = restoredAdvanceVatShare(advance as ProjectAdvanceRecord, part.amountMinor)
+            if (expectedVat !== (part.vatMinor ?? 0)) return fail()
             advance.recoveredMinor -= part.amountMinor
             if (advance.recoveredVatMinor != null) advance.recoveredVatMinor -= part.vatMinor ?? 0
           }
@@ -181,6 +188,15 @@ export function assertAdvanceRecoveryBasis(projectId: number, advances: readonly
       if (running.some((row, index) => row.recoveredMinor !== advances[index].recoveredMinor || (row.recoveredVatMinor ?? 0) !== (advances[index].recoveredVatMinor ?? 0))) return fail()
     }
   }
+}
+
+/** حصة الضريبة للجزء الأخير المسترد من الدفعة الذي يُعاد الآن — بنفس تقريب الاسترداد التراكمي (صفر لدفعة بلا واقعة ضريبية). */
+export function restoredAdvanceVatShare(advance: Pick<ProjectAdvanceRecord, 'tax' | 'recoveredMinor' | 'recoveredVatMinor'>, amountMinor: number): number {
+  const tax = advance.tax
+  if (!tax || !isValidAdvanceTaxEvidence(tax) || !Number.isSafeInteger(amountMinor) || amountMinor <= 0 || !Number.isSafeInteger(advance.recoveredMinor) || advance.recoveredMinor < amountMinor) return 0
+  const after = advance.recoveredMinor - amountMinor, total = tax.netMinor + tax.vatMinor
+  const share = Math.round(((after + amountMinor) * tax.vatMinor) / total) - Math.round((after * tax.vatMinor) / total)
+  return Math.max(0, Math.min(share, advance.recoveredVatMinor ?? 0, amountMinor))
 }
 
 /** فحص محلي قبل تغيير أرصدة الدفعات؛ لا يغني عن مطابقة المستندات والقيود. */

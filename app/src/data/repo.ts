@@ -78,7 +78,9 @@ import { assertProjectExtractOriginalIntegrity, assertProjectExtractRefundIntegr
 import { creditedProjectRetention } from '../core/projectExtractNet.ts'
 import { fullRetentionAllocations, planRetentionAllocations, type RetentionExtractAllocation } from '../core/projectRetentionAllocation.ts'
 import { projectNetQuantityHistory, type ProjectNetQuantityReport } from '../core/projectNetQuantityHistory.ts'
-import { assertAdvanceRecoveryBasis, allocateProjectAdvance, undoProjectAdvanceRecovery, type ProjectAdvanceAllocation } from '../core/projectAdvanceRecovery.ts'
+import { assertAdvanceRecoveryBasis, allocateProjectAdvance, undoProjectAdvanceRecovery, restoredAdvanceVatShare, type ProjectAdvanceAllocation } from '../core/projectAdvanceRecovery.ts'
+import { planAdvanceCredit } from '../core/projectAdvanceCreditPlan.ts'
+import { planProjectAdvanceCreditEntry } from '../core/projectAdvanceCreditEntry.ts'
 import { advanceTaxPortion, buildAdvanceRefundEntry, buildClientAdvanceTaxEntry, buildExtractEntryWithAdvanceTax, isValidAdvanceTaxEvidence, planProjectAdvanceTax, type ProjectAdvanceTaxEvidence, type ProjectAdvanceTaxFact } from '../core/projectAdvanceTax.ts'
 import { validateCommissionParty, buildEarnedAccrualEntry, buildEarnedCollectEntry, buildOwedAccrualEntry, buildOwedPayEntry, type CommissionParty, type CommissionDirection } from '../core/commissions.ts'
 import { validateStaffCommission, buildStaffCommissionAccrual, buildStaffCommissionPayout, buildStaffCommissionCancel, unpaidCommissionsMinor, type StaffCommission, type StaffCommissionSource } from '../core/staffCommissions.ts'
@@ -642,8 +644,8 @@ export interface ProjectExtract {
   refundedMinor?: number
   refundedTaxMinor?: number
   /** دليل إصدار إشعارات كمية؛ لا يُحوّل سجل قديم مالياً إلى سجل كمي تلقائياً. */
-  quantityCreditVersion?: 1 | 2
-  refunds?: (ServiceRefundRecord & { quantities?: ProjectRefundQuantity[]; grossMinor?: number; retentionMinor?: number; restoredAdvanceMinor?: number; evidence?: ProjectExtractCreditEvidence })[]
+  quantityCreditVersion?: 1 | 2 | 3
+  refunds?: (ServiceRefundRecord & { quantities?: ProjectRefundQuantity[]; grossMinor?: number; retentionMinor?: number; restoredAdvanceMinor?: number; restoredAdvanceAllocations?: ProjectAdvanceAllocation[]; evidence?: ProjectExtractCreditEvidence })[]
   /** §94: أثر التعديل بعد الإصدار — قيد عاكس ثم إعادة بناء بنفس الرقم (سجل تدقيق) */
   lastEditReason?: string
   editedAt?: string
@@ -5706,8 +5708,10 @@ function calculateOpenClientInvoices(raw: DataState, customerId: number, include
     const project = state.projects.find((item) => item.id === extract.projectId)
     if (!project || project.clientId !== customerId) continue
     for (const refund of extract.refunds ?? []) {
-      if (refund.mode !== 'customer_credit' || !Number.isSafeInteger(refund.amountMinor) || refund.amountMinor <= 0) continue
-      credits.push({ key: `extract-credit:${refund.journalEntryId}`, date: refund.date, number: extract.extractNumber, description: 'إشعار دائن مستخلص (إطفاء غير نقدي)', amountMinor: refund.amountMinor, specificDocKey: `extract:${extract.id}` })
+      // 1.0.82 (د2): الجزء المعاد إلى المقدمة يخصم من الإشعار على الذمة — أثره على العميل = الإشعار − المعاد
+      const clientEffect = refund.amountMinor - (refund.restoredAdvanceMinor ?? 0)
+      if (refund.mode !== 'customer_credit' || !Number.isSafeInteger(refund.amountMinor) || refund.amountMinor <= 0 || clientEffect <= 0) continue
+      credits.push({ key: `extract-credit:${refund.journalEntryId}`, date: refund.date, number: extract.extractNumber, description: 'إشعار دائن مستخلص (إطفاء غير نقدي)', amountMinor: clientEffect, specificDocKey: `extract:${extract.id}` })
     }
   }
   // لا نطرح رصيد الخدمة من أصل المستند ثم نفقد الفائض عند وجود
@@ -24696,12 +24700,21 @@ export const useRawDataStore = create<DataState>()(
         if (args.mode === 'cash') assertTreasuryForPosting(state, args.treasury ?? '1101', 'refund', args.amountMinor)
         if (!Array.isArray(args.quantities) || args.quantities.length === 0) throw new Error('اختر البنود والكميات للرد على المستخلص')
         const recovery = extract.advanceRecoveryMinor ?? 0
+        // 1.0.82 (د2): المقدمة المعادة تُحدَّد بطلب صريح داخل الإشعار (صفر أو مبلغ موجب) ضمن حدود
+        // محسوبة، وتُوزَّع عكسيًا على تخصيص المستخلص المثبت — والقيد والتسلسل يُدققان قبل الكتابة.
+        let advanceCredit: ReturnType<typeof planAdvanceCredit> | null = null
         if (recovery > 0) {
-          // المسار المحدود لا يعيد أي جزء من المقدمة؛ يلزم اختيار الصفر
-          // صراحة وتدقيق التوزيع الأصلي قبل الاعتماد على صافي المستحق.
-          if (args.restoredAdvanceMinor !== 0) throw new Error('حالياً لا يدعم الإشعار إلا اختيار صفر للمقدمة المعادة؛ تسوية رد المقدمة نفسها غير متاحة — راجع المحاسب')
           if (!extract.advanceAllocations?.length) throw new Error('توزيع استرداد المقدمة غير مثبت — راجع التاريخ')
           checkedProjectAdvanceBasis(state, project)
+          const requested = args.restoredAdvanceMinor
+          if (typeof requested !== 'number' || !Number.isSafeInteger(requested) || requested < 0) throw new Error('حدد مبلغ المقدمة المعاد صراحةً (صفر أو مبلغ موجب) قبل الإشعار')
+          // بلا مقدمة معادة يلزم أن يبقى من المستخلص ما يغطي الاسترداد؛ مع إعادة موجبة يقرر الحد الأدنى نموذج التوزيع أدناه
+          if (requested === 0 && (extract.refundedMinor ?? 0) + args.amountMinor > extract.totals.dueMinor - recovery) throw new Error('المتبقي من المستخلص لا يغطي المقدمة المستردة — يلزم تسوية المقدمة قبل الإشعار')
+          advanceCredit = planAdvanceCredit({
+            dueMinor: extract.totals.dueMinor, recoveryMinor: recovery, allocations: extract.advanceAllocations,
+            previous: (extract.refunds ?? []).map((row) => ({ amountMinor: row.amountMinor, restoredAdvanceMinor: row.restoredAdvanceMinor ?? 0, allocations: row.restoredAdvanceAllocations ?? [] })),
+            amountMinor: args.amountMinor, restoredAdvanceMinor: requested,
+          })
         } else if (args.restoredAdvanceMinor != null && args.restoredAdvanceMinor !== 0) throw new Error('لا توجد مقدمة مستردة يمكن إعادتها')
         // لا يمكن إسناد تحصيل محتجز أو فاتورة توثيق مشتركة سابقة إلى كل شريحة بدقة.
         if (extract.totals.retentionMinor > 0 && state.retentionReleases.some(row => row.projectId === project.id)) throw new Error('سبق تحصيل محتجز المشروع بلا توزيع مثبت على المستخلصات — راجع تسوية المحتجز')
@@ -24720,7 +24733,6 @@ export const useRawDataStore = create<DataState>()(
         }
         const quantityCredit = planProjectCreditAmounts({ lines: extract.lines, totals: extract.totals, refunds: projectCreditEvidence(extract.refunds ?? []), refundedMinor: extract.refundedMinor ?? 0, refundedTaxMinor: extract.refundedTaxMinor ?? 0, selected: args.quantities })
         if (quantityCredit.amountMinor !== args.amountMinor) throw new Error('تغيرت قيمة الإشعار منذ اختيار الكميات — أعد المعاينة')
-        if (recovery > 0 && (extract.refundedMinor ?? 0) + args.amountMinor > extract.totals.dueMinor - recovery) throw new Error('المتبقي من المستخلص لا يغطي المقدمة المستردة — يلزم تسوية المقدمة قبل الإشعار')
         // دليل الإشعار الدائن: السعودية تشترط مرجع الإشعار الضريبي عند عكس ضريبة المخرجات ودليل التسوية عند الرد النقدي؛
         // مرجع رد الماكينة دليل تسوية إن لم يُذكر غيره. السجلات القديمة بلا دليل لا تُعدَّل ولا تُختلق لها قيم.
         const creditEvidence = planProjectExtractCreditEvidence({ taxShareMinor: quantityCredit.taxShareMinor, mode: args.mode, evidence: args.evidence ?? null, terminalProviderReference: args.terminalRefund?.providerReference ?? null, required: useAppStore.getState().setup.countryCode === 'SA' })
@@ -24733,6 +24745,16 @@ export const useRawDataStore = create<DataState>()(
             { accountCode: args.mode === 'cash' ? args.treasury ?? '1101' : '1104', debit: 0, credit: quantityCredit.amountMinor, note: 'رد مستخلص بالكميات' },
           ],
         }
+        const restoredMinor = recovery > 0 ? args.restoredAdvanceMinor! : 0
+        // توزيع المعاد على الدفعات (عكسيًا من آخر تخصيص) مع حصة كل جزء الضريبية بنفس تقريب الاسترداد
+        const restoredAllocations = (advanceCredit?.allocations ?? []).map((part) => {
+          const advance = state.clientAdvances.find((row) => row.id === part.advanceId)
+          if (!advance) throw new Error('دفعة المقدمة المرتبطة بالتوزيع غير موجودة — راجع التاريخ')
+          return advance.tax ? { ...part, vatMinor: restoredAdvanceVatShare(advance, part.amountMinor) } : part
+        })
+        // الجزء المعاد إلى المقدمة يُعاد بتكوينه عند القبض: 2109 دائنًا بالصافي و2102 دائنًا بحصته الضريبية (دفعة خاضعة)،
+        // بدل الذمة/الخزينة — لا دفعة جديدة ولا حركة ماكينة؛ فلا ينقص تقرير الضريبة بمقدار الحصة المعادة.
+        if (restoredMinor > 0) built.lines = planProjectAdvanceCreditEntry({ grossMinor: quantityCredit.grossMinor, taxMinor: quantityCredit.taxShareMinor, retentionMinor: quantityCredit.retentionMinor, amountMinor: args.amountMinor, restoredAdvanceMinor: restoredMinor, restoredVatMinor: restoredAllocations.reduce((sum, part) => sum + (part.vatMinor ?? 0), 0), mode: args.mode, treasury: args.treasury, treasuryCodes: new Set(scoped.treasuries.map((row) => row.code)) }).lines.map((line) => ({ ...line, note: `${line.note} — مستخلص ${extract.extractNumber}` }))
         assertBalanced(built.lines)
         const entryId = nextId(state.journal, state.idFloors?.journal ?? 0)
         const entry: JournalEntry = {
@@ -24745,8 +24767,8 @@ export const useRawDataStore = create<DataState>()(
           ...extract,
           refundedMinor: (extract.refundedMinor ?? 0) + args.amountMinor,
           refundedTaxMinor: (extract.refundedTaxMinor ?? 0) + built.taxShareMinor,
-          quantityCreditVersion: extract.totals.retentionMinor > 0 ? 2 : 1,
-          refunds: [...(extract.refunds ?? []), { date: now.slice(0, 10), amountMinor: args.amountMinor, taxShareMinor: built.taxShareMinor, mode: args.mode, reason: args.reason, journalEntryId: entryId, quantities: args.quantities.map(row => ({ ...row })), grossMinor: quantityCredit.grossMinor, retentionMinor: quantityCredit.retentionMinor, ...(recovery > 0 ? { restoredAdvanceMinor: 0 } : {}), evidence: creditEvidence, ...approvalStamp(get(), args.approvedBy) }],
+          quantityCreditVersion: restoredMinor > 0 ? 3 : extract.totals.retentionMinor > 0 ? 2 : 1,
+          refunds: [...(extract.refunds ?? []), { date: now.slice(0, 10), amountMinor: args.amountMinor, taxShareMinor: built.taxShareMinor, mode: args.mode, reason: args.reason, journalEntryId: entryId, quantities: args.quantities.map(row => ({ ...row })), grossMinor: quantityCredit.grossMinor, retentionMinor: quantityCredit.retentionMinor, ...(recovery > 0 ? { restoredAdvanceMinor: restoredMinor, ...(restoredMinor > 0 ? { restoredAdvanceAllocations: restoredAllocations } : {}) } : {}), evidence: creditEvidence, ...approvalStamp(get(), args.approvedBy) }],
         }
         let terminalRefund: PaymentTerminalTransaction | null = null
         if (args.terminalRefund) {
@@ -24763,7 +24785,22 @@ export const useRawDataStore = create<DataState>()(
           const activeUser = state.appUsers.find((user) => user.id === state.currentUserId); if (activeUser && activeUser.roleId !== 'owner' && activeUser.paymentTerminalAccess) assertTerminalOperation(activeUser.paymentTerminalAccess, original.terminalId, 'refund', args.amountMinor)
           terminalRefund = buildTerminalRefund(original, state.paymentTerminalTransactions, { documentId: `${extract.id}:refund:${entryId}`, amountMinor: args.amountMinor, providerReference: args.terminalRefund.providerReference, occurredAt: now, userId: state.currentUserId ?? 0 })
         }
-        set({ projectExtracts: state.projectExtracts.map((e) => (e.id === extract.id ? updated : e)), journal: [...state.journal, entry], ...(terminalRefund ? { paymentTerminalTransactions: [...state.paymentTerminalTransactions, terminalRefund] } : {}) })
+        // 1.0.82 (د2): خفّض المسترد من كل دفعة بمقدار ما أُعيد إليها (وحصته الضريبية) ثم دقّق السلسلة كلها قبل الكتابة
+        let clientAdvances = state.clientAdvances
+        if (restoredMinor > 0) {
+          clientAdvances = state.clientAdvances.map((advance) => {
+            const parts = restoredAllocations.filter((part) => part.advanceId === advance.id)
+            if (!parts.length) return advance
+            const amount = parts.reduce((sum, part) => sum + part.amountMinor, 0), vat = parts.reduce((sum, part) => sum + (part.vatMinor ?? 0), 0)
+            if (amount > advance.recoveredMinor) throw new Error('المعاد إلى الدفعة يتجاوز ما استُرد منها — راجع التاريخ')
+            return advance.recoveredVatMinor != null || advance.tax ? { ...advance, recoveredMinor: advance.recoveredMinor - amount, recoveredVatMinor: (advance.recoveredVatMinor ?? 0) - vat } : { ...advance, recoveredMinor: advance.recoveredMinor - amount }
+          })
+          const journalNext = customerReviewJournal({ ...state, journal: [...state.journal, entry] })
+          const extractsNext = state.projectExtracts.map((row) => (row.id === extract.id ? updated : row))
+          assertAdvanceRecoveryBasis(project.id, clientAdvances.filter((row) => row.projectId === project.id), extractsNext.filter((row) => row.projectId === project.id), journalNext, new Set(scoped.treasuries.map((row) => row.code)))
+          assertProjectExtractRefundIntegrity(extractsNext.filter((row) => row.projectId === project.id), journalNext)
+        }
+        set({ projectExtracts: state.projectExtracts.map((e) => (e.id === extract.id ? updated : e)), journal: [...state.journal, entry], clientAdvances, ...(terminalRefund ? { paymentTerminalTransactions: [...state.paymentTerminalTransactions, terminalRefund] } : {}) })
         return updated
       },
 

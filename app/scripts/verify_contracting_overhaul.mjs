@@ -119,8 +119,8 @@ console.log('② المستخلصات: التعديل بقيد عاكس وإعا
 
   /* لا يُقبل رد حر أو إعادة موجبة للمقدمة قبل اكتمال تسويتها. */
   throws('رفض الإشعار الحر ولو احتوى المستخلص على محتجز ودفعة', () => st().refundProjectExtract({ extractId: ex2.id, amountMinor: 10_000, mode: 'cash', treasury: '1101', reason: 'رفض جزء من الحفر' }), 'البنود والكميات')
-  throws('رفض الإشعار بلا اختيار صريح للصفر في المقدمة', () => st().refundProjectExtract({ extractId: ex2.id, quantities: [{ boqItemId: b1.id, qty: 1 }], amountMinor: 10_000, mode: 'cash', treasury: '1101', reason: 'رفض جزء من الحفر' }), 'اختيار صفر')
-  throws('رفض إعادة مبلغ موجب للمقدمة حتى اكتمال التسوية', () => st().refundProjectExtract({ extractId: ex2.id, quantities: [{ boqItemId: b1.id, qty: 1 }], amountMinor: 10_000, restoredAdvanceMinor: 100, mode: 'cash', treasury: '1101', reason: 'رفض جزء من الحفر' }), 'اختيار صفر')
+  throws('رفض الإشعار بلا طلب صريح لمبلغ المقدمة المعادة (صفر أو موجب)', () => st().refundProjectExtract({ extractId: ex2.id, quantities: [{ boqItemId: b1.id, qty: 1 }], amountMinor: 10_000, mode: 'cash', treasury: '1101', reason: 'رفض جزء من الحفر' }), 'صراحةً')
+  throws('رفض إعادة مقدمة تتجاوز حد الأعلى للمبلغ المعاد (10,000)', () => st().refundProjectExtract({ extractId: ex2.id, quantities: [{ boqItemId: b1.id, qty: 1 }], amountMinor: 10_000, restoredAdvanceMinor: 10_001, mode: 'cash', treasury: '1101', reason: 'رفض جزء من الحفر' }), 'غير صالح')
 
   /* لا يُعكس تخصيص الأقدم مع بقاء استرداد لاحق؛ أزل اللاحق ثم عدّل الأقدم. */
   const beforeAdvanceEdit = st()
@@ -364,6 +364,36 @@ console.log('⑦ محاذاة pro-acc: العقد صافٍ · سقف المست�
   ok('سند القبض: حقل مشروع اختياري بيانياً (data-voucher-project)', vouchersPage.includes('data-voucher-project') && vouchersPage.includes('بدون مشروع'))
   ok('تحصيلات العملاء: سندات القبض الموسومة بمشاريع تظهر بقسم خاص', opsPages.includes('data-project-receipt-vouchers'))
   ok('تقارير المقاولات: بطاقة المصادر تفصل مستندات 5110 عن تخصيص قسائم 5102', reportsPage.includes('data-cost-sources') && reportsPage.includes('مستندات 5110 وتخصيص 5102') && reportsPage.includes('getProjectPayrollCosts') && reportsPage.includes('selected.payrollTotal') && reportsPage.includes('selected.card.costsMinor'))
+}
+
+/* ═══ ⑧ 1.0.82 (د2): المقدمة المعادة الموجبة داخل إشعار المستخلص — طلب صريح ضمن حدود، قيد 2109 دائنًا، رصيد الدفعة يُخفَّض ═══ */
+console.log('⑧ المقدمة المعادة بالإشعار: الحدود · القيد · رصيد الدفعة · الدفتر')
+{
+  st().addProject({ nameAr: 'إعادة المقدمة', clientId: 9901, clientName: 'العميل أ', contractValueMinor: 1_000_000, retentionPercent: 0, startDate: '2026-09-01', notes: '' })
+  const p8 = st().projects.at(-1)
+  st().addBoqItem({ projectId: p8.id, code: '1', descriptionAr: 'أعمال', unit: 'م', qty: 100, unitPriceMinor: 10_000 })
+  const item8 = st().boqItems.filter((b) => b.projectId === p8.id)[0]
+  st().receiveClientAdvance({ projectId: p8.id, amountMinor: 100_000, treasury: '1101' })
+  const adv8 = () => st().clientAdvances.find((a) => a.projectId === p8.id)
+  st().addProjectExtract({ projectId: p8.id, description: 'مستخلص 1', extractQtyLines: [{ boqItemId: item8.id, cumulativeQty: 40 }], vatPercent: 0, payment: 'credit', advanceRecoveryMinor: 40_000 })
+  const ex8 = st().addProjectExtract({ projectId: p8.id, description: 'مستخلص 2', extractQtyLines: [{ boqItemId: item8.id, cumulativeQty: 60 }], vatPercent: 0, payment: 'credit', advanceRecoveryMinor: 20_000 })
+  ok('قبل الإشعار: المسترد 60,000 ورصيد المقدمة 40,000', adv8().recoveredMinor === 60_000 && st().getAdvanceBalance(p8.id) === 40_000, `${adv8().recoveredMinor} / ${st().getAdvanceBalance(p8.id)}`)
+  const balanceBefore = st().getCustomerBalance(9901)
+  const before8 = st()
+  throws('رفض مبلغ سالب للمقدمة المعادة', () => st().refundProjectExtract({ extractId: ex8.id, quantities: [{ boqItemId: item8.id, qty: 1 }], amountMinor: 10_000, restoredAdvanceMinor: -1, mode: 'customer_credit', reason: 'رفض' }), 'صراحةً')
+  ok('الرفض بلا أي كتابة', st().journal === before8.journal && st().clientAdvances === before8.clientAdvances && st().projectExtracts === before8.projectExtracts)
+  const ex8r = st().refundProjectExtract({ extractId: ex8.id, quantities: [{ boqItemId: item8.id, qty: 1 }], amountMinor: 10_000, restoredAdvanceMinor: 10_000, mode: 'customer_credit', reason: 'رفض جزء من الأعمال' })
+  const refund8 = ex8r.refunds.at(-1), entry8 = st().journal.find((e) => e.id === refund8.journalEntryId)
+  const credit8 = (code) => entry8.lines.filter((l) => l.accountCode === code).reduce((x, l) => x + l.credit - l.debit, 0)
+  ok('الإشعار نسخة 3 ومبلغ المعاد 10,000 بتخصيص معكوس على الدفعة', ex8r.quantityCreditVersion === 3 && refund8.restoredAdvanceMinor === 10_000 && refund8.restoredAdvanceAllocations.length === 1 && refund8.restoredAdvanceAllocations[0].advanceId === adv8().id && refund8.restoredAdvanceAllocations[0].amountMinor === 10_000)
+  ok('القيد: 2109 دائن 10,000 · 1104 دائن 0 (المعاد يغطي الإشعار) · 4102 مدين 10,000', credit8('2109') === 10_000 && credit8('1104') === 0 && credit8('4102') === -10_000, JSON.stringify(entry8.lines))
+  ok('رصيد الدفعة يُخفَّض: المسترد 60,000 ⇐ 50,000 والرصيد 50,000', adv8().recoveredMinor === 50_000 && st().getAdvanceBalance(p8.id) === 50_000, `${adv8().recoveredMinor} / ${st().getAdvanceBalance(p8.id)}`)
+  ok('أثر العميل = الإشعار − المعاد = 0 (لا ازدواج خصم)', st().getCustomerBalance(9901) === balanceBefore, `${balanceBefore} → ${st().getCustomerBalance(9901)}`)
+  ok('الدليل: سجل الإشعار يحمل السبب', refund8.reason === 'رفض جزء من الأعمال')
+  ok('الدفتر متوازن بعد الإشعار المعاد', balanced())
+  throws('بعد الإشعار: المعاد لا يتجاوز الإشعار (10,000)', () => st().refundProjectExtract({ extractId: ex8.id, quantities: [{ boqItemId: item8.id, qty: 1 }], amountMinor: 10_000, restoredAdvanceMinor: 10_001, mode: 'customer_credit', reason: 'رفض' }), 'غير صالح')
+  const { readFileSync: read8 } = await import('node:fs')
+  ok('الواجهة: حقل «المقدمة المعادة» بطلب صريح وحدود محسوبة', read8(new URL('../src/ui/contracting/ProjectExtractCreditBox.tsx', import.meta.url), 'utf8').includes('المقدمة المعادة'))
 }
 
 console.log('─'.repeat(60))

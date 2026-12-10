@@ -38,6 +38,7 @@ export function assertProjectExtractRefundIntegrity(
   journal: ReadonlyMap<number, JournalEntry>,
   options?: { experimentalAdvanceReplay?: boolean },
 ): void {
+  void options // خيار التجربة السابق لم يعد شرطًا (1.0.82): النسخة 3 تُدقق دائمًا
   if (!Array.isArray(extracts as unknown)) throw new FinancialDataReviewError('إشعارات المستخلصات')
   const used = new Set<number>()
   for (const extract of extracts) {
@@ -49,8 +50,9 @@ export function assertProjectExtractRefundIntegrity(
     const refunds = extract.refunds ?? []
     if (refunds.some(row => !row || typeof row !== 'object' || Array.isArray(row))) return fail()
     const hasEvidence = refunds.some(row => row.quantities != null || row.grossMinor != null || row.retentionMinor != null || row.restoredAdvanceMinor != null)
-    // نسخة إعادة المقدمة تجريبية فقط؛ لا تفتح المسار التشغيلي أو التقارير.
-    const experimental = extract.quantityCreditVersion === 3 && options?.experimentalAdvanceReplay === true
+    // النسخة 3 (1.0.82 — د2): إشعار يعيد جزءًا من المقدمة المستردة؛ يُدقق بالتوزيع المعكوس وإعادة التشغيل.
+    // (كان تجريبيًا يتطلب `experimentalAdvanceReplay`؛ صار مسارًا تشغيليًا بضوابطه.)
+    const experimental = extract.quantityCreditVersion === 3
     if (extract.quantityCreditVersion != null && extract.quantityCreditVersion !== 1 && extract.quantityCreditVersion !== 2 && !experimental) return fail()
     if (extract.quantityCreditVersion != null && !refunds.length) return fail()
     if (hasEvidence && extract.quantityCreditVersion == null) return fail()
@@ -111,8 +113,10 @@ export function assertProjectExtractRefundIntegrity(
       const totalDebit = entry.lines.reduce((n, line) => n + line.debit, 0)
       const retention = extract.quantityCreditVersion === 2 || experimental ? refund.retentionMinor! : 0
       const restored = experimental ? refund.restoredAdvanceMinor! : 0
-      if (extract.quantityCreditVersion != null && (sum('2109', 'debit') !== 0 || sum('2109', 'credit') !== restored)) return fail()
-      if (totalDebit !== refund.amountMinor + retention || sum('4102', 'debit') !== refund.amountMinor - refund.taxShareMinor + retention || sum('2102', 'debit') !== refund.taxShareMinor || sum('1105', 'credit') !== retention || sum('1105', 'debit') !== 0 || sum('4102', 'credit') !== 0 || sum('2102', 'credit') !== 0 || sum('1104', 'debit') !== 0 || sum('1104', 'credit') !== (refund.mode === 'customer_credit' ? refund.amountMinor - restored : 0)) return fail()
+      // الجزء المعاد يعود بتكوينه عند القبض: 2109 بالصافي + 2102 بحصته الضريبية (المجموع = المعاد)؛ سطر 2102 الدائن للحصة فقط
+      const restoredVat = experimental ? ((refund.restoredAdvanceAllocations ?? []) as readonly { vatMinor?: number }[]).reduce((n, row) => n + (row.vatMinor ?? 0), 0) : 0
+      if (extract.quantityCreditVersion != null && (sum('2109', 'debit') !== 0 || sum('2109', 'credit') !== restored - restoredVat || sum('2102', 'credit') !== restoredVat)) return fail()
+      if (totalDebit !== refund.amountMinor + retention || sum('4102', 'debit') !== refund.amountMinor - refund.taxShareMinor + retention || sum('2102', 'debit') !== refund.taxShareMinor || sum('1105', 'credit') !== retention || sum('1105', 'debit') !== 0 || sum('4102', 'credit') !== 0 || sum('1104', 'debit') !== 0 || sum('1104', 'credit') !== (refund.mode === 'customer_credit' ? refund.amountMinor - restored : 0)) return fail()
       amount += refund.amountMinor
       tax += refund.taxShareMinor
     }

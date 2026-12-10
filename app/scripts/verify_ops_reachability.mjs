@@ -123,7 +123,6 @@ const DOCUMENTED_DEAD_FILES = new Map([
   ['src/core/documentTax.ts', 'ضريبة المستند — يستورده taxResolution وحده'],
   ['src/core/documentTotals.ts', 'إجماليات مستند — مختبر بلا مستهلك (الإجماليات الفعلية في repo)'],
   ['src/core/paymentTerms.ts', 'جدول سداد آجل — مختبر بلا مستهلك'],
-  ['src/core/projectAdvanceCreditEntry.ts', 'قيد دفعة مقدمة مشروع — مختبر بلا مستهلك'],
   ['src/core/releaseReadiness.ts', 'قائمة جاهزية إصدار — بلا مستورد وبلا اختبار'],
   ['src/core/taxDocumentGuard.ts', 'حارس ضريبة المستند — مختبر بلا مستهلك'],
   ['src/core/taxPricing.ts', 'تسعير ضريبي — مختبر بلا مستهلك'],
