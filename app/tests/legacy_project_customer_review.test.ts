@@ -639,7 +639,7 @@ it('يطابق فاتورة إضافية قديمة بلا وسم أو إعدا�
 it('يستعيد سجل العميل المفقود وحده من نسخة مطابقة دون استبدال البيانات أو القيود', () => {
   const { customer, project } = legacy()
   useRawDataStore.setState({ projects: S().projects.map(p => ({ ...p, clientId: customer.id })) })
-  const backup = JSON.stringify(buildBackup({ appState: null, storeState: { state: JSON.parse(JSON.stringify(useRawDataStore.getState())), version: 27 }, appDataVersion: 27, shopName: 'منشأة الاختبار' }))
+  const backup = JSON.stringify(buildBackup({ appState: null, storeState: { state: JSON.parse(JSON.stringify(useRawDataStore.getState())), version: 28 }, appDataVersion: 28, shopName: 'منشأة الاختبار' }))
   useRawDataStore.setState({ customers: [] })
   const beforeJournal = S().journal
   const preview = S().previewMissingProjectCustomerBackup(project.id, backup)
@@ -656,7 +656,7 @@ it('يستعيد سجل العميل المفقود وحده من نسخة مط�
 it('يرفض نسخة غير مطابقة أو مالكاً غير مخول واستعادة تغيرت بياناتها بعد الفحص', () => {
   const { customer, project } = legacy()
   useRawDataStore.setState({ projects: S().projects.map(p => ({ ...p, clientId: customer.id })) })
-  const backup = JSON.stringify(buildBackup({ appState: null, storeState: { state: JSON.parse(JSON.stringify(useRawDataStore.getState())), version: 27 }, appDataVersion: 27, shopName: 'منشأة الاختبار' }))
+  const backup = JSON.stringify(buildBackup({ appState: null, storeState: { state: JSON.parse(JSON.stringify(useRawDataStore.getState())), version: 28 }, appDataVersion: 28, shopName: 'منشأة الاختبار' }))
   useRawDataStore.setState({ customers: [] })
   const preview = S().previewMissingProjectCustomerBackup(project.id, backup)
   const args = { projectId: project.id, backup, fingerprint: preview.fingerprint, reason: 'مطابقة', confirmed: true }
@@ -673,7 +673,7 @@ it('يرفض استعادة سجل عميل من نسخة إذا تغيرت بي
   const { customer, project } = legacy()
   S().addCustomer({ ...EMPTY_EXTENDED, nameAr: 'آخر', phone: '', creditLimitMinor: 0, notes: '' })
   useRawDataStore.setState({ projects: S().projects.map(p => ({ ...p, clientId: customer.id })) })
-  const backup = JSON.stringify(buildBackup({ appState: null, storeState: { state: JSON.parse(JSON.stringify(useRawDataStore.getState())), version: 27 }, appDataVersion: 27, shopName: 'منشأة الاختبار' }))
+  const backup = JSON.stringify(buildBackup({ appState: null, storeState: { state: JSON.parse(JSON.stringify(useRawDataStore.getState())), version: 28 }, appDataVersion: 28, shopName: 'منشأة الاختبار' }))
   useRawDataStore.setState({ customers: S().customers.filter(c => c.id !== customer.id).map(c => ({ ...c, phone: '010' })) })
   expect(() => S().previewMissingProjectCustomerBackup(project.id, backup)).toThrow(/العملاء الأخرى/)
 })
@@ -730,7 +730,7 @@ it('يستعيد عميل النسخة الفعلية ويصمد بعد حفظ S
     useRawDataStore.setState({ projects: S().projects.map(p => ({ ...p, clientId: customer.id })) })
     await flushSecureStorageWrites('shopsys-data')
     const stored = await secureStorage.getItem('shopsys-data')
-    const backup = JSON.stringify(buildBackup({ appState: {}, storeState: JSON.parse(stored!), appDataVersion: 27, shopName: 'منشأة' }))
+    const backup = JSON.stringify(buildBackup({ appState: {}, storeState: JSON.parse(stored!), appDataVersion: 28, shopName: 'منشأة' }))
     useRawDataStore.setState({ customers: [] })
     const p = S().previewMissingProjectCustomerBackup(project.id, backup)
     S().restoreMissingProjectCustomerBackup({ projectId: project.id, backup, fingerprint: p.fingerprint, reason: 'مطابقة نسخة فعلية', confirmed: true })
@@ -758,7 +758,7 @@ it('يرفض نقل مشروع أو مستخلصات صريحة بين فرعي�
   const main = { id: 1, nameAr: 'الرئيسي', isMain: true, warehouseId: 1, treasuryCode: '1101', active: true }
   const second = { id: 2, nameAr: 'الثاني', isMain: false, warehouseId: 2, treasuryCode: '1102', active: true }
   useRawDataStore.setState({ branches: [main, second], activeBranchId: null, customers: S().customers.map(c => ({ ...c, branchId: 2 })), projects: S().projects.map(p => ({ ...p, clientId: customer.id })) })
-  const backup = JSON.stringify(buildBackup({ appState: null, storeState: { state: JSON.parse(JSON.stringify(useRawDataStore.getState())), version: 27 }, appDataVersion: 27, shopName: 'منشأة' }))
+  const backup = JSON.stringify(buildBackup({ appState: null, storeState: { state: JSON.parse(JSON.stringify(useRawDataStore.getState())), version: 28 }, appDataVersion: 28, shopName: 'منشأة' }))
   useRawDataStore.setState({ customers: [] })
   expect(() => S().previewMissingProjectCustomerBackup(project.id, backup)).toThrow(/الفروع/)
   expect(S().customers).toHaveLength(0)

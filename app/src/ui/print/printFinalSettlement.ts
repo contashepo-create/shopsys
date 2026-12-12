@@ -53,7 +53,7 @@ export function finalSettlementBodyHtml(args: Pick<FinalSettlementPrintArgs, 'pr
       totalRow: ['', 'إجمالي الاستقطاعات', '', '', `${fmt(snapshot.deductionsMinor)} ${args.currency}`],
     })
     : '<p>لا بنود استقطاع في هذه التسوية.</p>'
-  const extracts = `عدد المستخلصات: ${snapshot.extractsCount} — آخر مستخلص: ${snapshot.lastExtractDate ?? '—'}${snapshot.hasFinalExtract ? ' (يوجد مستخلص ختامي)' : ' (لا مستخلص ختامي)'}`
+  const extracts = `عدد المستخلصات: ${snapshot.extractsCount} — آخر مستخلص: ${snapshot.lastExtractDate ?? '—'}${snapshot.hasFinalExtract ? (snapshot.finalReopened ? ' (الختامي مُعاد فتحه — يلزم ختامي جديد)' : ' (يوجد مستخلص ختامي)') : ' (لا مستخلص ختامي)'}`
   const approval = record.status === 'approved'
     ? `اعتُمدت في ${escHtml(record.approvedAt ?? '')} بواسطة ${escHtml(record.approvedBy ?? '')} — ${record.projectStatusAtApproval === 'completed' ? 'كان المشروع مكتملًا سلفًا بتحصيل المحتجز؛ ثُبّتت التسوية كمستند ختامي.' : 'أُقفل المشروع بهذه التسوية.'}`
     : 'مسودة للمراجعة — لا تُقفل المشروع ولا تُغيّر أي رقم حتى الاعتماد.'

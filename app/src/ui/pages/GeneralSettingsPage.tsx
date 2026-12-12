@@ -5,7 +5,7 @@ import { QuickSelect } from '../components/KeyboardPickers.tsx'
  */
 import { useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { Percent, Globe2, ShieldAlert, Warehouse, CalendarCheck2, Lock, Gift, Coins, Building2, CalendarClock } from 'lucide-react'
+import { Percent, Globe2, ShieldAlert, Warehouse, CalendarCheck2, Lock, Gift, Coins, Building2, CalendarClock, LockOpen } from 'lucide-react'
 import { useAppStore } from '../../stores/app.store.ts'
 import { useDataStore, useRawDataStore } from '../../data/repo.ts'
 import { ARAB_COUNTRIES, getCountry } from '../../core/countries.ts'
@@ -24,7 +24,7 @@ import { todayLocalIso } from '../../core/time.ts'
 
 export function GeneralSettingsPage() {
   const { setup, fiscalYears: allFiscalYears, addFiscalYear, loyalty, updateLoyalty, applyActivityChangeKey, toggleModule, activatedPayload, updateSetup, updateCompanyName, updateTaxSettings, activeBranchContext } = useAppStore()
-  const { warehouses, branches, closeFiscalYear, reopenFiscalYear, journal, currentUserId, appUsers } = useDataStore()
+  const { warehouses, branches, closeFiscalYear, reopenFiscalYear, journal, currentUserId, appUsers, finalExtractReopenEnabled, setFinalExtractReopenEnabled } = useDataStore()
   // إظهار تحذير عام فقط؛ لا نعرض تفاصيل القيود خارج صلاحية الفرع.
   const rawJournal = useRawDataStore(state => state.journal)
   const fiscalYears = useMemo(() => fiscalYearsForBranch(allFiscalYears, activeBranchContext?.id ?? null, Boolean(activeBranchContext?.isMain)), [allFiscalYears, activeBranchContext?.id, activeBranchContext?.isMain])
@@ -477,6 +477,27 @@ export function GeneralSettingsPage() {
           </QuickSelect>
         </div>
       </section>
+
+      {/* 1.0.85 (د5): ميزة تجريبية — إعادة فتح الختامي (معطّلة افتراضيًا حتى تجربة جهازين فعليين) */}
+      {ownerSession && (
+        <section className="anim-up rounded-2xl bg-white dark:bg-card-dark border border-amber-300/60 dark:border-amber-500/30 p-5" style={{ animationDelay: '150ms' }} data-final-reopen-flag>
+          <h3 className="font-extrabold text-slate-800 dark:text-white mb-1 flex items-center gap-2">
+            <LockOpen size={17} className="text-amber-500" /> ميزة تجريبية: إعادة فتح الختامي
+          </h3>
+          <p className="text-[11.5px] text-slate-400 mb-3">
+            قرار د5: تُنفَّذ وتُختبر خلف هذا العلم ويبقى النشر معطّلًا حتى تجربة جهازين فعليين. إعادة الفتح مستند إداري مؤرَّخ بتاريخ قراره:
+            المستخلص الختامي الأصلي وقيده لا يتغيران، وبعده تُقبل أوامر التغيير والبنود والمستخلصات حتى ختامي جديد بتاريخه الفعلي يُعيد الإقفال.
+          </p>
+          <label className="flex items-center gap-2 text-sm">
+            <input type="checkbox" data-final-reopen-toggle checked={finalExtractReopenEnabled} onChange={(e) => {
+              const next = e.target.checked
+              try { setFinalExtractReopenEnabled(next); toast.show(next ? 'فُعِّلت ميزة إعادة فتح الختامي (تجريبية) على هذا الجهاز' : 'عُطِّلت ميزة إعادة فتح الختامي') }
+              catch (error) { toast.show(error instanceof Error ? error.message : 'تعذّر تغيير العلم', 'error') }
+            }} />
+            تفعيل «إعادة فتح الختامي» على هذا الجهاز (تجريبي — المالك فقط)
+          </label>
+        </section>
+      )}
 
       {/* النشاط والوحدات */}
       <section className="anim-up rounded-2xl bg-white dark:bg-card-dark border border-slate-200 dark:border-slate-800 p-5" style={{ animationDelay: '160ms' }}>

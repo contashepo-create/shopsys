@@ -86,6 +86,7 @@ import {
   CAPITALIZABLE_EXPENSE_ACCOUNTS, eclAdjustmentMinor, eclRequiredMinor, eclShareForDebts, IFRS_ACCOUNTS, onerousPosition, openDebtsFromStatement, pickOldestDebts, revenueBasedDueMinor, straightLineDueMinor, validateEclRates,
   type AmortizationMethod, type BadDebtWriteOff, type ContractCostAsset, type ContractCostKind, type EclAdjustment, type EclRates, type OnerousEstimate,
 } from '../core/ifrsProvisions.ts'
+import { finalExtractLock, finalReopenNumber, projectHasCreditNotices, reopenedFinalExtractIds, reopenFinalBlockers, type FinalExtractLock, type FinalExtractReopen } from '../core/finalExtractReopen.ts'
 import { advanceTaxPortion, buildAdvanceRefundEntry, buildClientAdvanceTaxEntry, buildExtractEntryWithAdvanceTax, isValidAdvanceTaxEvidence, planProjectAdvanceTax, type ProjectAdvanceTaxEvidence, type ProjectAdvanceTaxFact } from '../core/projectAdvanceTax.ts'
 import { validateCommissionParty, buildEarnedAccrualEntry, buildEarnedCollectEntry, buildOwedAccrualEntry, buildOwedPayEntry, type CommissionParty, type CommissionDirection } from '../core/commissions.ts'
 import { validateStaffCommission, buildStaffCommissionAccrual, buildStaffCommissionPayout, buildStaffCommissionCancel, unpaidCommissionsMinor, type StaffCommission, type StaffCommissionSource } from '../core/staffCommissions.ts'
@@ -2090,6 +2091,9 @@ interface DataState {
   badDebtWriteOffs: BadDebtWriteOff[]
   contractCostAssets: ContractCostAsset[]
   onerousEstimates: OnerousEstimate[]
+  /* ─── 1.0.85 (د5): إعادة فتح الختامي — سجلات إدارية لا قيد لها؛ والعلم معطّل حتى تجربة جهازين ─── */
+  finalExtractReopens: FinalExtractReopen[]
+  finalExtractReopenEnabled: boolean
   quotations: Quotation[] // عروض أسعار ومناقصات (طلب المالك)
   /* عمق المقاولات (مقارنة pro-acc — طلب المالك) */
   boqItems: BoqItem[] // جداول الكميات لكل مشروع
@@ -3375,6 +3379,13 @@ interface DataState {
   amortizeContractCost: (args: { assetId: number; date?: string }) => ContractCostAsset
   /** يعدم أصل تكلفة عقد (عقد ضعيف) إلى 5122. */
   writeOffContractCost: (args: { assetId: number; amountMinor?: number; date?: string; reason: string }) => ContractCostAsset
+  /* ─── 1.0.85 (د5): إعادة فتح الختامي — خلف علم معطّل حتى تجربة جهازين ─── */
+  getFinalExtractLock: (projectId: number) => FinalExtractLock
+  getFinalReopenPreview: (projectId: number) => { lock: FinalExtractLock; flagEnabled: boolean; blockers: string[] }
+  /** تفعيل الميزة التجريبية — المالك فقط؛ يُثبَّت في سجل التدقيق */
+  setFinalExtractReopenEnabled: (enabled: boolean) => void
+  /** مستند إداري لا قيد له: الختامي الأصلي لا يُمسّ، وبعده تُقبل أوامر التغيير والمستخلصات حتى ختامي جديد بتاريخه الفعلي */
+  reopenFinalExtract: (args: { projectId: number; reason: string; evidenceReference: string; date?: string; confirmed: boolean }) => FinalExtractReopen
   /** ربحية مشروع محسوبة من مستخلصاته وتكاليفه */
   getProjectProfit: (projectId: number) => ProjectProfit
   /**
@@ -3992,6 +4003,30 @@ function fmtMinorPlain(minor: number): string {
   return (minor / 100).toLocaleString('en-US', { maximumFractionDigits: 2 })
 }
 
+/** 1.0.85 (د5): موانع إعادة فتح الختامي كما تُفحص فعلاً — للمعاينة وللتنفيذ معًا. */
+function finalReopenPreviewFor(state: DataState, scoped: DataState, project: Project, date = todayLocalIso()): { lock: FinalExtractLock; flagEnabled: boolean; blockers: string[] } {
+  const lock = finalExtractLock(project.id, scoped.projectExtracts, scoped.finalExtractReopens)
+  const closed = settlementClosedYear(date, state)
+  return {
+    lock,
+    flagEnabled: state.finalExtractReopenEnabled,
+    blockers: reopenFinalBlockers({
+      flagEnabled: state.finalExtractReopenEnabled,
+      lock,
+      projectStatus: project.status,
+      hasCreditNotices: projectHasCreditNotices(scoped.projectExtracts, project.id),
+      approvedFinalSettlement: scoped.projectFinalSettlements.some((row) => row.projectId === project.id && row.status === 'approved'),
+      closedYearName: closed?.nameAr ?? null,
+      dateIsNotToday: date !== todayLocalIso(),
+    }),
+  }
+}
+
+/** 1.0.85 (د5): حراس «صدر مستخلص ختامي» تنظر إلى أحدث ختامي وسجل إعادة فتحه — الفتح يرفع القفل. */
+function projectFinalLocked(extracts: readonly ProjectExtract[], reopens: readonly FinalExtractReopen[], projectId: number): boolean {
+  return finalExtractLock(projectId, extracts, reopens).locked
+}
+
 /** 1.0.83 (د4): صلاحية حركات IFRS المالية — صلاحية النشاط نفسها التي تحمي اعتماد التسوية الختامية. */
 function assertIfrsPermission(state: DataState, action: string): void {
   if (state.currentUserId == null) return
@@ -4230,7 +4265,7 @@ function usedRefCodes(state: Pick<DataState, 'sales' | 'purchases' | 'saleReturn
 
 /** إصدار persist لقاعدة shopsys-data — مصدر وحيد تستورده صفحات النسخ والتليجرام
  *  (9 = أكواد مرجعية للفواتير، 8 = ملفات العهد المتكاملة + استرداد السلف على شهور، 7 = خزائن متعددة + دفع مجزأ) */
-export const DATA_VERSION = 27 // 27: حركات IFRS 15/9 (مخصص ائتماني · عقود ضعيفة · تكاليف عقود) — 26: التسوية الختامية للمشاريع — 18: تسجيل الدخول الفعلي + الصرف الداخلي — 19: العروض الترويجية/الباقات — 20: الفروع الحقيقية — 21: استحقاقات مصروفات الشراء ومراكز تكلفة مركبات الأسطول — 22: مراكز التكلفة العامة — 23: بنود المصروف القابلة لإعادة الاستخدام — 24: شجرة وموازنات المراكز العامة — 25: تحويل سداد استحقاقات المصروفات إلى سندات صرف ظاهرة
+export const DATA_VERSION = 28 // 28: إعادة فتح الختامي (سجلات + علم) — 27: حركات IFRS 15/9 (مخصص ائتماني · عقود ضعيفة · تكاليف عقود) — 26: التسوية الختامية للمشاريع — 18: تسجيل الدخول الفعلي + الصرف الداخلي — 19: العروض الترويجية/الباقات — 20: الفروع الحقيقية — 21: استحقاقات مصروفات الشراء ومراكز تكلفة مركبات الأسطول — 22: مراكز التكلفة العامة — 23: بنود المصروف القابلة لإعادة الاستخدام — 24: شجرة وموازنات المراكز العامة — 25: تحويل سداد استحقاقات المصروفات إلى سندات صرف ظاهرة
 
 /**
  * الحارس المركزي للرصيد السالب (طلب المالك):
@@ -4568,16 +4603,18 @@ function finalSettlementView(raw: DataState, project: Project, reviewProfit: () 
     contractOriginalMinor: project.contractValueMinor, changeOrders, extracts,
     retentionHeldMinor: retention.held, retentionReleasedMinor: retention.released, retentionRemainingMinor: retention.remaining,
     advances, advanceRefunds, clientPaidMinor, documentedGrossMinor, deductions: draftDeductions ?? settlement?.deductions ?? [],
+    reopenedFinalIds: [...reopenedFinalExtractIds(raw.finalExtractReopens)],
   })
   const evidenceOptions = finalSettlementEvidenceOptions({ extracts, changeOrders, journal: raw.journal })
   const fingerprint = JSON.stringify({
     project, extracts, changeOrders, advances, advanceRefunds,
     releases: raw.retentionReleases.filter((row) => row.projectId === projectId),
     settlement, clientPaidMinor,
+    reopens: raw.finalExtractReopens.filter((row) => row.projectId === projectId),
   })
   // الموانع كاملة كما ستُفحص عند الاعتماد (بتاريخ المسودة إن وُجدت وإلا اليوم)
   const date = settlement?.date ?? localIsoTimestamp().slice(0, 10)
-  const blockers = [...reviewBlockers, ...finalSettlementBlockers({ snapshot, settlementDate: date, closedYearName: settlementClosedYear(date, raw)?.nameAr ?? null, deductionErrors: validateFinalSettlementDeductions(settlement?.deductions ?? [], evidenceOptions) })]
+  const blockers: FinalSettlementBlocker[] = [...reviewBlockers, ...finalSettlementBlockers({ snapshot, settlementDate: date, closedYearName: settlementClosedYear(date, raw)?.nameAr ?? null, deductionErrors: validateFinalSettlementDeductions(settlement?.deductions ?? [], evidenceOptions) })]
   return { settlement, snapshot, evidenceOptions, blockers, fingerprint }
 }
 
@@ -4641,6 +4678,7 @@ const BRANCH_STAMP_ID_KEYS = [
   'vouchers', 'cheques', 'custodyFiles', 'custodyTxs', 'projects', 'projectDeletionRecords', 'quotationDeletionRecords', 'surveyDeletionRecords', 'projectSurveys', 'projectCloseouts', 'projectExtractDrafts', 'projectExtracts',
   'projectCosts', 'retentionReleases', 'projectFinalSettlements', 'projectBudgets', 'projectTasks', 'changeOrders',
   'eclAdjustments', 'badDebtWriteOffs', 'contractCostAssets', 'onerousEstimates',
+  'finalExtractReopens',
   'clientAdvances', 'clientAdvanceRefunds', 'boqItems', 'subContracts', 'subCertificates', 'subPayments',
   'subAdvances', 'bonds', 'dailyWorkers', 'dailyWorkRecords', 'materialRequisitions',
   'clientSettlements', 'equipment', 'rentalContracts', 'rentalInvoices', 'equipmentCosts',
@@ -6123,6 +6161,8 @@ export function getBranchScopedDataState(state: DataState): DataState {
   const scopedBadDebtWriteOffs = state.badDebtWriteOffs.filter((row) => inBranchOrRelated(row, scopedCustomerIds.has(row.customerId)))
   const scopedContractCostAssets = state.contractCostAssets.filter((row) => inBranchOrRelated(row, row.projectId == null ? true : scopedProjectIds.has(row.projectId)))
   const scopedOnerousEstimates = state.onerousEstimates.filter((row) => inBranchOrRelated(row, scopedProjectIds.has(row.projectId)))
+  // 1.0.85 (د5): سجلات إعادة فتح الختامي تتبع مشروعها
+  const scopedFinalExtractReopens = state.finalExtractReopens.filter((row) => inBranchOrRelated(row, scopedProjectIds.has(row.projectId)))
   const scopedProjectBudgets = state.projectBudgets.filter(
     (b) => inBranchOrRelated(b, scopedProjectIds.has(b.projectId)),
   )
@@ -6472,6 +6512,7 @@ export function getBranchScopedDataState(state: DataState): DataState {
     badDebtWriteOffs: scopedBadDebtWriteOffs,
     contractCostAssets: scopedContractCostAssets,
     onerousEstimates: scopedOnerousEstimates,
+    finalExtractReopens: scopedFinalExtractReopens,
     projectBudgets: scopedProjectBudgets,
     projectTasks: scopedProjectTasks,
     changeOrders: scopedChangeOrders,
@@ -7568,6 +7609,7 @@ export const useRawDataStore = create<DataState>()(
             ['projectFinalSettlements', 'projectId', 'projects', false],
             ['contractCostAssets', 'projectId', 'projects', true],
             ['onerousEstimates', 'projectId', 'projects', false],
+            ['finalExtractReopens', 'projectId', 'projects', false],
             ['badDebtWriteOffs', 'customerId', 'customers', true],
             ['projectBudgets', 'projectId', 'projects', false],
             ['projectTasks', 'projectId', 'projects', false],
@@ -8943,6 +8985,7 @@ export const useRawDataStore = create<DataState>()(
       retentionReleases: [],
       projectFinalSettlements: [],
       eclRates: null, eclAdjustments: [], badDebtWriteOffs: [], contractCostAssets: [], onerousEstimates: [],
+      finalExtractReopens: [], finalExtractReopenEnabled: false,
       quotations: [],
       deliveryNotes: [],
       boqItems: [],
@@ -17894,7 +17937,7 @@ export const useRawDataStore = create<DataState>()(
         if (survey.revisions.length !== expectedRevision) throw new Error('تغير الحصر — أعد مراجعته قبل تجهيز المستخلص')
         const items = scoped.boqItems.filter(row => row.projectId === projectId)
         const history = scoped.projectExtracts.filter(row => row.projectId === projectId)
-        if (history.some(row => row.isFinal)) throw new Error('صدر مستخلص ختامي — لا مستخلصات بعده')
+        if (projectFinalLocked(state.projectExtracts, state.finalExtractReopens, project.id)) throw new Error('صدر مستخلص ختامي — لا مستخلصات بعده (أو أعِد فتحه بمستند إعادة الفتح)')
         if (state.projectExtracts.filter(row => row.projectId === projectId).length !== history.length) throw new Error('مستخلص سابق تابع لفرع آخر — راجع البيانات')
         for (const extract of history) {
           assertProjectExtractOriginalIntegrity(extract, customerReviewJournal(state))
@@ -19553,7 +19596,7 @@ export const useRawDataStore = create<DataState>()(
           const drafts = state.projectExtractDrafts.filter(row => row.projectId === project.id)
           if (drafts.length !== 1 || drafts[0].basis !== projectSurveyDraftBasis(state, project.id)) throw new Error('مسودة المستخلص متقادمة أو غير موجودة — جهزها مجدداً من الحصر')
         }
-        if (state.projectExtracts.some((x) => x.projectId === project.id && x.isFinal)) {
+        if (projectFinalLocked(state.projectExtracts, state.finalExtractReopens, project.id)) {
           throw new Error('صدر المستخلص الختامي لهذا المشروع — لا مستخلصات بعده، أفرج عن المحتجز لإقفاله')
         }
         // لا تتجاوز مسارات المبلغ والنسبة حارس تسلسل الكميات بعد إشعار قائم.
@@ -19677,10 +19720,12 @@ export const useRawDataStore = create<DataState>()(
         const project = scoped.projects.find((p) => p.id === extract.projectId)
         if (!project) throw new Error('المشروع غير موجود في هذا الفرع')
         if (args.isFinal !== undefined && typeof args.isFinal !== 'boolean') throw new Error('طبيعة المستخلص الختامي غير صالحة')
-        if (extract.isFinal && args.isFinal === false) throw new Error('لا يمكن تحويل المستخلص الختامي إلى جزئي — إعادة فتحه تتطلب معالجة مستقلة')
+        if (extract.isFinal && args.isFinal === false) throw new Error('لا يمكن تحويل المستخلص الختامي إلى جزئي — الأصل لا يُمسّ؛ استخدم مستند إعادة فتح الختامي')
+        // 1.0.85 (د5): الختامي المُعاد فتحه لا يُعدَّل — مستند إعادة الفتح يشير إليه وبقيده، والأعمال اللاحقة في مستخلصات جديدة بتاريخها الفعلي
+        if (state.finalExtractReopens.some(row => row.finalExtractId === extract.id)) throw new Error('هذا الختامي أُعيد فتحه بمستند معتمد — لا يُعدَّل؛ سجّل الأعمال اللاحقة في مستخلص جديد بتاريخه الفعلي')
         const isFinal = extract.isFinal === true || args.isFinal === true
         const otherExtracts = state.projectExtracts.filter(row => row.projectId === project.id && row.id !== extract.id)
-        if (isFinal && otherExtracts.some(row => row.isFinal || row.id > extract.id)) throw new Error('يوجد مستخلص ختامي أو أحدث — لا يمكن اعتماد هذا المستخلص ختامياً')
+        if (isFinal && (otherExtracts.some(row => (row.isFinal && !reopenedFinalExtractIds(state.finalExtractReopens).has(row.id))) || otherExtracts.some(row => row.id > extract.id))) throw new Error('يوجد مستخلص ختامي أو أحدث — لا يمكن اعتماد هذا المستخلص ختامياً')
         assertProjectCustomerBranch(state, project, extract)
         assertQuantityChangeLinks(state.boqItems.filter(item => item.projectId === project.id), state.changeOrders.filter(order => order.projectId === project.id))
         assertProjectExtractRefundIntegrity(scoped.projectExtracts.filter(e => e.projectId === extract.projectId), customerReviewJournal(state))
@@ -20923,6 +20968,46 @@ export const useRawDataStore = create<DataState>()(
         set({ contractCostAssets: state.contractCostAssets.map((row) => (row.id === asset.id ? updated : row)), journal: [...state.journal, entry], auditLog: appendAudit(state.auditLog, [{ at: now, user: activeUserName(state), kind: 'ops', title: `إعدام تكلفة عقد ${asset.number}: ${amount} إلى 5122 — ${reason}` }]) } as Partial<DataState>)
         return updated
       },
+      /* ─── 1.0.85 (د5): إعادة فتح الختامي — الأصل لا يُمسّ؛ المستند الإداري يفتح البنود وأوامر التغيير والمستخلصات ─── */
+      getFinalExtractLock: (projectId) => {
+        const scoped = getBranchScopedDataState(get())
+        return finalExtractLock(projectId, scoped.projectExtracts, scoped.finalExtractReopens)
+      },
+      getFinalReopenPreview: (projectId) => {
+        const state = get(), scoped = getBranchScopedDataState(state)
+        const project = scoped.projects.find((row) => row.id === projectId)
+        if (!project) throw new Error('المشروع غير موجود في هذا الفرع')
+        return finalReopenPreviewFor(state, scoped, project)
+      },
+      setFinalExtractReopenEnabled: (enabled) => {
+        const state = get()
+        const activeUser = state.appUsers.find((user) => user.id === state.currentUserId)
+        if (activeUser && activeUser.roleId !== 'owner') throw new Error('تفعيل ميزة إعادة فتح الختامي متاح للمالك فقط')
+        if (typeof enabled !== 'boolean') throw new Error('قيمة علم إعادة فتح الختامي غير صالحة')
+        if (state.finalExtractReopenEnabled === enabled) return
+        const now = new Date().toISOString()
+        set({ finalExtractReopenEnabled: enabled, auditLog: appendAudit(state.auditLog, [{ at: now, user: activeUserName(state), kind: 'ops', title: `${enabled ? 'تفعيل' : 'تعطيل'} الميزة التجريبية «إعادة فتح الختامي» (د5 — تُختبر على جهازين قبل النشر)` }]) } as Partial<DataState>)
+      },
+      reopenFinalExtract: (args) => {
+        const state = get(), scoped = getBranchScopedDataState(state)
+        if (state.currentUserId != null) {
+          const user = scoped.appUsers.find((row) => row.id === state.currentUserId && row.active)
+          if (!user || !effectivePermissionsFor(user, rolesWithOverrides(scoped.roleOverrides, scoped.customRoles, appSetupForState(state).activityId)).has('ops.activity.use')) throw new Error('لا تملك صلاحية إعادة فتح الختامي')
+        }
+        const project = scoped.projects.find((row) => row.id === args.projectId)
+        if (!project) throw new Error('المشروع غير موجود في هذا الفرع')
+        const date = args.date ?? todayLocalIso()
+        const preview = finalReopenPreviewFor(state, scoped, project, date)
+        if (preview.blockers.length) throw new Error(preview.blockers.join(' | '))
+        const reason = args.reason.trim(), evidenceReference = args.evidenceReference.trim()
+        if (!reason || !evidenceReference) throw new Error('سبب إعادة الفتح ومرجع المستند المبرِّر (أمر تغيير/محضر/خطاب الجهة) إلزاميان')
+        if (args.confirmed !== true) throw new Error('أقرّ الأثر قبل إعادة الفتح: الختامي الأصلي وقيده لا يتغيران، وبعد الفتح تُقبل أوامر التغيير والبنود والمستخلصات حتى ختامي جديد بتاريخه الفعلي')
+        const now = new Date().toISOString()
+        const id = nextId(state.finalExtractReopens), number = finalReopenNumber(id)
+        const doc: FinalExtractReopen = { id, number, projectId: project.id, branchId: getEffectiveActiveBranch(state)?.id ?? null, finalExtractId: preview.lock.finalExtract!.id, date, reason, evidenceReference, ...approvalStamp(state), createdAt: now }
+        set({ finalExtractReopens: [...state.finalExtractReopens, doc], auditLog: appendAudit(state.auditLog, [{ at: now, user: activeUserName(state), kind: 'ops', title: `إعادة فتح الختامي ${number} للمشروع «${project.nameAr}» — الختامي ${preview.lock.finalExtract!.extractNumber} يبقى كما هو — ${reason} (${evidenceReference})` }]) } as Partial<DataState>)
+        return doc
+      },
       assertProjectExtractOriginals: (projectId) => {
         const raw = get()
         const scoped = getBranchScopedDataState(raw)
@@ -21089,7 +21174,7 @@ export const useRawDataStore = create<DataState>()(
         const project = state.projects.find((p) => p.id === args.projectId)
         if (!project) throw new Error('المشروع غير موجود')
         assertProjectOperationalRunning(project)
-        if (state.projectExtracts.some(row => row.projectId === project.id && row.isFinal)) throw new Error('صدر مستخلص ختامي — لا تُضاف بنود عقد قبل مراجعة إعادة الفتح')
+        if (projectFinalLocked(state.projectExtracts, state.finalExtractReopens, project.id)) throw new Error('صدر مستخلص ختامي — لا تُضاف بنود عقد قبل مراجعة إعادة الفتح')
         if (args.sectionId != null && !project.boqSections?.some(section => section.id === args.sectionId)) throw new Error('قسم بند المشروع غير موجود')
         const errors = validateBoqItem(args)
         const estCost = args.estCostMinor ?? 0
@@ -21110,7 +21195,7 @@ export const useRawDataStore = create<DataState>()(
         if (boq.quantityChange || state.boqItems.some(item => item.quantityChange?.originalBoqItemId === boq.id)) throw new Error('البند مرتبط بأمر تغيير كميات معتمد — لا يعدّل مباشرة')
         const priceQtyChange = (changes.qty !== undefined && changes.qty !== boq.qty) || (changes.unitPriceMinor !== undefined && changes.unitPriceMinor !== boq.unitPriceMinor)
         if (priceQtyChange || (changes.unit !== undefined && changes.unit !== boq.unit)) { const project = state.projects.find(row => row.id === boq.projectId); if (!project) throw new Error('المشروع غير موجود'); assertProjectOperationalRunning(project) }
-        if ((priceQtyChange || (changes.unit !== undefined && changes.unit !== boq.unit)) && state.projectExtracts.some(row => row.projectId === boq.projectId && row.isFinal)) throw new Error('صدر مستخلص ختامي — لا يتغير أساس الكمية والسعر قبل مراجعة إعادة الفتح')
+        if ((priceQtyChange || (changes.unit !== undefined && changes.unit !== boq.unit)) && projectFinalLocked(state.projectExtracts, state.finalExtractReopens, boq.projectId)) throw new Error('صدر مستخلص ختامي — لا يتغير أساس الكمية والسعر قبل مراجعة إعادة الفتح')
         if ((priceQtyChange || (changes.unit !== undefined && changes.unit !== boq.unit)) && state.projectSurveys.some(survey => survey.projectId === boq.projectId && survey.lines.some(line => line.boqItemId === id))) throw new Error('البند مرتبط بحصر محفوظ — لا تغير الكمية أو السعر أو الوحدة')
         if (priceQtyChange && (boq.progressPercent > 0 || state.projectExtracts.some(ex => ex.projectId === boq.projectId && ex.lines?.some(line => line.boqItemId === id)))) throw new Error(`البند منفَّذ بنسبة ${boq.progressPercent}٪ — قيمته في مستخلصات مرحّلة؛ لا تُعدَّل الكمية ولا السعر (بند جديد أو أمر تغيير)`)
         if (changes.unit !== undefined && changes.unit !== boq.unit && state.projectExtracts.some(ex => ex.projectId === boq.projectId && ex.lines?.some(line => line.boqItemId === id))) throw new Error('البند عليه حصر سابق — لا تغير وحدة القياس؛ أنشئ بنداً جديداً')
@@ -21132,7 +21217,7 @@ export const useRawDataStore = create<DataState>()(
         const state = get()
         const boq = state.boqItems.find((b) => b.id === id)
         if (!boq) throw new Error('بند الكميات غير موجود')
-        if (state.projectExtracts.some(row => row.projectId === boq.projectId && row.isFinal)) throw new Error('صدر مستخلص ختامي — لا يُحذف بند قبل مراجعة إعادة الفتح')
+        if (projectFinalLocked(state.projectExtracts, state.finalExtractReopens, boq.projectId)) throw new Error('صدر مستخلص ختامي — لا يُحذف بند قبل مراجعة إعادة الفتح')
         if (boq.quantityChange || state.boqItems.some(item => item.quantityChange?.originalBoqItemId === boq.id)) throw new Error('البند مرتبط بأمر تغيير كميات معتمد — لا يحذف مباشرة')
         if (state.projectSurveys.some(survey => survey.projectId === boq.projectId && survey.lines.some(line => line.boqItemId === id))) throw new Error('البند مرتبط بحصر محفوظ — لا يُحذف')
         // حارس الفئة (الحذف الآمن): بند بتقدم مرحَّل عليه مستخلصات — حذفه يشوه
@@ -21148,7 +21233,7 @@ export const useRawDataStore = create<DataState>()(
         if (!project) throw new Error('المشروع غير موجود')
         if (project.status === 'completed') throw new Error('المشروع مقفل — لا أوامر تغيير')
         assertProjectOperationalRunning(project)
-        if (state.projectExtracts.some(row => row.projectId === project.id && row.isFinal)) throw new Error('صدر مستخلص ختامي — راجع إقفال المشروع قبل إضافة أمر تغيير')
+        if (projectFinalLocked(state.projectExtracts, state.finalExtractReopens, project.id)) throw new Error('صدر مستخلص ختامي — راجع إقفال المشروع قبل إضافة أمر تغيير')
         if (!args.titleAr.trim()) throw new Error('عنوان أمر التغيير مطلوب')
         const ceilingOrder = args.ceilingChangeToMinor != null
         if (!Number.isSafeInteger(args.amountMinor) || (args.amountMinor === 0 && !ceilingOrder)) throw new Error('قيمة أمر التغيير لا تكون صفراً')
@@ -21166,7 +21251,7 @@ export const useRawDataStore = create<DataState>()(
           const scoped = getBranchScopedDataState(state)
           if (!scoped.projects.some(p => p.id === project.id) || state.projects.filter(p => p.id === project.id).length !== 1) throw new Error('المشروع غير موجود أو غير فريد في الفرع الحالي')
           assertProjectCustomerBranch(state, project)
-          if (state.projectExtracts.some(row => row.projectId === project.id && row.isFinal)) throw new Error('صدر مستخلص ختامي — لا تُضاف كميات دون مراجعة الإقفال')
+          if (projectFinalLocked(state.projectExtracts, state.finalExtractReopens, project.id)) throw new Error('صدر مستخلص ختامي — لا تُضاف كميات دون مراجعة الإقفال')
           const candidates = state.boqItems.filter(row => row.id === args.quantityChange!.originalBoqItemId && row.projectId === project.id)
           if (candidates.length !== 1 || !scoped.boqItems.some(row => row.id === candidates[0].id) || candidates[0].quantityChange) throw new Error('بند العقد الأصلي غير موجود أو غير فريد في الفرع')
           const item = candidates[0], qty = normalizeMovementQty(args.quantityChange.qty)
@@ -21206,7 +21291,7 @@ export const useRawDataStore = create<DataState>()(
           if (projects.length !== 1 || projects[0].status !== 'active' || !scoped.projects.some(p => p.id === order.projectId)) throw new Error('المشروع غير متاح في الفرع الحالي')
           const ceilingProject = projects[0]
           assertProjectCustomerBranch(state, ceilingProject)
-          if (state.projectExtracts.some(row => row.projectId === order.projectId && row.isFinal)) throw new Error('صدر مستخلص ختامي — لا يُعدَّل السقف بعد الإقفال')
+          if (projectFinalLocked(state.projectExtracts, state.finalExtractReopens, order.projectId)) throw new Error('صدر مستخلص ختامي — لا يُعدَّل السقف بعد الإقفال')
           const errors = validateCostPlusCeilingChange(ceilingProject, order.ceilingChange.toMinor)
           if (errors.length) throw new Error(`أمر السقف متقادم أو غير صالح: ${errors.join(' — ')} — أعد إنشاءه`)
           if (projectCostPlusCeilingMinor(ceilingProject) !== order.ceilingChange.fromMinor) throw new Error('تغيّر السقف منذ إنشاء أمر السقف — أعد إنشاءه على السقف الحالي')
@@ -21220,7 +21305,7 @@ export const useRawDataStore = create<DataState>()(
           ceilingProjectId = order.projectId
           ceilingToMinor = order.ceilingChange.toMinor
         }
-        if (status === 'approved' && state.projectExtracts.some(row => row.projectId === order.projectId && row.isFinal)) throw new Error('صدر مستخلص ختامي — راجع إقفال المشروع قبل اعتماد أمر تغيير')
+        if (status === 'approved' && projectFinalLocked(state.projectExtracts, state.finalExtractReopens, order.projectId)) throw new Error('صدر مستخلص ختامي — راجع إقفال المشروع قبل اعتماد أمر تغيير')
         // لا يُعتمد تخفيض يهبط بقيمة العقد تحت الأعمال التي فُوترت بالفعل.
         if (status === 'approved' && order.amountMinor < 0) {
           const project = state.projects.find((p) => p.id === order.projectId)
@@ -25075,6 +25160,8 @@ export const useRawDataStore = create<DataState>()(
         if (!extract) throw new Error('المستخلص غير موجود في هذا الفرع')
         const project = scoped.projects.find((pr) => pr.id === extract.projectId)
         if (!project) throw new Error('المشروع غير موجود في هذا الفرع')
+        // 1.0.85 (د5): الختامي المُعاد فتحه لا يقبل إشعارًا — الأصل لا يُمسّ، والأعمال اللاحقة في مستخلصات بتاريخها الفعلي
+        if (scoped.finalExtractReopens.some((row) => row.finalExtractId === extract.id)) throw new Error('هذا الختامي أُعيد فتحه بمستند معتمد — لا إشعار عليه؛ سجّل الأعمال اللاحقة في مستخلص جديد بتاريخه الفعلي')
         assertProjectCustomerBranch(state, project, extract)
         assertProjectExtractRefundIntegrity(scoped.projectExtracts.filter(e => e.projectId === extract.projectId), customerReviewJournal(state))
         assertProjectExtractOriginalIntegrity(extract, customerReviewJournal(state))
@@ -25609,6 +25696,9 @@ export const useRawDataStore = create<DataState>()(
           badDebtWriteOffs: Array.isArray(s.badDebtWriteOffs) ? s.badDebtWriteOffs : [],
           contractCostAssets: Array.isArray(s.contractCostAssets) ? s.contractCostAssets : [],
           onerousEstimates: Array.isArray(s.onerousEstimates) ? s.onerousEstimates : [],
+          // 28 (1.0.85): إعادة فتح الختامي — بلا سجلات ومعطّلة قبل هذا الإصدار
+          finalExtractReopens: Array.isArray(s.finalExtractReopens) ? s.finalExtractReopens : [],
+          finalExtractReopenEnabled: s.finalExtractReopenEnabled === true,
           clinicVisits: s.clinicVisits ?? [],
           treatmentPlans: s.treatmentPlans ?? [],
           clinicCollections: s.clinicCollections ?? [],

@@ -11,6 +11,7 @@ import { getCountry } from '../../core/countries.ts'
 import { formatMinor, toMinor } from '../../core/money.ts'
 import { todayLocalIso } from '../../core/time.ts'
 import { dateInClosedYear, fiscalYearsForBranch } from '../../core/fiscal.ts'
+import { reopenedFinalExtractIds } from '../../core/finalExtractReopen.ts'
 import { FINAL_SETTLEMENT_DEDUCTION_KIND_LABELS, FINAL_SETTLEMENT_STATUS_LABELS, finalSettlementBlockers, finalSettlementStatement, validateFinalSettlementDeductions, type FinalSettlementDeduction, type FinalSettlementEvidence } from '../../core/finalSettlement.ts'
 import { Btn, Field, inputCls, Modal, useToast } from '../components/ui.tsx'
 import { DocOutcome } from '../components/DocSection.tsx'
@@ -58,6 +59,7 @@ export function FinalSettlementModal({ projectId, onClose }: { projectId: number
     retentionHeldMinor: view.snapshot.retentionHeldMinor, retentionReleasedMinor: view.snapshot.retentionReleasedMinor, retentionRemainingMinor: view.snapshot.retentionRemainingMinor,
     advances: data.clientAdvances.filter((row) => row.projectId === projectId), advanceRefunds: data.clientAdvanceRefunds.filter((row) => row.projectId === projectId),
     clientPaidMinor: view.snapshot.clientPaidMinor, documentedGrossMinor: view.snapshot.documentedGrossMinor, deductions: draftDeductions,
+    reopenedFinalIds: [...reopenedFinalExtractIds(data.finalExtractReopens)],
   }) : null), [view, data, projectId, draftDeductions])
   const blockers = useMemo(() => {
     if (!view || !liveSnapshot) return []
@@ -116,7 +118,7 @@ export function FinalSettlementModal({ projectId, onClose }: { projectId: number
         <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-[12px]">
           {numbers.map(([label, value]) => <div key={label} className="flex justify-between gap-2 rounded-lg bg-slate-500/5 px-2.5 py-1.5"><span className="text-slate-500">{label}</span><b className="font-mono" data-fs-number={label}>{fmt(value)}</b></div>)}
         </div>
-        <p className="text-[11.5px] text-slate-500">عدد المستخلصات {snapshot.extractsCount} · آخر مستخلص {snapshot.lastExtractDate ?? '—'} · {snapshot.hasFinalExtract ? 'يوجد مستخلص ختامي' : 'لا مستخلص ختامي'} · المحتجز القائم يُضاف إلى ذمة العميل في الرصيد المستحق</p>
+        <p className="text-[11.5px] text-slate-500">عدد المستخلصات {snapshot.extractsCount} · آخر مستخلص {snapshot.lastExtractDate ?? '—'} · {snapshot.hasFinalExtract ? (snapshot.finalReopened ? 'الختامي مُعاد فتحه — يلزم ختامي جديد' : 'يوجد مستخلص ختامي') : 'لا مستخلص ختامي'} · المحتجز القائم يُضاف إلى ذمة العميل في الرصيد المستحق</p>
 
         {blockers.length > 0 && !approved && (
           <ul role="alert" className="rounded-xl border border-rose-500/30 bg-rose-500/5 p-3 text-[12.5px] text-rose-700 dark:text-rose-300 list-disc list-inside space-y-1">

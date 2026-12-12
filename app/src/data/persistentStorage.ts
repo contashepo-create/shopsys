@@ -9,6 +9,7 @@ import { assertMaterialIssueHistoryPreserved } from '../core/materialIssueHistor
 import { assertProjectDocumentHistoryPreserved } from '../core/projectDocumentHistoryGuard.ts'
 import { assertProjectOperationalHistoryPreserved } from '../core/projectOperationalHistoryGuard.ts'
 import { assertProjectFinalHistoryPreserved, assertProjectFinancialHistoryPreserved } from '../core/projectFinancialHistoryGuard.ts'
+import { assertFinalReopenHistoryPreserved } from '../core/finalExtractReopen.ts'
 import { assertIfrsHistoryPreserved } from '../core/ifrsHistoryGuard.ts'
 import { assertPayrollProjectHistoryPreserved } from '../core/payrollProjectHistoryGuard.ts'
 import { assertJournalHistoryPreserved } from '../core/ledgerHistoryGuard.ts'
@@ -574,6 +575,11 @@ export function newJournalEntries(nextPayloadJson: string, previousPayloadJson: 
       assertIfrsHistoryPreserved(previousForGuards, next)
     }
   }
+  }
+  // 1.0.85 (د5): سجلات إعادة فتح الختامي لا تُسقط ولا تُغيَّر في الحفظ المباشر — الأصل لا يُمسّ
+  if (previousForGuards && Array.isArray(previousForGuards.finalExtractReopens) && previousForGuards.finalExtractReopens.length > 0 && JSON.stringify(previousForGuards.finalExtractReopens) !== JSON.stringify(next?.finalExtractReopens)) {
+    if (!next) throw new Error('تعذّر قراءة اللقطة الجديدة للتحقق من سجل إعادة فتح الختامي — لم يُحفظ التغيير')
+    assertFinalReopenHistoryPreserved(previousForGuards, next)
   }
   // يحمي الحفظ غير المتعارض أيضاً من حذف أو تعديل تاريخ الدفتر في اللقطة.
   // البيانات التاريخية غير المتغيرة لا تُمنع من الحفظ بسبب تلف قديم؛ لكن

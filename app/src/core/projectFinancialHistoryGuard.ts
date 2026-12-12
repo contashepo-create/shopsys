@@ -3,6 +3,7 @@ import { assertJournalHistoryPreserved } from './ledgerHistoryGuard.ts'
 import { assertProjectExtractOriginalIntegrity } from './projectExtractRefundIntegrity.ts'
 import type { JournalEntry } from './ledger.ts'
 import { isValidProjectExtractCreditEvidence } from './projectExtractCreditEvidence.ts'
+import { assertFinalReopenHistoryPreserved } from './finalExtractReopen.ts'
 
 type Row = Record<string, unknown>
 
@@ -57,9 +58,32 @@ function rows(value: unknown, label: string): Row[] {
 }
 
 /** حماية هوية الختامي المحلي، بما فيها التعديلات المدعومة بالقيد. */
+/** 1.0.85 (د5): الختاميات التي فتحها مستند إعادة فتح تام الأركان في إحدى النسختين — يُرفع عنها قفل أساس العقد، لا قفل هوية الختامي نفسه. */
+function reopenedFinalProjects(current: Row, incoming: Row): Map<number, number> {
+  const reopened = new Map<number, number>()
+  for (const source of [current, incoming]) {
+    const list = source.finalExtractReopens
+    if (list === undefined) continue
+    if (!Array.isArray(list)) throw new Error('سجل إعادة فتح الختامي غير صالح — راجع الأدلة')
+    for (const row of list as Row[]) {
+      if (!row || typeof row !== 'object' || Array.isArray(row) || !Number.isSafeInteger(row.id) || (row.id as number) <= 0 || !Number.isSafeInteger(row.finalExtractId) || (row.finalExtractId as number) <= 0
+        || !Number.isSafeInteger(row.projectId) || (row.projectId as number) <= 0 || typeof row.number !== 'string' || !row.number || typeof row.date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(row.date)
+        || typeof row.reason !== 'string' || !row.reason.trim() || typeof row.evidenceReference !== 'string' || !row.evidenceReference.trim()
+        || typeof row.approvedBy !== 'string' || !row.approvedBy || typeof row.requestedBy !== 'string' || typeof row.createdAt !== 'string' || !row.createdAt) {
+        throw new Error('سجل إعادة فتح الختامي غير صالح — راجع الأدلة')
+      }
+      const prior = reopened.get(row.finalExtractId as number)
+      if (prior != null && prior !== (row.projectId as number)) throw new Error('سجل إعادة فتح الختامي يناقض مشروع الختامي — راجع الأدلة')
+      reopened.set(row.finalExtractId as number, row.projectId as number)
+    }
+  }
+  return reopened
+}
+
 function assertFinalExtractsPreserved(previousExtracts: Row[], nextExtracts: Row[], current: Row, incoming: Row): void {
   const beforeExtracts = new Map(previousExtracts.map(row => [row.id, row]))
   const afterExtracts = new Map(nextExtracts.map(row => [row.id, row]))
+  const reopened = reopenedFinalProjects(current, incoming)
   // النسخ القديمة التي لا تتضمن المجموعة لا تُنشئ دليلاً مختلقاً؛ إن كانت
   // محفوظة محلياً فلا يجوز إسقاطها أو تغيير أساسها بعد الختامي.
   const hasFinal = previousExtracts.some(row => row.isFinal === true)
@@ -84,15 +108,18 @@ function assertFinalExtractsPreserved(previousExtracts: Row[], nextExtracts: Row
       const after = incoming.journal.find((entry: JournalEntry) => entry?.id === old.journalEntryId)
       if (before && before.reversedByEntryId == null && after?.reversedByEntryId != null) throw new Error(`النسخة تعكس قيد المستخلص الختامي #${String(old.id)} دون ربط القيد البديل — راجع التاريخ`)
     }
+    // 1.0.85 (د5): بعد مستند إعادة فتح معتمد لهذا الختامي تُرفع حراس أساس العقد عنه وحده (العقد · الأوامر · البنود)؛
+    // هوية الختامي وقيده وأساسه المالي أدناه لا تُرفع، والختامي الجديد يُعيد القفل بنفسه.
+    const isReopened = reopened.get(old.id as number) === old.projectId
     const failContract = (): never => { throw new Error(`النسخة تغيّر أساس العقد بعد المستخلص الختامي #${String(old.id)} — راجع التاريخ`) }
-    if (beforeProjects && afterProjects) {
+    if (!isReopened && beforeProjects && afterProjects) {
       const priorProject = beforeProjects.find(row => row.id === old.projectId)
       if (priorProject) {
         const nextProject = afterProjects.find(row => row.id === old.projectId)
         if (!nextProject || ['contractValueMinor', 'retentionPercent', 'branchId'].some(key => !same(priorProject[key], nextProject[key]))) return failContract()
       }
     }
-    if (beforeOrders && afterOrders) {
+    if (!isReopened && beforeOrders && afterOrders) {
       const priorEffective = beforeOrders.filter(row => row.projectId === old.projectId && isEffective(row))
       const nextEffective = afterOrders.filter(row => row.projectId === old.projectId && isEffective(row))
       if (priorEffective.length !== nextEffective.length) return failContract()
@@ -101,7 +128,7 @@ function assertFinalExtractsPreserved(previousExtracts: Row[], nextExtracts: Row
         if (!next || (order.status !== next.status && !(order.status === 'approved' && next.status === 'invoiced')) || ['projectId', 'amountMinor', 'quantityChange', 'approvedAt', 'date', 'number', 'createdAt'].some(key => !same(order[key], next[key]))) return failContract()
       }
     }
-    if (beforeBoq && afterBoq) {
+    if (!isReopened && beforeBoq && afterBoq) {
       const fail = (): never => { throw new Error(`النسخة تغيّر أساس جدول الكميات بعد المستخلص الختامي #${String(old.id)} — راجع التاريخ`) }
       const fields = ['projectId', 'branchId', 'qty', 'unitPriceMinor', 'unit', 'quantityChange']
       for (const item of beforeBoq.filter(row => row.projectId === old.projectId)) {
@@ -125,6 +152,7 @@ function assertFinalExtractsPreserved(previousExtracts: Row[], nextExtracts: Row
       const before = old.journalEntryId, after = candidate.journalEntryId
       if (!Number.isSafeInteger(before) || (before as number) <= 0 || !Number.isSafeInteger(after) || (after as number) <= 0 || before === after) throw new Error(`النسخة تغيّر أساس المستخلص الختامي #${String(old.id)} دون تغيير مرجع قيد صالح — راجع التاريخ`)
     }
+    if (isReopened) continue
     for (const next of nextExtracts) {
       if (next.projectId !== old.projectId || next.id === old.id) continue
       const previous = beforeExtracts.get(next.id)
@@ -139,6 +167,7 @@ function assertFinalExtractsPreserved(previousExtracts: Row[], nextExtracts: Row
 export function assertProjectFinalHistoryPreserved(current: Row, incoming: Row): void {
   const previous = rows(current.projectExtracts, 'سجل المستخلصات المحلي')
   const next = rows(incoming.projectExtracts, 'سجل المستخلصات الوارد')
+  assertFinalReopenHistoryPreserved(current, incoming)
   assertFinalExtractsPreserved(previous, next, current, incoming)
 }
 
@@ -214,6 +243,7 @@ function allocationTotals(projectId: number, advances: Row[], extracts: Row[]): 
  */
 export function assertProjectFinancialHistoryPreserved(current: Row, incoming: Row): void {
   assertProjectOperationalHistoryPreserved(current, incoming)
+  assertFinalReopenHistoryPreserved(current, incoming)
   const localAdvances = rows(current.clientAdvances, 'سجل دفعات المقدمة المحلي')
   const incomingAdvances = rows(incoming.clientAdvances, 'سجل دفعات المقدمة الوارد')
   const indexed = new Map(incomingAdvances.map(row => [row.id, row]))

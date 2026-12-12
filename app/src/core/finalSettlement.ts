@@ -44,6 +44,8 @@ export interface FinalSettlementSnapshot {
   extractsCount: number
   lastExtractDate: string | null
   hasFinalExtract: boolean
+  /** 1.0.85 (د5): الختامي أُعيد فتحه بمستند معتمد ولم يُصدر ختامي جديد بعده — لا تُعتمد التسوية حتى يُصدر. */
+  finalReopened?: boolean
   /** صافي قيمة الأعمال المستخلصة بعد الإشعارات الدائنة (بلا ضريبة). */
   executedNetMinor: Minor
   vatChargedMinor: Minor
@@ -93,7 +95,7 @@ export interface ProjectFinalSettlement {
 }
 
 export type FinalSettlementBlockerCode =
-  | 'no_extracts' | 'retention_remaining' | 'pending_change_orders' | 'closed_year' | 'deduction_invalid' | 'project_review' | 'bad_date'
+  | 'no_extracts' | 'retention_remaining' | 'pending_change_orders' | 'closed_year' | 'deduction_invalid' | 'project_review' | 'bad_date' | 'final_reopened'
 
 export interface FinalSettlementBlocker {
   code: FinalSettlementBlockerCode
@@ -118,6 +120,8 @@ export interface FinalSettlementStatementInput {
   clientPaidMinor: Minor
   documentedGrossMinor: Minor
   deductions: readonly Pick<FinalSettlementDeduction, 'amountMinor'>[]
+  /** 1.0.85 (د5): معرفات الختاميات التي فتحها مستند إعادة فتح معتمد. */
+  reopenedFinalIds?: readonly number[]
 }
 
 /** يجمع أرقام التسوية من الدفتر — دالة نقية بلا قراءة مخزن. */
@@ -126,13 +130,16 @@ export function finalSettlementStatement(input: FinalSettlementStatementInput): 
   const contractEffectiveMinor = input.contractOriginalMinor + input.changeOrders.filter((o) => o.status === 'approved' || o.status === 'invoiced').reduce((s, o) => s + o.amountMinor, 0)
   const changeOrdersPendingMinor = input.changeOrders.filter((o) => o.status === 'draft').reduce((s, o) => s + Math.abs(o.amountMinor), 0)
   let executedNetMinor = 0, vatChargedMinor = 0, clientInvoicedMinor = 0, creditNoticesMinor = 0
-  let lastExtractDate: string | null = null, hasFinalExtract = false
+  let lastExtractDate: string | null = null, hasFinalExtract = false, finalReopened = false, latestFinalId = 0
+  const reopenedIds = new Set(input.reopenedFinalIds ?? [])
   for (const extract of input.extracts) {
     const net = netProjectExtractTotals(extract)
     executedNetMinor += net.grossMinor
     vatChargedMinor += net.vatMinor
     if (!lastExtractDate || extract.date > lastExtractDate) lastExtractDate = extract.date
     if (extract.isFinal) hasFinalExtract = true
+    // الأحدث بالمعرف هو الذي يقفل الآن: ختامي جديد بعد الفتح يرفع المانع وإن بقي المفتوح في السجل
+    if (extract.isFinal && extract.id > latestFinalId) { latestFinalId = extract.id; finalReopened = reopenedIds.has(extract.id) }
     if (extract.payment === 'credit') {
       const recovery = Math.min(extract.totals.dueMinor, Math.max(0, extract.advanceRecoveryMinor ?? 0))
       clientInvoicedMinor += Math.max(0, extract.totals.dueMinor - recovery)
@@ -155,6 +162,7 @@ export function finalSettlementStatement(input: FinalSettlementStatementInput): 
     extractsCount: input.extracts.length,
     lastExtractDate,
     hasFinalExtract,
+    finalReopened,
     executedNetMinor,
     vatChargedMinor,
     retentionHeldMinor: input.retentionHeldMinor,
@@ -246,6 +254,7 @@ export function finalSettlementBlockers(args: {
   const blockers: FinalSettlementBlocker[] = []
   if (args.snapshot.extractsCount === 0) blockers.push({ code: 'no_extracts', message: 'لا مستخلصات للمشروع — لا تُسوَّى أعمال لم تُستخلص' })
   if (args.snapshot.retentionRemainingMinor > 0) blockers.push({ code: 'retention_remaining', message: `المحتجز القائم ${args.snapshot.retentionRemainingMinor} لم يُحصَّل — سجّل «الإفراج عن المحتجز» أولًا (يُقفل المشروع) ثم اعتمد التسوية كمستند ختامي` })
+  if (args.snapshot.finalReopened === true) blockers.push({ code: 'final_reopened', message: 'المستخلص الختامي أُعيد فتحه بمستند معتمد — أصدر مستخلصاً ختامياً جديداً بتاريخه الفعلي قبل اعتماد التسوية' })
   if (args.snapshot.changeOrdersPendingMinor > 0) blockers.push({ code: 'pending_change_orders', message: `أوامر تغيير مسودة بقيمة ${args.snapshot.changeOrdersPendingMinor} — اعتمدها أو ارفضها قبل التسوية` })
   if (args.closedYearName) blockers.push({ code: 'closed_year', message: `تاريخ التسوية داخل السنة المالية المقفلة «${args.closedYearName}»` })
   for (const error of args.deductionErrors) blockers.push({ code: 'deduction_invalid', message: error })
