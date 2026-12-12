@@ -55,7 +55,8 @@ function Read-SharedText([string]$Path, [int]$MaxBytes) {
     while ($read -lt $buffer.Length) { $n = $stream.Read($buffer, $read, $buffer.Length - $read); if ($n -le 0) { break }; $read += $n }
     $text = [System.Text.Encoding]::UTF8.GetString($buffer, 0, $read)
     if ($start -gt 0 -and $text.Contains("`n")) { $text = $text.Substring($text.IndexOf("`n") + 1) }
-    return $text
+    # ملف سجل يبدأ بعلامة BOM (كُتب بخيار utf8 في PowerShell 5.1 أو بالمفكرة) يُسقط سطره الأول — تُزال العلامة فقط
+    return $text.TrimStart([char]0xFEFF)
   } catch { return $null } finally { if ($stream) { $stream.Dispose() } }
 }
 function Read-HeaderBytes([string]$Path, [int]$Count) {
@@ -140,14 +141,18 @@ function Get-InstallInfo {
   }
   if (-not $info.InstallDir) {
     # اختصار سطح المكتب (اسم الاختصار من إعداد البناء) — قراءة الهدف فقط دون حفظ
-    $shortcut = Join-Path ([Environment]::GetFolderPath('Desktop')) 'تحكم.lnk'
-    if (Test-Path -LiteralPath $shortcut -PathType Leaf) {
+    $desktopDirs = @([Environment]::GetFolderPath('Desktop'), [Environment]::GetFolderPath('CommonDesktopDirectory'))
+    foreach ($desktopDir in $desktopDirs) {
+      if (-not $desktopDir) { continue }
+      $shortcut = Join-Path $desktopDir 'تحكم.lnk'
+      if (-not (Test-Path -LiteralPath $shortcut -PathType Leaf)) { continue }
       try {
         $shell = New-Object -ComObject WScript.Shell
         $target = $shell.CreateShortcut($shortcut).TargetPath
         if ($target) { $info.InstallDir = (Split-Path -Parent $target).TrimEnd('\'); $info.Source = 'اختصار سطح المكتب' }
         [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($shell)
       } catch { }
+      if ($info.InstallDir) { break }
     }
   }
   if (-not $info.InstallDir) {
@@ -209,7 +214,7 @@ function Get-LogFacts([string]$LogPath, [int]$Tail) {
 }
 
 # ───────────────────────── الفحوص ─────────────────────────
-function Invoke-ProfileChecks([string]$Profile, [string]$InstallDir) {
+function Invoke-ProfileChecks([string]$Profile, [string]$InstallDir, [string[]]$ExtraBackupBases = @()) {
   # 1) مجلد البيانات وملفات الهوية
   if (-not (Test-Path -LiteralPath $Profile -PathType Container)) {
     Add-Result 'FAIL' 'مجلد بيانات التطبيق' "غير موجود: $Profile — التطبيق لم يُشغَّل على هذا المستخدم بعد، أو الاسم مختلف"
@@ -253,9 +258,8 @@ function Invoke-ProfileChecks([string]$Profile, [string]$InstallDir) {
   }
 
   # 5) النسخ الاحتياطية
-  $documents = [Environment]::GetFolderPath('MyDocuments')
   $bases = @((Join-Path (Split-Path -Parent $dbPath) 'backups'), (Join-Path $Profile 'backups'))
-  if ($documents) { $bases += (Join-Path $documents 'Tahakom-Backups') }
+  foreach ($extraBase in $ExtraBackupBases) { if ($extraBase) { $bases += $extraBase } }
   $secondary = Read-Field $pointer 'secondaryBackupDir'
   if ($secondary) { $bases += $secondary }
   $backups = @(Get-BackupFiles $bases)
@@ -307,6 +311,8 @@ function Invoke-SelfTest {
   New-Item -ItemType Directory -Path $dbDir -Force | Out-Null
   New-Item -ItemType Directory -Path $backupDir -Force | Out-Null
   $problems = New-Object System.Collections.ArrayList
+  Write-Host ''
+  Write-Host '===== اختبار ذاتي: الأسطر التالية عن ملفات نموذجية مؤقتة، وليست فحصًا لجهازك ====='
   try {
     $header = [System.Text.Encoding]::ASCII.GetBytes("SQLite format 3`0")
     $bytes = New-Object byte[] 4096
@@ -324,6 +330,7 @@ function Invoke-SelfTest {
       '[2026-01-01T00:00:03.000Z] [security] token=abc123 must be hidden',
       '[2026-01-01T00:00:04.000Z] [fatal] مثال لخطأ قاتل قديم'
     )
+    # Out-File في 5.1 يكتب BOM — الاختبار يغطي بذلك ملف سجل يبدأ بالعلامة
     $log | Out-File -LiteralPath (Join-Path $profile 'main.log') -Encoding utf8
 
     if ((Test-SqliteFile $dbFile) -ne 'ok') { [void]$problems.Add('ترويسة SQLite السليمة لم تُتعرف') }
@@ -345,6 +352,10 @@ function Invoke-SelfTest {
     $titles = @($script:Results | ForEach-Object { $_.Title })
     if ($titles -notcontains 'ملف القاعدة (SQLite)') { [void]$problems.Add('فحص القاعدة داخل التقرير لم يظهر') }
     if ($script:Failures -ne 0) { [void]$problems.Add('فحوص الملف النموذجي أعطت ✗ مع أن السكربت سليم') }
+    $backupResult = @($script:Results | Where-Object { $_.Title -eq 'النسخ الاحتياطية' })
+    if ($backupResult.Count -ne 1 -or $backupResult[0].Detail -notmatch 'عدد الموجود 1 ') { [void]$problems.Add('تقرير الاختبار الذاتي خلط نسخ الجهاز الحقيقية بالملفات النموذجية') }
+    $bootShown = @($facts.Lines | Where-Object { $_ -match '\[boot\]' }).Count -eq 1
+    if (-not $bootShown) { [void]$problems.Add('سطر الإقلاع الأول في السجل لم يُقرأ (علامة BOM؟)') }
     $report = Write-Report (($script:Results | ForEach-Object { "$($_.Level) $($_.Title) — $($_.Detail)" }) -join "`r`n")
     Write-Output "تقرير الاختبار الذاتي: $report"
   } finally {
@@ -364,7 +375,7 @@ if ($SelfTest) { Invoke-SelfTest }
 
 $os = Get-CimInstance Win32_OperatingSystem
 $caption = $os.Caption
-$build = [System.Environment]::OSVersion.Version.ToString()
+$build = $os.Version
 $bits = if ([System.Environment]::Is64BitOperatingSystem) { '64-bit' } else { '32-bit' }
 $install = Get-InstallInfo
 $profile = Join-Path $env:APPDATA $script:ProfileName
@@ -399,7 +410,10 @@ if ($install.Exe) {
   Add-Result 'FAIL' 'التثبيت' 'لم يُعثر على تثبيت (السجل/اختصار سطح المكتب/المكان الافتراضي) — إن كان مثبتًا لمستخدم آخر فشغّل السكربت من حسابه'
 }
 
-Invoke-ProfileChecks $profile $install.InstallDir
+$documentsDir = [Environment]::GetFolderPath('MyDocuments')
+$extraBackupBases = @()
+if ($documentsDir) { $extraBackupBases += (Join-Path $documentsDir 'Tahakom-Backups') }
+Invoke-ProfileChecks $profile $install.InstallDir $extraBackupBases
 
 # مساحة الأقراص
 $roots = New-Object System.Collections.Generic.List[string]
