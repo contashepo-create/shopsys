@@ -26,7 +26,7 @@ $script:AppId = 'com.contashepo.tahakom'
 $script:ProfileName = 'Tahakom'
 $script:ExeName = 'Tahakom.exe'
 # يُزاد مع كل تعديل على السكربت — يُطبع في المخرجات ليُعرف أي نسخة شُغِّلت
-$script:ScriptVersion = '3'
+$script:ScriptVersion = '4'
 $script:Results = New-Object System.Collections.ArrayList
 $script:Failures = 0
 $script:Warnings = 0
@@ -294,7 +294,8 @@ function Invoke-ProfileChecks([string]$Profile, [string]$InstallDir, [string[]]$
     if ($facts.LastDb) { $detail += " · آخر إقلاع: $(Protect-LogLine $facts.LastDb)" }
     Add-Result $level 'سجل التشغيل main.log' $detail
     if ($facts.LastUpdate) { Add-Result 'INFO' 'آخر حالة محدِّث' (Protect-LogLine $facts.LastUpdate) }
-    if ($facts.LastShutdown) { Add-Result 'INFO' 'آخر إغلاق' (Protect-LogLine $facts.LastShutdown) }
+    # وسم shutdown لا يُكتب إلا عند مشكلة في الإغلاق (حفظ/نسخة/إغلاق القاعدة) — الإغلاق النظيف لا يسجّل شيئًا
+    if ($facts.LastShutdown) { Add-Result 'WARN' 'آخر إغلاق لم يكتمل دون مشكلة' ((Protect-LogLine $facts.LastShutdown) + ' — أرسل هذا السطر إلى المطور') }
   }
 }
 
