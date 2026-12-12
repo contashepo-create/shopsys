@@ -25,6 +25,8 @@ $ErrorActionPreference = 'Stop'
 $script:AppId = 'com.contashepo.tahakom'
 $script:ProfileName = 'Tahakom'
 $script:ExeName = 'Tahakom.exe'
+# يُزاد مع كل تعديل على السكربت — يُطبع في المخرجات ليُعرف أي نسخة شُغِّلت
+$script:ScriptVersion = '3'
 $script:Results = New-Object System.Collections.ArrayList
 $script:Failures = 0
 $script:Warnings = 0
@@ -133,7 +135,12 @@ function Get-InstallInfo {
       $name = Read-Field $item 'DisplayName'
       $isOurApp = ($child -eq $script:AppId) -or ($name -and ($name -match 'Tahakom|تحكم|تَحَكَّم'))
       if (-not $isOurApp) { continue }
-      $location = Read-Field $item 'InstallLocation'
+      # مثبّت التطبيق قد يكتب المسار بين علامتي اقتباس — تُزال قبل أي استخدام
+      $location = ([string](Read-Field $item 'InstallLocation')).Trim().Trim('"')
+      if (-not $location) {
+        $icon = ([string](Read-Field $item 'DisplayIcon')).Trim().Trim('"')
+        if ($icon) { $location = Split-Path -Parent $icon }
+      }
       if ($location -and -not $info.InstallDir) { $info.InstallDir = $location.TrimEnd('\'); $info.Source = 'السجل (Uninstall)' }
       $display = Read-Field $item 'DisplayVersion'
       if ($display -and -not $info.DisplayVersion) { $info.DisplayVersion = $display }
@@ -312,7 +319,7 @@ function Invoke-SelfTest {
   New-Item -ItemType Directory -Path $backupDir -Force | Out-Null
   $problems = New-Object System.Collections.ArrayList
   Write-Host ''
-  Write-Host '===== اختبار ذاتي: الأسطر التالية عن ملفات نموذجية مؤقتة، وليست فحصًا لجهازك ====='
+  Write-Host "===== اختبار ذاتي (سكربت الإصدار $script:ScriptVersion): الأسطر التالية عن ملفات نموذجية مؤقتة، وليست فحصًا لجهازك ====="
   try {
     $header = [System.Text.Encoding]::ASCII.GetBytes("SQLite format 3`0")
     $bytes = New-Object byte[] 4096
@@ -383,6 +390,7 @@ $running = @(Get-Process -Name 'Tahakom' -ErrorAction SilentlyContinue)
 
 $intro = @(
   'تقرير فحص تَحَكَّم — قراءة فقط',
+  "سكربت الفحص: الإصدار $script:ScriptVersion",
   "التاريخ: $((Get-Date).ToString('yyyy-MM-dd HH:mm'))",
   "النظام: $caption (إصدار $build، $bits)",
   "المستخدم: $env:USERNAME",
