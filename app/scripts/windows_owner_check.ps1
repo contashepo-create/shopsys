@@ -26,7 +26,7 @@ $script:AppId = 'com.contashepo.tahakom'
 $script:ProfileName = 'Tahakom'
 $script:ExeName = 'Tahakom.exe'
 # يُزاد مع كل تعديل على السكربت — يُطبع في المخرجات ليُعرف أي نسخة شُغِّلت
-$script:ScriptVersion = '4'
+$script:ScriptVersion = '5'
 $script:Results = New-Object System.Collections.ArrayList
 $script:Failures = 0
 $script:Warnings = 0
@@ -281,6 +281,12 @@ function Invoke-ProfileChecks([string]$Profile, [string]$InstallDir, [string[]]$
     if ($state -ne 'ok') { $level = 'FAIL' }
     $detail = "أحدثها $($newest.Written.ToString('yyyy-MM-dd HH:mm')) ($($newest.Kind)) · $(Format-Size $newest.Size) · عدد الموجود $($backups.Count) · ترويسة: $state"
     if ($ageHours -gt 24) { $detail += " · عمرها $([int][Math]::Floor($ageHours / 24)) يومًا" }
+    # توزيع الأنواع يُظهر أن نسخة «قبل التحديث» موجودة فعلًا بعد كل تحديث (وعد المالك: نسخة قبل كل تحديث)
+    $kindCounts = @{}
+    foreach ($backup in $backups) { $kindCounts[$backup.Kind] = 1 + [int]$kindCounts[$backup.Kind] }
+    $detail += ' · الأنواع: ' + (($kindCounts.Keys | Sort-Object | ForEach-Object { "$_ $($kindCounts[$_])" }) -join '، ')
+    $newestPreUpdate = $backups | Where-Object { $_.Kind -eq 'pre-update' } | Select-Object -First 1
+    if ($newestPreUpdate) { $detail += " · آخر نسخة قبل تحديث: $($newestPreUpdate.Written.ToString('yyyy-MM-dd HH:mm'))" } else { $detail += ' · لا توجد نسخة «قبل تحديث»' }
     Add-Result $level 'النسخ الاحتياطية' $detail
   }
 
