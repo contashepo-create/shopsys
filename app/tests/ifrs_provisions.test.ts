@@ -6,6 +6,7 @@ import {
   CAPITALIZABLE_EXPENSE_ACCOUNTS, IFRS_ACCOUNTS, amortizationDueMinor, buildBadDebtWriteOffLines, buildContractCostAmortizationLines,
   buildContractCostCapitalizationLines, buildContractCostWriteOffLines, buildEclAdjustmentLines, buildOnerousProvisionLines, debtAgeDays, eclAdjustmentMinor,
   eclRequiredMinor, eclShareForDebts, onerousPosition, openDebtsFromStatement, pickOldestDebts, revenueBasedDueMinor, straightLineDueMinor, validateEclRates, type EclRates,
+  expectedOutputVatMinor,
 } from '../src/core/ifrsProvisions.ts'
 import { STANDARD_COA, accountBalance } from '../src/core/ledger.ts'
 import { agingFromStatement, type StatementRow } from '../src/core/statements.ts'
@@ -76,6 +77,21 @@ describe('المخصص الائتماني المتوقع (IFRS 9)', () => {
     expect(buildBadDebtWriteOffLines({ amountMinor: 1_000, provisionShareMinor: 1_000 }).map((l) => l.accountCode)).toEqual(['1199', '1104'])
     expect(buildBadDebtWriteOffLines({ amountMinor: 1_000, provisionShareMinor: 0 }).map((l) => l.accountCode)).toEqual(['5121', '1104'])
     expect(() => buildBadDebtWriteOffLines({ amountMinor: 1_000, provisionShareMinor: 1_001 })).toThrow('غير صالح')
+  })
+  it('بند ضريبة تخفيض الدين المعدوم: مع إشعار دائن — 2102 مدينًا بالضريبة والمخصص بحدود الخسارة الصافية', () => {
+    // 20,000 إجمالي منها 2,609 ضريبة: المخصص المحسوب 12,000 يكفي لتغطية الصافي 17,391 ⇒ يُستعمل كاملًا
+    expect(buildBadDebtWriteOffLines({ amountMinor: 20_000, provisionShareMinor: 12_000, outputVatReversedMinor: 2_609 }).map((l) => [l.accountCode, l.debit, l.credit]))
+      .toEqual([['1199', 12_000, 0], ['2102', 2_609, 0], ['5121', 5_391, 0], ['1104', 0, 20_000]])
+    // مخصص بنسبة 100% من الإجمالي: يُستعمل بحدود الخسارة الصافية (لا سطر مصروف سالب) — والفائض يُعكسه تعديل المخصص
+    expect(buildBadDebtWriteOffLines({ amountMinor: 20_000, provisionShareMinor: 20_000, outputVatReversedMinor: 2_609 }).map((l) => [l.accountCode, l.debit, l.credit]))
+      .toEqual([['1199', 17_391, 0], ['2102', 2_609, 0], ['1104', 0, 20_000]])
+    expect(buildBadDebtWriteOffLines({ amountMinor: 1_000, provisionShareMinor: 0, outputVatReversedMinor: 130 }).map((l) => l.accountCode)).toEqual(['2102', '5121', '1104'])
+    expect(() => buildBadDebtWriteOffLines({ amountMinor: 1_000, provisionShareMinor: 0, outputVatReversedMinor: 1_000 })).toThrow(/أقل من مبلغ التخفيض/)
+    expect(() => buildBadDebtWriteOffLines({ amountMinor: 1_000, provisionShareMinor: 0, outputVatReversedMinor: -1 })).toThrow(/أقل من مبلغ التخفيض/)
+    // التلميح: الضريبة المتوقعة بسعر النشاط من مبلغ شامل — ولا تُفترض عند سعر صفر
+    expect(expectedOutputVatMinor(20_000, 15)).toBe(2_609)
+    expect(expectedOutputVatMinor(20_000, 0)).toBe(0)
+    expect(expectedOutputVatMinor(0, 15)).toBe(0)
   })
 })
 

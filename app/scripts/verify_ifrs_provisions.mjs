@@ -164,6 +164,18 @@ const { errors } = checkInvariants(S())
 ok('لا خطأ في الثوابت العشر (حساب 1104 = مجموع الأرصدة…)', errors.length === 0, errors.join(' | '))
 ok('كل القيود متوازنة', S().journal.every((e) => e.lines.reduce((s, l) => s + l.debit - l.credit, 0) === 0))
 ok('الأرصدة: 1199 دائن 43,000 · 5121 مدين 63,000 · 5122 صافي مدين 10,000 (10,000 − 5,000 + 5,000 − 5,000 + 5,000) · 2119 دائن 0', bal('1199') === -43_000 && bal('5121') === 63_000 && bal('5122') === 10_000 && bal('2119') === 0, [bal('1199'), bal('5121'), bal('5122'), bal('2119')].join(','))
+// بند ضريبة تخفيض الدين المعدوم (أمر المالك 2026-12-13): الإشعار الدائن الضريبي يخفّض ضريبة المخرج — 2102 مدينًا
+await throws('إشعار دائن ضريبي بلا ضريبة يُرفض', /أدخل ضريبة المخرج/, async () => S().postBadDebtWriteOff({ customerId: oldCustomer.id, amountMinor: 100, reason: 'إعسار', evidenceReference: 'حكم 1', taxCreditNoteReference: 'CN-1' }))
+await throws('تخفيض ضريبة بلا مرجع الإشعار يُرفض', /مرجع الإشعار الدائن/, async () => S().postBadDebtWriteOff({ customerId: oldCustomer.id, amountMinor: 100, reason: 'إعسار', evidenceReference: 'حكم 1', outputVatReversedMinor: 10 }))
+const vatBefore = bal('2102')
+const bdwTax = S().postBadDebtWriteOff({ customerId: oldCustomer.id, amountMinor: 20_000, reason: 'إعسار مثبت', evidenceReference: 'حكم 124', taxCreditNoteReference: 'CN-88', outputVatReversedMinor: 2_609 })
+const bt = S().journal.find((e) => e.id === bdwTax.journalEntryId).lines
+const btNet = (code) => bt.filter((l) => l.accountCode === code).reduce((n, l) => n + l.debit - l.credit, 0)
+ok('BDW بإشعار دائن ضريبي: 2102 مدين 2,609 · 1199 بحدود (20,000 − 2,609) · 5121 = الباقي · 1104 دائن 20,000 بعميله',
+  btNet('2102') === 2_609 && btNet('1104') === -20_000 && btNet('1199') === bdwTax.provisionShareMinor && bdwTax.provisionShareMinor <= 17_391
+  && btNet('5121') === 20_000 - 2_609 - bdwTax.provisionShareMinor && bdwTax.expenseMinor === 20_000 - 2_609 - bdwTax.provisionShareMinor
+  && bdwTax.taxCreditNoteReference === 'CN-88' && bdwTax.outputVatReversedMinor === 2_609 && bt.find((l) => l.accountCode === '1104').partyKind === 'customer', JSON.stringify(bt))
+ok('بعد الإشعار الدائن: 1199 دائن 33,000 (43,000 − 10,000 مستعمل) · 5121 مدين 70,391 (63,000 + 7,391) · 2102 يزيد مدينًا 2,609 عن رصيده السابق', bal('1199') === -33_000 && bal('5121') === 70_391 && bal('2102') === vatBefore + 2_609, `${bal('1199')},${bal('5121')},${bal('2102')}`)
 ok('تدقيق: كل حركة IFRS لها حدث', S().auditLog.filter((e) => /مخصص ائتماني|دين معدوم|عقد ضعيف|تكلفة عقد/.test(e.title)).length >= 10)
 console.log(`\n${fail === 0 ? '🎉' : '💥'} النتيجة: ${pass} فحصاً ناجحاً · ${fail} فاشلاً (PASS=${pass} FAIL=${fail})`)
 if (fail) process.exit(1)

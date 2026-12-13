@@ -3,6 +3,7 @@ import { createHash, pbkdf2Sync } from 'node:crypto'
 import {
   authorizeDesktopIdentity,
   canReadDesktopSnapshot,
+  canTrustAppSender,
   hasConfiguredDesktopAuth,
   isAuthorizedDesktopSender,
   persistedAuthState,
@@ -67,5 +68,12 @@ describe('مصادقة الجلسات في عملية Electron الرئيسية'
     expect(canReadDesktopSnapshot({ ...base, senderId: 99 })).toBe(false)
     expect(canReadDesktopSnapshot({ ...base, senderUrl: 'https://evil.example/' })).toBe(false)
     expect(canReadDesktopSnapshot({ ...base, storeName: 'arbitrary-table' })).toBe(false)
+    // مراجعة 2026-12-13: مرسل موثوق بلا جلسة (شاشات الاسترداد) — نافذة معروفة تعرض صفحة التطبيق فقط
+    const trusted = { senderId: 11, knownWindowIds: base.knownWindowIds, senderUrl: base.senderUrl, appIndexFileUrl: base.appIndexFileUrl, devOrigin: null }
+    expect(canTrustAppSender(trusted)).toBe(true)
+    expect(canTrustAppSender({ ...trusted, senderId: 99 })).toBe(false)
+    expect(canTrustAppSender({ ...trusted, senderUrl: 'https://evil.example/' })).toBe(false)
+    expect(canTrustAppSender({ ...trusted, senderUrl: 'file:///app/dist/other.html' })).toBe(false)
+    expect(canTrustAppSender({ ...trusted, senderUrl: 'http://localhost:5173/', devOrigin: 'http://localhost:5173' })).toBe(true)
   })
 })

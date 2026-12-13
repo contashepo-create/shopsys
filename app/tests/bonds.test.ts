@@ -84,6 +84,18 @@ describe('خطابات الضمان: الإصدار والرد والمصادر�
     expect(() => S().updateBond(bond.id, { beneficiary: 'بعد التسوية' })).toThrow(/مُسوَّى — لا يُعدَّل/)
   })
 
+  it('الصلاحية في المتجر: من لا يملك ops.activity.use لا يصدر ولا يعدّل ولا يسوّي — والمالك (بلا جلسة) يفعل', () => {
+    const bond = S().issueBond(bondArgs() as never)
+    useRawDataStore.setState({ appUsers: [{ id: 1, nameAr: 'كاشير', roleId: 'cashier', pinHash: 'x', active: true }], currentUserId: 1 } as never)
+    expect(() => S().issueBond(bondArgs({ bondNumber: 'BG-102' }) as never)).toThrow(/لا تملك صلاحية إدارة خطابات الضمان/)
+    expect(() => S().updateBond(bond.id, { beneficiary: 'جهة' })).toThrow(/لا تملك صلاحية إدارة خطابات الضمان/)
+    expect(() => S().settleBond(bond.id, 'released')).toThrow(/لا تملك صلاحية إدارة خطابات الضمان/)
+    expect(S().bonds[0]?.status).toBe('active')
+    expect(S().journal).toHaveLength(1)
+    useRawDataStore.setState({ currentUserId: null, appUsers: [] } as never)
+    expect(S().settleBond(bond.id, 'released').status).toBe('released')
+  })
+
   it('حارس السنة المقفلة: لا إصدار ولا تسوية بقيد في سنة مقفلة؛ وتسوية خطاب بلا هامش إدارية فلا يمنعها القفل', () => {
     useAppStore.setState({ ...app, fiscalYears: [closedYear], setup: { ...app.setup, allowNegativeTreasury: true } } as never)
     expect(() => S().issueBond(bondArgs() as never)).toThrow(/السنة المالية المقفلة «2026»/)

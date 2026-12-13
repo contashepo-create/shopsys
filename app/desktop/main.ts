@@ -17,7 +17,7 @@ import { ShopsysDatabase, type OutboxEventDto, type SaveSnapshotInput, type Snap
 import { describeDeviceKeyOutcome, resolveDeviceKey, storeRecoveredDeviceKey, type DeviceKeyIo } from './deviceKeyStore.ts'
 import { KEY_RECOVERY_MAX_FILE_BYTES, keyRecoveryFileName, unwrapDeviceKey, validateRecoveryPassphrase, wrapDeviceKey } from './keyRecovery.ts'
 import { mergeTrialAnchor } from './trialAnchor.ts'
-import { persistedAuthState, authorizeDesktopIdentity, hasConfiguredDesktopAuth, canReadDesktopSnapshot } from './sessionAuthorization.ts'
+import { persistedAuthState, authorizeDesktopIdentity, hasConfiguredDesktopAuth, canReadDesktopSnapshot, canTrustAppSender } from './sessionAuthorization.ts'
 import { generateDeviceIdFromBytes, mergeDeviceIdentity } from './deviceIdentity.ts'
 import { initLanHostIpc } from './hostServerMain.ts'
 import { initSatelliteWindows, broadcastSnapshotChanged, satellitesOpenCount, satelliteWebContents, confirmAndCloseAllSatellites } from './satelliteWindows.ts'
@@ -1462,7 +1462,8 @@ function wireIpc(): void {
   ipcMain.handle('database:integrityCheck', (event) => { requireAuthorizedWebContents(event.sender.id); return db().integrityCheck() })
   ipcMain.handle('database:schemaVersion', (event) => { requireAuthorizedWebContents(event.sender.id); return db().schemaVersion() })
 
-  ipcMain.handle('print:print', async (_event, html: string, silent: boolean, printerName?: string) => {
+  ipcMain.handle('print:print', async (event, html: string, silent: boolean, printerName?: string) => {
+    if (!trustedAppSender(event.sender)) throw new Error('طلب طباعة من مصدر غير موثوق')
     await printHtml(html, silent, printerName)
   })
   ipcMain.handle('print:printers', () => listPrinters())
@@ -1600,7 +1601,20 @@ function wireIpc(): void {
     }
   })
 
-  ipcMain.handle('keyRecovery:export', async (_event, args: { passphrase?: unknown; deviceId?: unknown }) => {
+  /* مراجعة 2026-12-13 (أمن): شاشات الاسترداد تعمل قبل الجلسة، لكن لا يصل إليها إلا مرسل من
+     نوافذ التطبيق المعروفة التي تعرض صفحة التطبيق نفسها — مثل قراءة اللقطة و«بدء قاعدة جديدة». */
+  const trustedAppSender = (webContents: Electron.WebContents): boolean => canTrustAppSender({
+    senderId: webContents.id,
+    knownWindowIds: new Set<number>([
+      ...(mainWindow && !mainWindow.isDestroyed() ? [mainWindow.webContents.id] : []),
+      ...satelliteWebContents().map((webContents) => webContents.id),
+    ]),
+    senderUrl: webContents.getURL(),
+    appIndexFileUrl: APP_INDEX_FILE_URL,
+    devOrigin,
+  })
+  ipcMain.handle('keyRecovery:export', async (event, args: { passphrase?: unknown; deviceId?: unknown }) => {
+    if (!trustedAppSender(event.sender)) return { ok: false as const, reason: 'طلب غير موثوق' }
     const passphrase = typeof args?.passphrase === 'string' ? args.passphrase : ''
     const deviceId = typeof args?.deviceId === 'string' ? args.deviceId : 'unknown'
     const problem = validateRecoveryPassphrase(passphrase)
@@ -1619,7 +1633,8 @@ function wireIpc(): void {
     return { ok: true as const, path: result.filePath }
   })
 
-  ipcMain.handle('keyRecovery:import', async (_event, args: { passphrase?: unknown }) => {
+  ipcMain.handle('keyRecovery:import', async (event, args: { passphrase?: unknown }) => {
+    if (!trustedAppSender(event.sender)) return { ok: false as const, reason: 'طلب غير موثوق' }
     const passphrase = typeof args?.passphrase === 'string' ? args.passphrase : ''
     if (!passphrase.trim()) return { ok: false as const, reason: 'أدخل كلمة مرور ملف الاسترداد' }
     const options = {

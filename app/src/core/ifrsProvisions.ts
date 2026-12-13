@@ -109,13 +109,29 @@ export function eclShareForDebts(debts: readonly OpenDebt[], asOf: string, rates
   return Math.min(share, Math.max(0, provisionBalanceMinor))
 }
 
-/** قيد تخفيض دين معدوم: 1199 مدينًا بنصيب المخصص · الباقي 5121 مدينًا · 1104 دائنًا بالإجمالي. */
-export function buildBadDebtWriteOffLines(args: { amountMinor: number; provisionShareMinor: number }): JournalLine[] {
+/** حساب ضريبة المخرج إن وُجدت في مبلغ التخفيض بسعر النشاط — تلميح للمحاسب فقط، لا يُرحَّل إلا ما في الإشعار الدائن. */
+export function expectedOutputVatMinor(grossMinor: number, vatPercent: number): number {
+  if (!Number.isSafeInteger(grossMinor) || grossMinor <= 0 || !Number.isFinite(vatPercent) || vatPercent <= 0) return 0
+  return Math.round((grossMinor * vatPercent) / (100 + vatPercent))
+}
+
+/**
+ * قيد تخفيض دين معدوم: 1199 مدينًا بنصيب المخصص · الباقي 5121 مدينًا · 1104 دائنًا بالإجمالي.
+ * ومع إشعار دائن ضريبي (مرجعه إلزامي في المستند) تُخفَّض ضريبة المخرج التي سُجّلت على الذمة:
+ * 2102 مدينًا بضريبة الإشعار كما وردت فيه — فالخسارة الفعلية = الإجمالي − الضريبة، والمخصص
+ * يُستعمل بحدود هذه الخسارة الصافية (فائضه يُعكسه تعديل المخصص التالي). لا تُفترض نسبة ضريبة.
+ */
+export function buildBadDebtWriteOffLines(args: { amountMinor: number; provisionShareMinor: number; outputVatReversedMinor?: number }): JournalLine[] {
   const { amountMinor, provisionShareMinor } = args
-  if (!Number.isSafeInteger(amountMinor) || amountMinor <= 0 || !Number.isSafeInteger(provisionShareMinor) || provisionShareMinor < 0 || provisionShareMinor > amountMinor) throw new Error('قيد تخفيض الدين المعدوم غير صالح')
+  const outputVatReversedMinor = args.outputVatReversedMinor ?? 0
+  if (!Number.isSafeInteger(amountMinor) || amountMinor <= 0 || !Number.isSafeInteger(provisionShareMinor) || provisionShareMinor < 0 || provisionShareMinor > amountMinor) throw new Error('قيد تخفيض الدين غير صالح: مبلغ موجب ونصيب مخصص بين صفر والمبلغ')
+  if (!Number.isSafeInteger(outputVatReversedMinor) || outputVatReversedMinor < 0 || outputVatReversedMinor >= amountMinor) throw new Error('ضريبة الإشعار الدائن مبلغ صحيح موجب أقل من مبلغ التخفيض')
+  const provisionUsedMinor = Math.min(provisionShareMinor, amountMinor - outputVatReversedMinor)
+  const lossRemainderMinor = amountMinor - outputVatReversedMinor - provisionUsedMinor
   const lines: JournalLine[] = [
-    ...(provisionShareMinor ? [{ accountCode: IFRS_ACCOUNTS.creditLossProvision, debit: provisionShareMinor, credit: 0, note: 'استعمال المخصص الائتماني' }] : []),
-    ...(amountMinor - provisionShareMinor ? [{ accountCode: IFRS_ACCOUNTS.creditLossExpense, debit: amountMinor - provisionShareMinor, credit: 0, note: 'الجزء غير المغطى بالمخصص' }] : []),
+    ...(provisionUsedMinor ? [{ accountCode: IFRS_ACCOUNTS.creditLossProvision, debit: provisionUsedMinor, credit: 0, note: 'استعمال المخصص الائتماني' }] : []),
+    ...(outputVatReversedMinor ? [{ accountCode: OUTPUT_VAT_ACCOUNT, debit: outputVatReversedMinor, credit: 0, note: 'إشعار دائن ضريبي — تخفيض ضريبة المخرج للدين المعدوم' }] : []),
+    ...(lossRemainderMinor ? [{ accountCode: IFRS_ACCOUNTS.creditLossExpense, debit: lossRemainderMinor, credit: 0, note: 'الجزء غير المغطى بالمخصص' }] : []),
     { accountCode: '1104', debit: 0, credit: amountMinor, note: 'تخفيض دين معدوم' },
   ]
   assertBalanced(lines)
@@ -245,6 +261,9 @@ export interface EclAdjustment extends ApprovalFields {
 }
 
 /** تخفيض دين معدوم لعميل: نصيب المخصص والباقي مصروف، وتخصيص FIFO على مستندات العميل. */
+/** ضريبة القيمة المضافة المستحقة (المخرج) — تُخفَّض بإشعار دائن ضريبي عند تخفيض الدين المعدوم. */
+export const OUTPUT_VAT_ACCOUNT = '2102'
+
 export interface BadDebtWriteOff extends ApprovalFields {
   id: number
   number: string // BDW-0001
@@ -255,6 +274,9 @@ export interface BadDebtWriteOff extends ApprovalFields {
   expenseMinor: number
   reason: string
   evidenceReference: string
+  /** ضريبة المخرج المُخفَّضة بإشعار دائن ضريبي (اختياري) — مرجع الإشعار إلزامي معها ولا تُفترض نسبة. */
+  outputVatReversedMinor?: number
+  taxCreditNoteReference?: string
   /** المستندات التي استُهلكت (نفس مفتاح docKey في دفتر التحصيل) حتى تبقى الفواتير المفتوحة مطابقة للكشف. */
   allocations: { docKey: string; appliedMinor: number }[]
   journalEntryId: number

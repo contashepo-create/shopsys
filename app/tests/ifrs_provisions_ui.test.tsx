@@ -95,6 +95,41 @@ describe('IFRS 15/9 — المخصص الائتماني من الشاشة', () =
     expect(S().getCustomerBalance(S().customers[0].id)).toBe(80_000)
     view.unmount()
   })
+  it('بند ضريبة تخفيض الدين المعدوم: الإشعار الدائن الضريبي يخفّض ضريبة المخرج (2102) ومرجعه إلزامي', () => {
+    const view = mount()
+    fireEvent.click(document.querySelector('[data-ifrs-tab="bad_debt"]')!)
+    fireEvent.change(document.querySelector('[data-bad-debt-customer]')!, { target: { value: String(S().customers[0].id) } })
+    fireEvent.change(document.querySelector('input[type="number"]')!, { target: { value: '200' } })
+    const texts = [...document.querySelectorAll('input:not([type])')] as HTMLInputElement[]
+    fireEvent.change(texts[0]!, { target: { value: 'محضر 7' } })
+    fireEvent.change(texts[1]!, { target: { value: 'إعسار' } })
+    // بلا إشعار دائن: لا حقول ضريبية أصلًا
+    expect(document.querySelector('[data-bad-debt-tax-fields]')).toBeNull()
+    fireEvent.click(document.querySelector('[data-bad-debt-tax-credit]')!)
+    const vat = document.querySelector('[data-bad-debt-tax-vat]') as HTMLInputElement
+    expect(vat.value).toBe('26.09') // تلميح المتوقع بسعر 15% من 200 ر.س = 2,609 قرشًا — ويُرحَّل ما في الإشعار
+    const post = document.querySelector('[data-bad-debt-post]') as HTMLButtonElement
+    expect(post.disabled).toBe(true) // رقم الإشعار إلزامي
+    fireEvent.change(document.querySelector('[data-bad-debt-tax-ref]')!, { target: { value: 'CN-88' } })
+    expect(post.disabled).toBe(false)
+    fireEvent.click(post)
+    const doc = S().badDebtWriteOffs.at(-1)!
+    expect(doc).toMatchObject({ amountMinor: 20_000, taxCreditNoteReference: 'CN-88', outputVatReversedMinor: 2_609 })
+    expect(doc.expenseMinor).toBe(20_000 - 2_609 - doc.provisionShareMinor)
+    const entry = S().journal.find((e) => e.id === doc.journalEntryId)!
+    expect(entry.lines.map((l) => [l.accountCode, l.debit, l.credit])).toEqual([['1199', doc.provisionShareMinor, 0], ['2102', 2_609, 0], ['5121', doc.expenseMinor, 0], ['1104', 0, 20_000]])
+    expect(S().getCustomerBalance(S().customers[0].id)).toBe(60_000)
+    expect(document.body.textContent).toContain('ضريبة مُخفَّضة')
+    view.unmount()
+  })
+  it('قواعد الضريبة في المتجر: مرجع بلا ضريبة، وضريبة بلا مرجع، وضريبة تبلغ المبلغ كله — مرفوضة بلا أثر', () => {
+    const before = S().journal.length
+    const base = { customerId: S().customers[0].id, amountMinor: 100, reason: 'إعسار', evidenceReference: 'حكم' }
+    expect(() => S().postBadDebtWriteOff({ ...base, taxCreditNoteReference: 'CN-9' })).toThrow(/أدخل ضريبة المخرج/)
+    expect(() => S().postBadDebtWriteOff({ ...base, outputVatReversedMinor: 10 })).toThrow(/مرجع الإشعار الدائن/)
+    expect(() => S().postBadDebtWriteOff({ ...base, taxCreditNoteReference: 'CN-9', outputVatReversedMinor: 100 })).toThrow(/أقل من مبلغ التخفيض/)
+    expect(S().journal.length).toBe(before)
+  })
 })
 
 describe('IFRS 15 — تكاليف العقود والعقد الضعيف من الشاشة', () => {

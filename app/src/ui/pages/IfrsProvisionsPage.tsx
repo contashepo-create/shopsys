@@ -13,7 +13,7 @@ import { useDataStore, type EclProvisionPreview, type OnerousPositionView } from
 import { useAppStore } from '../../stores/app.store.ts'
 import { getCountry } from '../../core/countries.ts'
 import { formatMinor, toMinor } from '../../core/money.ts'
-import { CAPITALIZABLE_EXPENSE_ACCOUNTS, IFRS_ACCOUNTS, type EclRates } from '../../core/ifrsProvisions.ts'
+import { CAPITALIZABLE_EXPENSE_ACCOUNTS, IFRS_ACCOUNTS, expectedOutputVatMinor, type EclRates } from '../../core/ifrsProvisions.ts'
 import { todayLocalIso } from '../../core/time.ts'
 import { accountName } from './accountNames.ts'
 import { Btn, Field, inputCls, Modal, useToast, EmptyState } from '../components/ui.tsx'
@@ -77,13 +77,23 @@ export function IfrsProvisionsPage() {
   const [bdReason, setBdReason] = useState('')
   const [bdEvidence, setBdEvidence] = useState('')
   const [bdDate, setBdDate] = useState(todayLocalIso())
+  // بند ضريبة تخفيض الدين المعدوم: إشعار دائن ضريبي اختياري يخفّض ضريبة المخرج (2102) — بمرجع إلزامي
+  const [bdTaxCredit, setBdTaxCredit] = useState(false)
+  const [bdTaxCreditRef, setBdTaxCreditRef] = useState('')
+  const [bdVat, setBdVat] = useState('')
   const debtors = useMemo(() => customers.map((c) => ({ c, balance: data.getCustomerBalance(c.id) })).filter((row) => row.balance > 0), [customers, journal, badDebtWriteOffs]) // eslint-disable-line react-hooks/exhaustive-deps
   const selectedDebtor = debtors.find((row) => String(row.c.id) === bdCustomer) ?? null
+  const bdGrossMinor = toMinor(bdAmount || '0', cur.decimals)
+  // تلميح فقط: الضريبة المتوقعة بسعر النشاط — يُرحَّل ما في الإشعار الدائن كما أدخله المحاسب
+  const expectedVat = expectedOutputVatMinor(bdGrossMinor, Number(setup.vatPercent) || 0)
   const postBadDebt = () => {
     try {
-      const doc = postBadDebtWriteOff({ customerId: Number(bdCustomer), amountMinor: toMinor(bdAmount || '0', cur.decimals), date: bdDate, reason: bdReason, evidenceReference: bdEvidence })
-      toast.show(`خُفِّض الدين ${doc.number}: ${fmt(doc.amountMinor)} (من المخصص ${fmt(doc.provisionShareMinor)}) ✓`)
-      setBdAmount(''); setBdReason(''); setBdEvidence('')
+      const doc = postBadDebtWriteOff({
+        customerId: Number(bdCustomer), amountMinor: toMinor(bdAmount || '0', cur.decimals), date: bdDate, reason: bdReason, evidenceReference: bdEvidence,
+        ...(bdTaxCredit ? { taxCreditNoteReference: bdTaxCreditRef, outputVatReversedMinor: toMinor(bdVat || '0', cur.decimals) } : {}),
+      })
+      toast.show(`خُفِّض الدين ${doc.number}: ${fmt(doc.amountMinor)} (من المخصص ${fmt(doc.provisionShareMinor)}${doc.outputVatReversedMinor ? ` · ضريبة مُخفَّضة ${fmt(doc.outputVatReversedMinor)}` : ''}) ✓`)
+      setBdAmount(''); setBdReason(''); setBdEvidence(''); setBdTaxCredit(false); setBdTaxCreditRef(''); setBdVat('')
     } catch (e) { toast.show((e as Error).message, 'error') }
   }
 
@@ -282,7 +292,20 @@ export function IfrsProvisionsPage() {
               <div className="sm:col-span-2"><Field label="السبب"><input className={inputCls} value={bdReason} onChange={(e) => setBdReason(e.target.value)} placeholder="مثال: إعسار مثبت بحكم" /></Field></div>
             </div>
             {selectedDebtor && <p className="text-xs text-slate-500 dark:text-slate-400">الأثر: 1199 مدينًا بحدود نصيب المخصص من الذمم المُخفَّضة · الباقي 5121 · 1104 دائنًا {fmt(toMinor(bdAmount || '0', cur.decimals))} — رصيد العميل بعده {fmt(Math.max(0, selectedDebtor.balance - toMinor(bdAmount || '0', cur.decimals)))}.</p>}
-            <Btn onClick={postBadDebt} disabled={!bdCustomer || !bdAmount || !bdReason.trim() || !bdEvidence.trim()} data-bad-debt-post>تخفيض الدين وترحيل القيد</Btn>
+            <label className="flex items-center gap-2 text-sm cursor-pointer">
+              <input type="checkbox" checked={bdTaxCredit} onChange={(e) => { setBdTaxCredit(e.target.checked); if (e.target.checked) setBdVat(expectedVat ? String(expectedVat / 10 ** cur.decimals) : '') }} data-bad-debt-tax-credit />
+              <span>صدرت إشعارًا دائنًا ضريبيًا يخفّض ضريبة المخرج على الدين المعدوم</span>
+            </label>
+            {bdTaxCredit && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3" data-bad-debt-tax-fields>
+                <Field label="رقم الإشعار الدائن الضريبي" hint="إلزامي مع تخفيض الضريبة"><input className={inputCls} value={bdTaxCreditRef} onChange={(e) => setBdTaxCreditRef(e.target.value)} data-bad-debt-tax-ref /></Field>
+                <Field label={`ضريبة المخرج في الإشعار (${cur.symbol})`} hint={expectedVat ? `المتوقع بسعر ${setup.vatPercent}%: ${fmt(expectedVat)} — يُرحَّل ما في الإشعار` : undefined}>
+                  <input type="number" min={0} className={inputCls} value={bdVat} onChange={(e) => setBdVat(e.target.value)} data-bad-debt-tax-vat />
+                </Field>
+                <p className="sm:col-span-2 text-xs text-slate-500 dark:text-slate-400">الأثر مع الإشعار: 2102 مدينًا بضريبة الإشعار · 1199 بحدود (المبلغ − الضريبة) · 5121 بالباقي · 1104 دائنًا بالإجمالي. شروط الإشعار الدائن للديون المعدومة يراجعها المختص المحاسبي.</p>
+              </div>
+            )}
+            <Btn onClick={postBadDebt} disabled={!bdCustomer || !bdAmount || !bdReason.trim() || !bdEvidence.trim() || (bdTaxCredit && (!bdTaxCreditRef.trim() || !bdVat))} data-bad-debt-post>تخفيض الدين وترحيل القيد</Btn>
           </div>
           <div className={card}>
             <h3 className="font-bold text-sm mb-2">سجل التخفيضات</h3>
@@ -291,7 +314,7 @@ export function IfrsProvisionsPage() {
                 {[...badDebtWriteOffs].reverse().map((row) => (
                   <div key={row.id} className="text-sm border-b border-slate-100 dark:border-slate-800 py-1.5">
                     <div className="flex justify-between"><b>{row.number}</b><span className="text-slate-400">{row.date}</span></div>
-                    <div className="text-xs text-slate-500 dark:text-slate-400">{customers.find((c) => c.id === row.customerId)?.nameAr ?? `#${row.customerId}`}: {fmt(row.amountMinor)} (مخصص {fmt(row.provisionShareMinor)} · مصروف {fmt(row.expenseMinor)})</div>
+                    <div className="text-xs text-slate-500 dark:text-slate-400">{customers.find((c) => c.id === row.customerId)?.nameAr ?? `#${row.customerId}`}: {fmt(row.amountMinor)} (مخصص {fmt(row.provisionShareMinor)} · مصروف {fmt(row.expenseMinor)}{row.outputVatReversedMinor ? ` · ضريبة مُخفَّضة ${fmt(row.outputVatReversedMinor)} (${row.taxCreditNoteReference})` : ''})</div>
                     <div className="text-[11px] text-slate-400">{row.reason} — {row.evidenceReference}</div>
                   </div>
                 ))}
