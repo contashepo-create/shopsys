@@ -201,9 +201,11 @@ export interface FinalSettlementEvidenceOption {
 }
 
 export function finalSettlementEvidenceOptions(input: {
+  /** عميل المشروع — قيود 1104 اليدوية لا تُعرض إلا لسطر يحمل الطرف نفسه (AUDIT-011)؛ null = لا خيارات قيود */
+  clientId: number | null
   extracts: readonly { id: number; extractNumber: string; refunds?: readonly { mode: string; amountMinor: Minor; journalEntryId: number }[] }[]
   changeOrders: readonly { id: number; number: string; titleAr: string; status: string; amountMinor: Minor }[]
-  journal: readonly { id: number; entryNumber?: number; date: string; description: string; sourceType: string; reversesEntryId: number | null; reversedByEntryId: number | null; lines: readonly { accountCode: string; credit: number }[] }[]
+  journal: readonly { id: number; entryNumber?: number; date: string; description: string; sourceType: string; reversesEntryId: number | null; reversedByEntryId: number | null; lines: readonly { accountCode: string; credit: number; partyKind?: 'customer' | 'supplier' | null; partyId?: number | null }[] }[]
 }): FinalSettlementEvidenceOption[] {
   const options: FinalSettlementEvidenceOption[] = []
   for (const extract of input.extracts) {
@@ -216,9 +218,11 @@ export function finalSettlementEvidenceOptions(input: {
     if ((order.status !== 'approved' && order.status !== 'invoiced') || order.amountMinor >= 0) continue
     options.push({ key: `change_order:${order.id}`, kind: 'change_order', refId: order.id, labelAr: `أمر تغيير مخفِّض ${order.number} — ${order.titleAr}`, maxMinor: -order.amountMinor })
   }
-  for (const entry of input.journal) {
+  // قيد يدوي دائن للعميل: سطر 1104 يحمل الطرف إلزاميًا في القيد اليدوي — يُحتسب ما يخص عميل المشروع
+  // نفسه فقط، فلا يُربط استقطاع المشروع بقيد يخص عميلًا آخر أو فرعًا آخر
+  if (input.clientId != null) for (const entry of input.journal) {
     if (entry.sourceType !== 'manual' || entry.reversesEntryId != null || entry.reversedByEntryId != null) continue
-    const credit = entry.lines.filter((line) => line.accountCode === '1104').reduce((s, line) => s + Math.max(0, line.credit), 0)
+    const credit = entry.lines.filter((line) => line.accountCode === '1104' && line.partyKind === 'customer' && line.partyId === input.clientId).reduce((s, line) => s + Math.max(0, line.credit), 0)
     if (credit <= 0) continue
     options.push({ key: `journal_entry:${entry.id}`, kind: 'journal_entry', refId: entry.id, journalEntryId: entry.id, labelAr: `قيد يدوي #${entry.entryNumber ?? entry.id} (${entry.date}) — ${entry.description}`, maxMinor: credit })
   }
@@ -232,11 +236,12 @@ export function validateFinalSettlementDeductions(deductions: readonly Omit<Fina
   const used = new Map<string, number>()
   deductions.forEach((deduction, index) => {
     const prefix = `بند الاستقطاع ${index + 1}`
-    if (!deduction.labelAr.trim()) errors.push(`${prefix}: اكتب وصفًا للبند`)
+    if (typeof deduction.labelAr !== 'string' || !deduction.labelAr.trim()) errors.push(`${prefix}: اكتب وصفًا للبند`)
     if (!Number.isSafeInteger(deduction.amountMinor) || deduction.amountMinor <= 0) errors.push(`${prefix}: المبلغ مبلغ صحيح موجب`)
-    const key = deduction.evidence.kind === 'credit_notice' ? `credit_notice:${deduction.evidence.journalEntryId}` : deduction.evidence.kind === 'change_order' ? `change_order:${deduction.evidence.changeOrderId}` : `journal_entry:${deduction.evidence.journalEntryId}`
+    const evidence = deduction.evidence as FinalSettlementEvidence | undefined
+    const key = !evidence ? '' : evidence.kind === 'credit_notice' ? `credit_notice:${evidence.journalEntryId}` : evidence.kind === 'change_order' ? `change_order:${evidence.changeOrderId}` : `journal_entry:${evidence.journalEntryId}`
     const option = byKey.get(key)
-    if (!option) { errors.push(`${prefix}: المستند المرجعي غير موجود أو غير صالح (${FINAL_SETTLEMENT_DEDUCTION_KIND_LABELS[deduction.evidence.kind]})`); return }
+    if (!option) { errors.push(`${prefix}: المستند المرجعي غير موجود أو غير صالح${evidence && evidence.kind in FINAL_SETTLEMENT_DEDUCTION_KIND_LABELS ? ` (${FINAL_SETTLEMENT_DEDUCTION_KIND_LABELS[evidence.kind]})` : ''}`); return }
     const total = (used.get(key) ?? 0) + deduction.amountMinor
     used.set(key, total)
     if (total > option.maxMinor) errors.push(`${prefix}: مجموع الاستقطاع على «${option.labelAr}» (${total}) يتجاوز مبلغ المستند (${option.maxMinor})`)

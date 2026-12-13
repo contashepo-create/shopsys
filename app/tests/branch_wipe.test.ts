@@ -192,6 +192,61 @@ describe('النسخة الاحتياطية التلقائية قبل التصف
     expect(S().journal).toHaveLength(5)
     expect(S().branchWipeRecords).toEqual([])
   })
+  it('فشل الكتابة في IndexedDB (لا غيابه) خطأ يُرمى — لا يسقط إلى نسخة الذاكرة', async () => {
+    // قاعدة موجودة تُفتح، لكن الكتابة فيها تفشل (حصة/عطل): النسخة لم تُحفظ فعلًا
+    const failingStore = { put() { throw new Error('QuotaExceededError') }, get() { throw new Error('x') }, getAll() { throw new Error('x') }, delete() { throw new Error('x') } }
+    const fakeTx = { objectStore: () => failingStore, oncomplete: null, onerror: null, onabort: null }
+    const fakeDb = { close() {}, transaction: () => fakeTx }
+    const fakeRequest: { result: unknown; onupgradeneeded: null; onsuccess: ((ev: Event) => void) | null; onerror: null; onblocked: null } = { result: fakeDb, onupgradeneeded: null, onsuccess: null, onerror: null, onblocked: null }
+    const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'indexedDB')
+    Object.defineProperty(globalThis, 'indexedDB', { configurable: true, value: { open: () => { setTimeout(() => fakeRequest.onsuccess?.(new Event('success')), 0); return fakeRequest } } })
+    try {
+      await expect(createPreWipeBackup({ appState: {}, storeState: {}, appDataVersion: 1, shopName: 'متجر', branchId: 2, branchNameAr: 'فرع جدة', totalRows: 3 })).rejects.toThrow(/فشل حفظ النسخة الاحتياطية في قاعدة التخزين/)
+      expect(await listPreWipeBackups()).toEqual([])
+    } finally {
+      if (descriptor) Object.defineProperty(globalThis, 'indexedDB', descriptor)
+      else delete (globalThis as { indexedDB?: unknown }).indexedDB
+    }
+  })
+  it('تعذّر فتح قاعدة التخزين (لا غيابها) يمنع النسخة أيضًا — لا سقوط إلى الذاكرة', async () => {
+    const fakeRequest: { result: unknown; onupgradeneeded: null; onsuccess: null; onerror: ((ev: Event) => void) | null; onblocked: null } = { result: null, onupgradeneeded: null, onsuccess: null, onerror: null, onblocked: null }
+    const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'indexedDB')
+    Object.defineProperty(globalThis, 'indexedDB', { configurable: true, value: { open: () => { setTimeout(() => fakeRequest.onerror?.(new Event('error')), 0); return fakeRequest } } })
+    try {
+      await expect(createPreWipeBackup({ appState: {}, storeState: {}, appDataVersion: 1, shopName: 'متجر', branchId: 2, branchNameAr: 'فرع جدة', totalRows: 3 })).rejects.toThrow(/فتح القاعدة/)
+      expect(await listPreWipeBackups()).toEqual([])
+    } finally {
+      if (descriptor) Object.defineProperty(globalThis, 'indexedDB', descriptor)
+      else delete (globalThis as { indexedDB?: unknown }).indexedDB
+    }
+  })
+  it('نجاح الكتابة في IndexedDB يُميَّز عن غيابه: لا نسخة ذاكرة موازية، ويُطرح الأقدم', async () => {
+    // متجر وهمي يحتفظ بالسجلات ويستدعي onsuccess/oncomplete فعليًا
+    const rows = new Map<string, { id: string }>()
+    const req = <T,>(result: T) => ({ result, onsuccess: null as null | (() => void) })
+    const fire = (r: { onsuccess: null | (() => void) }) => { setTimeout(() => r.onsuccess?.(), 0) }
+    const okStore = {
+      put: (row: { id: string }) => { rows.set(row.id, row); const r = req(row.id); fire(r); return r },
+      get: (id: string) => { const r = req(rows.get(id)); fire(r); return r },
+      getAll: () => { const r = req([...rows.values()]); fire(r); return r },
+      delete: (id: string) => { rows.delete(id); const r = req(undefined); fire(r); return r },
+    }
+    const tx = { objectStore: () => okStore, oncomplete: null as null | (() => void), onerror: null, onabort: null }
+    // كالمتصفح: نجاح الطلب يسبق اكتمال المعاملة
+    const db = { close() {}, transaction: () => { setTimeout(() => tx.oncomplete?.(), 5); return tx } }
+    const fakeRequest: { result: unknown; onupgradeneeded: null; onsuccess: ((ev: Event) => void) | null; onerror: null; onblocked: null } = { result: db, onupgradeneeded: null, onsuccess: null, onerror: null, onblocked: null }
+    const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'indexedDB')
+    Object.defineProperty(globalThis, 'indexedDB', { configurable: true, value: { open: () => { setTimeout(() => fakeRequest.onsuccess?.(new Event('success')), 0); return fakeRequest } } })
+    try {
+      for (let i = 0; i < 12; i++) await createPreWipeBackup({ appState: {}, storeState: {}, appDataVersion: 1, shopName: 'متجر', branchId: 2, branchNameAr: 'فرع جدة', totalRows: 3, now: `2026-12-${String(i + 1).padStart(2, '0')}T10:00:00.000Z` })
+      expect([...rows.keys()]).toHaveLength(10) // طرح الأقدم يعمل فعلًا بعد نجاح الكتابة
+      expect(await listPreWipeBackups()).toHaveLength(10)
+      expect((await listPreWipeBackups())[0]?.at).toBe('2026-12-12T10:00:00.000Z')
+    } finally {
+      if (descriptor) Object.defineProperty(globalThis, 'indexedDB', descriptor)
+      else delete (globalThis as { indexedDB?: unknown }).indexedDB
+    }
+  })
   it('سجل موسوم «مراجَع» (استعادة نسخة أقدم) لا يُطبَّق على لقطة سحابة تحمله، ووسم التراجع ينتقل إليها', () => {
     const record: BranchWipeRecord = { id: 1, branchId: 2, branchNameAr: 'فرع جدة', reason: 'تجربة', at: '2026-12-09T10:00:00', by: 'المالك', totalRows: 2, counts: {}, idFloors: { journal: 3 } }
     expect([...wipedBranchIds([{ ...record, rolledBack: true }])]).toEqual([])

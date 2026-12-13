@@ -4605,7 +4605,7 @@ function finalSettlementView(raw: DataState, project: Project, reviewProfit: () 
     advances, advanceRefunds, clientPaidMinor, documentedGrossMinor, deductions: draftDeductions ?? settlement?.deductions ?? [],
     reopenedFinalIds: [...reopenedFinalExtractIds(raw.finalExtractReopens)],
   })
-  const evidenceOptions = finalSettlementEvidenceOptions({ extracts, changeOrders, journal: raw.journal })
+  const evidenceOptions = finalSettlementEvidenceOptions({ clientId: project.clientId, extracts, changeOrders, journal: raw.journal })
   const fingerprint = JSON.stringify({
     project, extracts, changeOrders, advances, advanceRefunds,
     releases: raw.retentionReleases.filter((row) => row.projectId === projectId),
@@ -7272,6 +7272,8 @@ function appendCustomerContact(history: CustomerContactEvent[] | undefined, cust
 }
 
 /** الحقل القديم الغائب فقط يعني جاري؛ القيمة المجهولة تفشل مغلقة. */
+/** نص حقل قابل للتعديل: الجديد مقصوص الطرفين، وإلا القائم. */
+function mergedText(next: string | undefined, current: string): string { return next === undefined ? current : next.trim() }
 function assertProjectOperationalRunning(project: Project): void {
   if (project.status !== 'active' || (project.operationalStatus != null && project.operationalStatus !== 'running')) throw new Error('المشروع غير جارٍ أو مقفل — لا عمليات جديدة قبل مراجعته')
 }
@@ -18955,7 +18957,7 @@ export const useRawDataStore = create<DataState>()(
           notes: `متولد من ${q.quoteNumber}${quotationTotals(q.lines, q.discountPercent).taxMinor > 0 ? ' — قيمة العقد صافية بلا الضريبة' : ''}${q.discountPercent ? ` — بعد خصم مستند ${q.discountPercent}٪` : ''}`,
         })
         // تحويل بضغطة: كل بنود العرض تنتقل جدولَ كميات للمشروع بأكوادها وتكاليفها التقديرية — بأسعار صافية
-        const startBoqId = nextId(get().boqItems)
+        const startBoqId = nextId(get().boqItems, get().idFloors?.boqItems ?? 0)
         const boq: BoqItem[] = q.lines.map((l, i) => ({
           id: startBoqId + i,
           projectId: project.id,
@@ -20705,11 +20707,21 @@ export const useRawDataStore = create<DataState>()(
         return approved
       },
       deleteFinalSettlementDraft: (projectId) => {
-        const raw = get()
+        const raw = get(), scoped = getBranchScopedDataState(raw)
         const settlement = raw.projectFinalSettlements.find((row) => row.projectId === projectId)
         if (!settlement) return
         if (settlement.status !== 'draft') throw new Error('التسوية الختامية معتمدة — لا تُحذف')
-        set({ projectFinalSettlements: raw.projectFinalSettlements.filter((row) => row.id !== settlement.id) } as Partial<DataState>)
+        // الصلاحية نفسها التي تحمي الاعتماد — حذف مسودة مراجعةٍ محاسبيّة ليس عملًا عابرًا
+        if (raw.currentUserId != null) {
+          const user = scoped.appUsers.find((row) => row.id === raw.currentUserId && row.active)
+          if (!user || !effectivePermissionsFor(user, rolesWithOverrides(scoped.roleOverrides, scoped.customRoles, appSetupForState(raw).activityId)).has('ops.activity.use')) throw new Error('لا تملك صلاحية حذف مسودة التسوية الختامية')
+        }
+        const now = new Date().toISOString(), by = activeUserName(raw)
+        const project = scoped.projects.find((row) => row.id === projectId)
+        set({
+          projectFinalSettlements: raw.projectFinalSettlements.filter((row) => row.id !== settlement.id),
+          auditLog: appendAudit(raw.auditLog, [{ at: now, user: by, kind: 'ops', title: `حذف مسودة تسوية ختامية ${settlement.number}${project ? ` لمشروع «${project.nameAr}»` : ''} — كانت بتاريخ ${settlement.date} وبـ${settlement.deductions.length} بند استقطاع` }]),
+        } as Partial<DataState>)
       },
 
       /* ─── 1.0.83 (د4): IFRS 15/9 — كل حركة قيد واحد موثق بالدليل الذي أنشأها؛ لا ترحيل بلا موافقة المالك ─── */
@@ -20744,7 +20756,7 @@ export const useRawDataStore = create<DataState>()(
         if (last && date < last) throw new Error(`تاريخ التعديل يسبق آخر تعديل (${last}) — راجع التسلسل`)
         const lines = buildEclAdjustmentLines(preview.adjustmentMinor)
         const entryId = nextId(state.journal, state.idFloors?.journal ?? 0)
-        const id = nextId(state.eclAdjustments), number = `ECL-${String(id).padStart(4, '0')}`
+        const id = nextId(state.eclAdjustments, state.idFloors?.eclAdjustments ?? 0), number = `ECL-${String(id).padStart(4, '0')}`
         const now = localIsoTimestamp(), by = activeUserName(state)
         const entry: JournalEntry = {
           id: entryId, entryNumber: entryId, date, description: `تعديل المخصص الائتماني المتوقع ${number} حتى ${date} — ${preview.adjustmentMinor > 0 ? 'زيادة' : 'عكس'} ${Math.abs(preview.adjustmentMinor)}`,
@@ -20789,7 +20801,7 @@ export const useRawDataStore = create<DataState>()(
         const lines = buildBadDebtWriteOffLines({ amountMinor: args.amountMinor, provisionShareMinor })
           .map((line) => line.accountCode === '1104' ? { ...line, partyKind: 'customer' as const, partyId: customer.id } : line)
         const entryId = nextId(state.journal, state.idFloors?.journal ?? 0)
-        const id = nextId(state.badDebtWriteOffs), number = `BDW-${String(id).padStart(4, '0')}`
+        const id = nextId(state.badDebtWriteOffs, state.idFloors?.badDebtWriteOffs ?? 0), number = `BDW-${String(id).padStart(4, '0')}`
         const entry: JournalEntry = {
           id: entryId, entryNumber: entryId, date, description: `تخفيض دين معدوم ${number} — ${customer.nameAr}: ${args.amountMinor} (من المخصص ${provisionShareMinor})`,
           sourceType: 'bad_debt_writeoff', sourceId: id, sourceCollection: 'badDebtWriteOffs', lines,
@@ -20842,7 +20854,7 @@ export const useRawDataStore = create<DataState>()(
         if (!note) throw new Error('ملاحظة التقدير (أساس تكلفة الإكمال) إلزامية')
         const last = view.estimates.reduce((max, row) => (row.date > max ? row.date : max), '')
         if (last && date < last) throw new Error(`تاريخ التقدير يسبق آخر تقدير (${last}) — راجع التسلسل`)
-        const id = nextId(state.onerousEstimates)
+        const id = nextId(state.onerousEstimates, state.idFloors?.onerousEstimates ?? 0)
         let journal = state.journal
         let contractCostAssets = state.contractCostAssets
         const writeOffEntryIds: number[] = []
@@ -20901,7 +20913,7 @@ export const useRawDataStore = create<DataState>()(
         } else if (!project) throw new Error('الطفو بنسبة الإيراد يشترط مشروعًا للعقد')
         const lines = buildContractCostCapitalizationLines({ kind: args.kind, amountMinor: args.amountMinor, expenseAccountCode })
         const entryId = nextId(state.journal, state.idFloors?.journal ?? 0)
-        const id = nextId(state.contractCostAssets), number = `CCA-${String(id).padStart(4, '0')}`
+        const id = nextId(state.contractCostAssets, state.idFloors?.contractCostAssets ?? 0), number = `CCA-${String(id).padStart(4, '0')}`
         const entry: JournalEntry = { id: entryId, entryNumber: entryId, date, description: `رأسمالة ${args.kind === 'obtain' ? 'تكلفة الحصول على عقد' : 'تكلفة الوفاء بعقد'} ${number}${project ? ` — ${project.nameAr}` : ''}`, sourceType: 'contract_cost', sourceId: id, sourceCollection: 'contractCostAssets', lines, createdBy: activeUserName(state), createdAt: now, reversedByEntryId: null, reversesEntryId: null }
         const doc: ContractCostAsset = { id, number, kind: args.kind, projectId: args.projectId, date, sourceEntryId: source.id, expenseAccountCode, amountMinor: args.amountMinor, amortization: args.amortization, startDate: args.startDate, endDate: args.endDate ?? null, amortizedMinor: 0, writtenOffMinor: 0, journalEntryId: entryId, status: 'active', notes: (args.notes ?? '').trim(), amortizations: [], writeOffs: [], createdAt: now, ...approvalStamp(state) }
         set({ contractCostAssets: [...state.contractCostAssets, doc], journal: [...state.journal, entry], auditLog: appendAudit(state.auditLog, [{ at: now, user: activeUserName(state), kind: 'ops', title: `رأسمالة تكلفة عقد ${number} (${args.kind === 'obtain' ? 'حصول' : 'وفاء'}) — ${args.amountMinor} من ${expenseAccountCode} · طفو ${args.amortization === 'straight_line' ? 'خط مستقيم' : 'بنسبة الإيراد'}` }]) } as Partial<DataState>)
@@ -21003,7 +21015,7 @@ export const useRawDataStore = create<DataState>()(
         if (!reason || !evidenceReference) throw new Error('سبب إعادة الفتح ومرجع المستند المبرِّر (أمر تغيير/محضر/خطاب الجهة) إلزاميان')
         if (args.confirmed !== true) throw new Error('أقرّ الأثر قبل إعادة الفتح: الختامي الأصلي وقيده لا يتغيران، وبعد الفتح تُقبل أوامر التغيير والبنود والمستخلصات حتى ختامي جديد بتاريخه الفعلي')
         const now = new Date().toISOString()
-        const id = nextId(state.finalExtractReopens), number = finalReopenNumber(id)
+        const id = nextId(state.finalExtractReopens, state.idFloors?.finalExtractReopens ?? 0), number = finalReopenNumber(id)
         const doc: FinalExtractReopen = { id, number, projectId: project.id, branchId: getEffectiveActiveBranch(state)?.id ?? null, finalExtractId: preview.lock.finalExtract!.id, date, reason, evidenceReference, ...approvalStamp(state), createdAt: now }
         set({ finalExtractReopens: [...state.finalExtractReopens, doc], auditLog: appendAudit(state.auditLog, [{ at: now, user: activeUserName(state), kind: 'ops', title: `إعادة فتح الختامي ${number} للمشروع «${project.nameAr}» — الختامي ${preview.lock.finalExtract!.extractNumber} يبقى كما هو — ${reason} (${evidenceReference})` }]) } as Partial<DataState>)
         return doc
@@ -21652,6 +21664,9 @@ export const useRawDataStore = create<DataState>()(
         const label = `${args.bondNumber} — ${args.beneficiary}`
         const lines = buildBondIssueEntry(args.marginMinor, args.feesMinor, args.bank, label)
         const now = localIsoTimestamp()
+        // حارس الفترة المقفلة: قيد الإصدار يقع اليوم — ولا قيود في سنة مالية مقفلة
+        const closedIssue = settlementClosedYear(now.slice(0, 10), state)
+        if (closedIssue) throw new Error(`تاريخ الإصدار داخل السنة المالية المقفلة «${closedIssue.nameAr}» — لا قيود في فترة مقفلة`)
         const id = nextId(state.bonds, state.idFloors?.bonds ?? 0)
         const entryId = nextId(state.journal, state.idFloors?.journal ?? 0)
         const entry: JournalEntry = {
@@ -21660,7 +21675,8 @@ export const useRawDataStore = create<DataState>()(
           sourceType: 'bond_issue', sourceId: id, lines,
           createdBy: activeUserName(get()), createdAt: now, reversedByEntryId: null, reversesEntryId: null,
         }
-        const bond: Bond = { ...args, id, status: 'active', issueEntryId: entryId, settleEntryId: null }
+        // تُحفظ البيانات النصية مقصوصة الطرفين كما تُدخل من الشاشة (والترقيم يطابق ما يُطبع)
+        const bond: Bond = { ...args, bondNumber: args.bondNumber.trim(), beneficiary: args.beneficiary.trim(), id, status: 'active', issueEntryId: entryId, settleEntryId: null }
         set({ bonds: [...state.bonds, bond], journal: [...state.journal, entry] })
         return bond
       },
@@ -21670,12 +21686,20 @@ export const useRawDataStore = create<DataState>()(
         const bond = state.bonds.find((b) => b.id === id)
         if (!bond) throw new Error('الخطاب غير موجود')
         if (bond.status !== 'active') throw new Error('الخطاب مُسوَّى — لا يُعدَّل')
-        const merged: Bond = { ...bond, ...changes }
+        /* القيمة والهامش والمصاريف والبنك والحالة والإقفال لا تتغير — قيود 1109/البنك صدرت بها.
+           يُتحقق من الصف المُخزَّن نفسه ويُعاد، لا من دمجٍ يحمل قيمًا لن تُحفظ (مراجعة 2026-12-12) */
+        const merged: Bond = {
+          ...bond, ...changes, amountMinor: bond.amountMinor, marginMinor: bond.marginMinor, feesMinor: bond.feesMinor, bank: bond.bank,
+          status: bond.status, issueEntryId: bond.issueEntryId, settleEntryId: bond.settleEntryId,
+          bondNumber: mergedText(changes.bondNumber, bond.bondNumber), beneficiary: mergedText(changes.beneficiary, bond.beneficiary),
+        }
         const errors = validateBond(merged)
         if (errors.length) throw new Error(errors.join(' — '))
-        if (merged.projectId != null && !state.projects.find((p) => p.id === merged.projectId)) throw new Error('المشروع غير موجود')
-        /* القيمة والهامش والمصاريف والبنك والحالة والإقفال لا تتغير — قيود 1109/البنك صدرت بها */
-        set({ bonds: state.bonds.map((b) => (b.id === id ? { ...merged, amountMinor: bond.amountMinor, marginMinor: bond.marginMinor, feesMinor: bond.feesMinor, bank: bond.bank, status: bond.status, issueEntryId: bond.issueEntryId, settleEntryId: bond.settleEntryId } : b)) })
+        // ربط الخطاب بمشروع عند التعديل يخضع للشرط نفسه عند الإصدار: المشروع جارٍ
+        const linkedProject = merged.projectId != null ? state.projects.find((p) => p.id === merged.projectId) : null
+        if (merged.projectId != null && !linkedProject) throw new Error('المشروع غير موجود')
+        if (linkedProject) assertProjectOperationalRunning(linkedProject)
+        set({ bonds: state.bonds.map((b) => (b.id === id ? merged : b)) })
         return merged
       },
 
@@ -21685,19 +21709,24 @@ export const useRawDataStore = create<DataState>()(
         if (!bond) throw new Error('الخطاب غير موجود')
         if (bond.status !== 'active') throw new Error('الخطاب مُسوَّى بالفعل')
         const label = `${bond.bondNumber} — ${bond.beneficiary}`
-        const lines = outcome === 'released'
-          ? buildBondReleaseEntry(bond.marginMinor, bond.bank, label)
-          : buildBondForfeitEntry(bond.marginMinor, label)
         const now = localIsoTimestamp()
-        const entryId = nextId(state.journal, state.idFloors?.journal ?? 0)
-        const entry: JournalEntry = {
+        // حارس الفترة المقفلة: تسوية بها قيد لا تقع في سنة مالية مقفلة
+        const closedSettle = bond.marginMinor > 0 ? settlementClosedYear(now.slice(0, 10), state) : null
+        if (closedSettle) throw new Error(`تاريخ التسوية داخل السنة المالية المقفلة «${closedSettle.nameAr}» — لا قيود في فترة مقفلة`)
+        // خطاب بمصاريف فقط (بلا هامش) صدر بقيد مصروف ولا هامش له يُرد أو يُصادَر:
+        // تُسوَّى حالته إداريًا بلا قيد — وإلا لبقي «نشطًا» إلى الأبد (كل تسوية له ترمي «لا هامش»)
+        const lines = bond.marginMinor > 0
+          ? (outcome === 'released' ? buildBondReleaseEntry(bond.marginMinor, bond.bank, label) : buildBondForfeitEntry(bond.marginMinor, label))
+          : null
+        const entryId = lines ? nextId(state.journal, state.idFloors?.journal ?? 0) : null
+        const entry: JournalEntry | null = lines && entryId != null ? {
           id: entryId, entryNumber: entryId, date: now.slice(0, 10),
           description: outcome === 'released' ? `رد خطاب ضمان ${label}` : `مصادرة خطاب ضمان ${label}`,
           sourceType: 'bond_settle', sourceId: bond.id, lines,
           createdBy: activeUserName(get()), createdAt: now, reversedByEntryId: null, reversesEntryId: null,
-        }
+        } : null
         const updated: Bond = { ...bond, status: outcome, settleEntryId: entryId }
-        set({ bonds: state.bonds.map((b) => (b.id === bondId ? updated : b)), journal: [...state.journal, entry] })
+        set({ bonds: state.bonds.map((b) => (b.id === bondId ? updated : b)), journal: entry ? [...state.journal, entry] : state.journal })
         return updated
       },
 

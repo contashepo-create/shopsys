@@ -22,7 +22,7 @@ function example() {
   const advances = original.clientAdvances.map((row, i) => ({ ...row, recoveredMinor: i === 0 ? 950 : 0 }))
   const extracts = [{ ...ex, quantityCreditVersion: 3, refunds: [refund] }]
   const journal = [...original.journal, entry]
-  const check = (a = advances, e = extracts, j = journal) => assertAdvanceRecoveryBasis(p.id, a, e, new Map(j.map(row => [row.id, row])), new Set(['1101']), { experimentalCreditReplay: true })
+  const check = (a = advances, e = extracts, j = journal) => assertAdvanceRecoveryBasis(p.id, a, e, new Map(j.map(row => [row.id, row])), new Set(['1101']))
   return { p, ex, advances, extracts, journal, check }
 }
 it('يعيد تشغيل FIFO الأصلي ثم تخصيص العكس على الدفعتين دون تغيير أصل المستخلص', () => {

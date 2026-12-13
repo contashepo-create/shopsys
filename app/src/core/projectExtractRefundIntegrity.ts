@@ -36,9 +36,7 @@ export function assertProjectExtractOriginalIntegrity(
 export function assertProjectExtractRefundIntegrity(
   extracts: readonly { id: number; extractNumber: string; journalEntryId?: number; date?: string; totals: { dueMinor: number; vatMinor: number; grossMinor?: number; retentionMinor?: number }; lines?: readonly ProjectCreditLine[]; advanceRecoveryMinor?: number; advanceAllocations?: readonly ProjectAdvanceAllocation[]; refundedMinor?: number; refundedTaxMinor?: number; quantityCreditVersion?: number; refunds?: readonly (ServiceRefundRecord & { quantities?: readonly ProjectRefundQuantity[]; grossMinor?: number; retentionMinor?: number; restoredAdvanceMinor?: number; restoredAdvanceAllocations?: readonly ProjectAdvanceAllocation[]; evidence?: ProjectExtractCreditEvidence })[] }[],
   journal: ReadonlyMap<number, JournalEntry>,
-  options?: { experimentalAdvanceReplay?: boolean },
 ): void {
-  void options // خيار التجربة السابق لم يعد شرطًا (1.0.82): النسخة 3 تُدقق دائمًا
   if (!Array.isArray(extracts as unknown)) throw new FinancialDataReviewError('إشعارات المستخلصات')
   const used = new Set<number>()
   for (const extract of extracts) {

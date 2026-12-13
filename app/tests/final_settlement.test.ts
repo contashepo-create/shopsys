@@ -52,18 +52,29 @@ describe('نواة التسوية الختامية', () => {
   })
   it('خيارات الدليل: إشعار دائن وأمر تخفيض معتمد وقيد يدوي دائن للعميل — دون المعكوس أو غير المرتبط', () => {
     const options = finalSettlementEvidenceOptions({
+      clientId: 7,
       extracts: [{ id: 1, extractNumber: 'EX-1', refunds: [{ mode: 'customer_credit', amountMinor: 500, journalEntryId: 11 }, { mode: 'cash', amountMinor: 300, journalEntryId: 12 }] }],
       changeOrders: [{ id: 5, number: 'CO-1', titleAr: 'تخفيض', status: 'approved', amountMinor: -2_000 }, { id: 6, number: 'CO-2', titleAr: 'مسودة', status: 'draft', amountMinor: -1_000 }, { id: 7, number: 'CO-3', titleAr: 'زيادة', status: 'approved', amountMinor: 1_000 }],
       journal: [
-        { id: 21, entryNumber: 21, date: '2026-03-01', description: 'غرامة', sourceType: 'manual', reversesEntryId: null, reversedByEntryId: null, lines: [{ accountCode: '1104', credit: 700 }, { accountCode: '5108', credit: 0 }] },
+        { id: 21, entryNumber: 21, date: '2026-03-01', description: 'غرامة', sourceType: 'manual', reversesEntryId: null, reversedByEntryId: null, lines: [{ accountCode: '1104', credit: 700, partyKind: 'customer', partyId: 7 }, { accountCode: '5108', credit: 0 }] },
         { id: 22, entryNumber: 22, date: '2026-03-02', description: 'معكوس', sourceType: 'manual', reversesEntryId: 21, reversedByEntryId: null, lines: [{ accountCode: '1104', credit: 700 }] },
         { id: 23, entryNumber: 23, date: '2026-03-02', description: 'قيد مستخلص', sourceType: 'project_extract', reversesEntryId: null, reversedByEntryId: null, lines: [{ accountCode: '1104', credit: 900 }] },
         { id: 24, entryNumber: 24, date: '2026-03-03', description: 'قيد بلا عميل', sourceType: 'manual', reversesEntryId: null, reversedByEntryId: null, lines: [{ accountCode: '5108', credit: 100 }] },
+        // قيد يدوي دائن لعميل آخر — لا يُعرض كدليل لمشروع عميله 7
+        { id: 25, entryNumber: 25, date: '2026-03-03', description: 'غرامة عميل آخر', sourceType: 'manual', reversesEntryId: null, reversedByEntryId: null, lines: [{ accountCode: '1104', credit: 900, partyKind: 'customer', partyId: 8 }] },
+        // قيد قديم بسطر 1104 بلا طرف — لا يُنسب لعميل فلا يُعرض
+        { id: 26, entryNumber: 26, date: '2026-03-04', description: 'قيد قديم بلا طرف', sourceType: 'manual', reversesEntryId: null, reversedByEntryId: null, lines: [{ accountCode: '1104', credit: 300 }] },
       ],
     })
     expect(options.map((o) => o.key)).toEqual(['credit_notice:11', 'change_order:5', 'journal_entry:21'])
     expect(options.find((o) => o.key === 'change_order:5')?.maxMinor).toBe(2_000)
     expect(options.find((o) => o.key === 'journal_entry:21')?.maxMinor).toBe(700)
+    // مشروع بلا عميل: لا خيارات قيود يدوية إطلاقًا
+    expect(finalSettlementEvidenceOptions({ clientId: null, extracts: [], changeOrders: [], journal: [{ id: 21, date: '2026-03-01', description: '', sourceType: 'manual', reversesEntryId: null, reversedByEntryId: null, lines: [{ accountCode: '1104', credit: 700, partyKind: 'customer', partyId: 7 }] }] })).toEqual([])
+    // بند يستند إلى قيد عميل آخر يُرفض: المرجع ليس ضمن خيارات المشروع
+    expect(validateFinalSettlementDeductions([{ ...{ labelAr: 'بند', amountMinor: 100 }, evidence: { kind: 'journal_entry', journalEntryId: 25 } }], options)[0]).toMatch(/المستند المرجعي غير موجود/)
+    // مدخل تالف بلا وصف ولا دليل: رسالتان واضحتان لا خطأ تقني
+    expect(validateFinalSettlementDeductions([{ amountMinor: 100 } as never], options)).toEqual([expect.stringMatching(/اكتب وصفًا/), expect.stringMatching(/المستند المرجعي غير موجود/)])
     const base = { labelAr: 'بند', amountMinor: 500 }
     expect(validateFinalSettlementDeductions([{ ...base, evidence: { kind: 'credit_notice', extractId: 1, journalEntryId: 11 } }, { ...base, amountMinor: 2000, evidence: { kind: 'change_order', changeOrderId: 5 } }], options)).toEqual([])
     expect(validateFinalSettlementDeductions([{ ...base, evidence: { kind: 'credit_notice', extractId: 1, journalEntryId: 99 } }], options)[0]).toMatch(/المستند المرجعي غير موجود/)
@@ -171,5 +182,12 @@ describe('المخزن: مسودة لا تُقفل، والاعتماد يُنه
     useRawDataStore.setState({ appUsers: [{ id: 1, nameAr: 'كاشير', roleId: 'cashier', pinHash: 'x', active: true }], currentUserId: 1 } as never)
     expect(() => S().approveFinalSettlement(project.id, S().getProjectFinalSettlement(project.id).fingerprint)).toThrow(/لا تملك صلاحية اعتماد التسوية الختامية/)
     expect(S().projectFinalSettlements.find((row) => row.projectId === project.id)?.status).toBe('draft')
+    // حذف المسودة بالصلاحية نفسها، ويُسجَّل في التدقيق
+    expect(() => S().deleteFinalSettlementDraft(project.id)).toThrow(/لا تملك صلاحية حذف مسودة التسوية الختامية/)
+    expect(S().projectFinalSettlements.find((row) => row.projectId === project.id)?.status).toBe('draft')
+    useRawDataStore.setState({ currentUserId: null, appUsers: [] } as never)
+    S().deleteFinalSettlementDraft(project.id)
+    expect(S().projectFinalSettlements.map((row) => row.projectId)).toEqual([empty.id]) // مسودة المشروع «الفارغ» كما هي
+    expect(S().auditLog.at(-1)?.title).toMatch(/حذف مسودة تسوية ختامية FST-0002 لمشروع «مشروع طريق»/)
   })
 })

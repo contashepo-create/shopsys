@@ -23,8 +23,7 @@ interface RecoveryExtract {
 }
 
 /** تحقق من أرصدة المقدمات قبل الاعتماد عليها؛ السجل القديم بلا توزيع لا يُخترع له توزيع. */
-export function assertAdvanceRecoveryBasis(projectId: number, advances: readonly ProjectAdvanceRecord[], extracts: readonly RecoveryExtract[], journal: ReadonlyMap<number, JournalEntry>, treasuryCodes: ReadonlySet<string>, options?: { experimentalCreditReplay?: boolean }): void {
-  void options // خيار التجربة السابق لم يعد شرطًا (1.0.82): النسخة 3 تُدقق دائمًا
+export function assertAdvanceRecoveryBasis(projectId: number, advances: readonly ProjectAdvanceRecord[], extracts: readonly RecoveryExtract[], journal: ReadonlyMap<number, JournalEntry>, treasuryCodes: ReadonlySet<string>): void {
   const fail = (): never => { throw new FinancialDataReviewError('استرداد مقدمات المشروع', 'الدفعات أو تخصيصاتها لا تطابق قيودها') }
   const byId = new Map<number, ProjectAdvanceRecord>(), attributed = new Map<number, number>()
   let recovered = 0, lastId = 0, lastDate = '', lastEntryId = 0
