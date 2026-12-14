@@ -142,8 +142,11 @@ console.log('\n5️⃣ الحارس المشترك معرّف ومستدعى م�
   const repo = readFileSync(join(here, '..', 'src', 'data', 'repo.ts'), 'utf8')
   ok('assertPostingDateNotFuture معرّف في repo.ts', /function assertPostingDateNotFuture\(label: string, date: string\): void \{/.test(repo))
   ok('يتحقق الصيغة أولاً ثم المستقبل (date > todayLocalIso())', /function assertPostingDateNotFuture[\s\S]{0,900}?isValidExpiryDate\(date\)[\s\S]{0,600}?todayLocalIso\(\)[\s\S]{0,200}?date > today/.test(repo))
-  for (const label of ['تاريخ القيد اليدوي', 'تاريخ سداد الاستحقاق', 'تاريخ تكلفة المشروع', 'تاريخ التصنيع', 'تاريخ الاستبعاد']) ok(`مستدعى في مساره: ${label}`, new RegExp(`assertPostingDateNotFuture\\('${label}', `).test(repo))
-  ok('عدد الاستدعاءات خمسة بالضبط (لا مسار ناقص ولا زائد)', (repo.match(/assertPostingDateNotFuture\('/g) ?? []).length === 5)
+  // 2026-12-14: أربعة مسارات انتقلت إلى الحارس الأشمل assertDocumentPostingDate (يفوّض الصلاحية/المستقبل لهذا الحارس ويضيف السنة المقفلة)
+  for (const label of ['القيد اليدوي', 'سداد الاستحقاق', 'تكلفة المشروع', 'التصنيع', 'الاستبعاد']) {
+    ok(`مستدعى في مساره: ${label}`, new RegExp(`(?:assertPostingDateNotFuture\\('(?:تاريخ )?${label}', |assertDocumentPostingDate\\(state, [^,]+, '(?:تاريخ )?${label}'\\))`).test(repo))
+  }
+  ok('المسارات الخمسة كلها محروسة بأحد الحارسين (العدد لا يقل عن 5)', ((repo.match(/assertPostingDateNotFuture\('/g) ?? []).length + (repo.match(/assertDocumentPostingDate\(state, /g) ?? []).length) >= 5)
   const ui = (p) => readFileSync(join(here, '..', 'src', 'ui', p), 'utf8')
   ok('JournalPage: حقل تاريخ القيد اليدوي max={todayLocalIso()}', /<input type="date" max=\{todayLocalIso\(\)\} value=\{mDate\}/.test(ui('pages/JournalPage.tsx')))
   ok('RecipesPage: حقل تاريخ التصنيع max={todayLocalIso()}', /<input type="date" className=\{inputCls\} max=\{todayLocalIso\(\)\} value=\{productionDate\}/.test(ui('pages/RecipesPage.tsx')))

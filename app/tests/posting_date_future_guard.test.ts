@@ -144,10 +144,12 @@ describe('حارس المستقبل لا يُضعف حارس السنة المق
 describe('⑦ الحارس المشترك مثبت في المستودع ومستدعى من المسارات الخمسة', () => {
   it('التعريف موجود ومستدعى خمس مرات بأسماء المسارات', () => {
     const src = readFileSync(join(process.cwd(), 'src/data/repo.ts'), 'utf8')
+    // 2026-12-14: أربعة من المسارات انتقلت إلى الحارس الأشمل assertDocumentPostingDate (صالح + ليس مستقبلًا + ليس سنة مقفلة)
     expect(src).toMatch(/function assertPostingDateNotFuture\(label: string, date: string\): void \{/)
-    for (const label of ['تاريخ القيد اليدوي', 'تاريخ سداد الاستحقاق', 'تاريخ تكلفة المشروع', 'تاريخ التصنيع', 'تاريخ الاستبعاد']) {
-      expect(src, label).toMatch(new RegExp(`assertPostingDateNotFuture\\('${label}', `))
+    expect(src).toMatch(/function assertDocumentPostingDate\(state: DataState, date: string, label: string\): void \{/)
+    for (const label of ['القيد اليدوي', 'سداد الاستحقاق', 'تكلفة المشروع', 'التصنيع', 'الاستبعاد']) {
+      expect(src, label).toMatch(new RegExp(`(?:assertPostingDateNotFuture\\('(?:تاريخ )?${label}', |assertDocumentPostingDate\\(state, [^,]+, '(?:تاريخ )?${label}'\\))`))
     }
-    expect(src.match(/assertPostingDateNotFuture\('/g)?.length).toBe(5)
+    expect((src.match(/assertPostingDateNotFuture\('/g) ?? []).length + (src.match(/assertDocumentPostingDate\(state, /g) ?? []).length).toBeGreaterThanOrEqual(5)
   })
 })

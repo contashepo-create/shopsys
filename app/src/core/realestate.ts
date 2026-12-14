@@ -302,6 +302,7 @@ export function buildUnitMaintenanceEntry(args: {
     lines.push({ accountCode: '1103', debit: 0, credit: cost, note: `مستلزم صيانة: ${m.nameAr} × ${m.qty}` })
   }
   assertBalanced(lines)
+  assertBalanced(lines)
   return lines
 }
 
@@ -409,6 +410,7 @@ export function buildPropertyUnitsSaleEntry(args: {
     journalLines.push({ accountCode: '5116', debit: line.costMinor, credit: 0, note: `تكلفة ${line.label} المباعة` })
     journalLines.push({ accountCode: '1113', debit: 0, credit: line.costMinor, note: `إخراج ${line.label} من الأصول` })
   }
+  assertBalanced(journalLines)
   assertBalanced(journalLines)
   return journalLines
 }

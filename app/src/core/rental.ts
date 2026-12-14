@@ -496,5 +496,6 @@ export function buildRentalInvoiceEntry(args: {
     })
   }
   assertBalanced(lines)
+  assertBalanced(lines)
   return lines
 }

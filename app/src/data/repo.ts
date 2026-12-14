@@ -38,6 +38,7 @@ import { auditFromPatch, appendAudit, sanitizeText, validateIssue, verifyPin, is
 import { userPrefsKey, type UserPreferences } from '../core/userPreferences.ts'
 import { effectivePermissionsFor, rolesWithOverrides } from '../core/permissions.ts'
 import { FINANCIAL_ACTION_PERMISSIONS, financialActionPermissionError } from '../core/actionPermissions.ts'
+import { TODAY_DATED_POSTING_ACTIONS } from '../core/todayDatedPostingActions.ts'
 import { isEligibleApprover, describeShiftContext } from '../core/refundApproval.ts'
 import {
   EMPTY_GUARD, registerFailure, lockoutMinutesLeft, tempPinExpired, validateResetRequest,
@@ -4328,8 +4329,8 @@ type PersistedAppState = {
 /** تاريخ مستند الفاتورة ليس تاريخ الاستحقاق أو صلاحية المخزون. */
 /** حارس تاريخ مستند عام (مراجعة البرنامج 2026-12-13): صالح · ليس في المستقبل · ليس في سنة مقفلة — برسالة باسم المستند. */
 function assertDocumentPostingDate(state: DataState, date: string, label: string): void {
-  if (!isValidExpiryDate(date)) throw new Error(`تاريخ ${label} غير صالح`)
-  if (date > todayLocalIso()) throw new Error(`تاريخ ${label} لا يكون في المستقبل`)
+  // الصلاحية والمستقبل يحرسهما الحارس المشترك برسالته المفصَّلة (تسمّي التاريخين) — والسنة المقفلة فوقهما.
+  assertPostingDateNotFuture(label.startsWith('تاريخ ') ? label : `تاريخ ${label}`, date)
   const closed = settlementClosedYear(date, state)
   if (closed) throw new Error(`تاريخ ${label} داخل السنة المالية المقفلة «${closed.nameAr}» — لا ترحيل في فترة مقفلة`)
 }
@@ -9147,7 +9148,7 @@ export const useRawDataStore = create<DataState>()(
         const payable = state.purchaseExpensePayables.find((row) => row.id === args.payableId)
         if (!payable) throw new Error('استحقاق المصروف غير موجود')
         // البند 7 (متابعة 2): سداد الاستحقاق يُرحَّل بتاريخ الوقوع — لا مستقبل
-        assertPostingDateNotFuture('تاريخ سداد الاستحقاق', args.date)
+        assertDocumentPostingDate(state, args.date, 'سداد الاستحقاق')
         const remaining = payable.amountMinor - payable.paidMinor - (payable.cancelledMinor ?? 0)
         if (!Number.isInteger(args.amountMinor) || args.amountMinor <= 0 || args.amountMinor > remaining) throw new Error('مبلغ سداد الاستحقاق غير صالح')
         if (!state.treasuries.some((row) => row.code === args.treasury)) throw new Error('الخزينة/البنك غير موجود')
@@ -12226,6 +12227,7 @@ export const useRawDataStore = create<DataState>()(
         const hasPriorOpeningRecord = Object.prototype.hasOwnProperty.call(openingState.openingBalances, key)
         // تاريخ السريان يطبق على أول إثبات فقط. تعديلات لاحقة تُرحّل بتاريخ اليوم حتى لا يعاد تحرير الماضي.
         const postingDate = hasPriorOpeningRecord ? todayLocalIso() : requestedEffectiveDate
+        assertDocumentPostingDate(state, postingDate, 'الرصيد الافتتاحي')
         const entry: JournalEntry = {
           id: entryId,
           entryNumber: entryId,
@@ -12340,6 +12342,7 @@ export const useRawDataStore = create<DataState>()(
         const now = localIsoTimestamp()
         const hasPriorDeclaration = scoped.journal.some((entry) => entry.sourceType === 'opening' && entry.description.startsWith('إعلان رأس المال:'))
         const postingDate = hasPriorDeclaration ? todayLocalIso() : requestedEffectiveDate
+        assertDocumentPostingDate(state, postingDate, 'إعلان رأس المال')
         const entry: JournalEntry = {
           id: entryId,
           entryNumber: entryId,
@@ -14984,7 +14987,9 @@ export const useRawDataStore = create<DataState>()(
         set({ paymentTerminalTransactions: [...state.paymentTerminalTransactions, transaction] })
       },
       recordPaymentTerminalSettlement: (input) => {
-        const state = get(); const terminal = getBranchScopedDataState(state).paymentTerminals.find((row) => row.id === input.terminalId)
+        const state = get()
+        assertDocumentPostingDate(state, String(input.settledAt).slice(0, 10), 'تسوية المحطة الطرفية')
+        const terminal = getBranchScopedDataState(state).paymentTerminals.find((row) => row.id === input.terminalId)
         if (!terminal) throw new Error('ماكينة الدفع غير موجودة في هذا الفرع')
         if (state.paymentTerminalSettlements.some((row) => row.id === input.id)) throw new Error('التسوية مسجلة مسبقاً')
         const linkErrors = validateSettlementTransactions(input.transactionIds); if (linkErrors.length) throw new Error(linkErrors.join(' — '))
@@ -20505,7 +20510,7 @@ export const useRawDataStore = create<DataState>()(
         if (!project) throw new Error('المشروع غير موجود في هذا الفرع')
         if (project.status === 'completed') throw new Error('المشروع مقفل — لا تكاليف جديدة عليه')
         // البند 7 (متابعة 2): تكلفة المشروع تُرحَّل بتاريخ الوقوع — لا مستقبل (كل مسارات الدفع)
-        if (args.date) assertPostingDateNotFuture('تاريخ تكلفة المشروع', args.date)
+        if (args.date) assertDocumentPostingDate(state, args.date, 'تكلفة المشروع')
         assertProjectOperationalRunning(project)
         if (args.costCenterId != null && !branchState.costCenters.some((center) => center.id === args.costCenterId && center.isActive)) throw new Error('مركز التكلفة العام غير موجود أو غير نشط')
         // دعم فاتورة مصروفات متعددة البنود (شامل/غير شامل/بدون ضريبة) مع توافق كامل مع البند المفرد
@@ -22264,7 +22269,7 @@ export const useRawDataStore = create<DataState>()(
         const productionDate = args.date || now.slice(0, 10)
         if (!/^\d{4}-\d{2}-\d{2}$/.test(productionDate)) throw new Error('تاريخ التصنيع غير صالح')
         // البند 7 (متابعة 2): التصنيع يُرحَّل بتاريخ الوقوع — لا مستقبل (القيد وتاريخ التشغيلة)
-        assertPostingDateNotFuture('تاريخ التصنيع', productionDate)
+        assertDocumentPostingDate(state, productionDate, 'التصنيع')
         const entryId = nextId(state.journal, state.idFloors?.journal ?? 0)
         const orderId = nextId(state.productionOrders, state.idFloors?.productionOrders ?? 0)
         const orderNumber = `PRD-${String(orderId).padStart(4, '0')}`
@@ -24073,7 +24078,7 @@ export const useRawDataStore = create<DataState>()(
         const now = localIsoTimestamp()
         const date = args.date ?? now.slice(0, 10)
         // البند 7 (متابعة 2): الاستبعاد يُرحَّل بتاريخ الوقوع — لا مستقبل (يحدد أيضاً تاريخ آخر إهلاك)
-        assertPostingDateNotFuture('تاريخ الاستبعاد', date)
+        assertDocumentPostingDate(state, date, 'الاستبعاد')
         const entryId = nextId(state.journal, state.idFloors?.journal ?? 0)
         const entry: JournalEntry = {
           id: entryId,
@@ -25889,13 +25894,22 @@ let financialActionEntryActive = false
 /* الكائن المُغلَّف يُحفظ مؤقتًا لكل حالة أساس (WeakMap): تُعاد الهوية نفسها للحالة الواحدة
    حتى تبقى مقارنات المراجع (toBe) في الاختبارات والاشتراكات صحيحة، ولا يُنشأ كائن جديد لكل قراءة. */
 const guardedStateCache = new WeakMap<DataState, DataState>()
+function assertTodayOpenForPosting(state: DataState, action: string): void {
+  if (!TODAY_DATED_POSTING_ACTIONS.has(action)) return
+  /* رقابة محاسبية (مراجعة 2026-12-14): القيد المُؤرَّخ بساعة الجهاز لا يقع في سنة مقفلة ولو رُجعت الساعة —
+     تشمل المالك، فالإقفال قيد دفتري لا صلاحية مستخدم. */
+  const closed = settlementClosedYear(todayLocalIso(), state)
+  if (closed) throw new Error(`تاريخ الجهاز اليوم داخل السنة المالية المقفلة «${closed.nameAr}» — لا تُرحَّل عملية بتاريخ اليوم في سنة مقفلة؛ صحّح تاريخ الجهاز أو أعد فتح السنة`)
+}
+
+const GUARDED_STORE_ACTIONS: readonly string[] = [...new Set([...Object.keys(FINANCIAL_ACTION_PERMISSIONS), ...TODAY_DATED_POSTING_ACTIONS])]
 function guardFinancialState(state: DataState): DataState {
-  if (financialActionEntryActive || state.currentUserId == null) return state
+  if (financialActionEntryActive) return state
   const cached = guardedStateCache.get(state)
   if (cached) return cached
   const source = state as unknown as Record<string, unknown>
   const wrapped: Record<string, unknown> = { ...source }
-  for (const action of Object.keys(FINANCIAL_ACTION_PERMISSIONS)) {
+  for (const action of GUARDED_STORE_ACTIONS) {
     const target = source[action]
     if (typeof target !== 'function') continue
     wrapped[action] = (...args: unknown[]) => {
@@ -25903,6 +25917,7 @@ function guardFinancialState(state: DataState): DataState {
       financialActionEntryActive = true
       try {
         assertFinancialActionPermission(state, action)
+        assertTodayOpenForPosting(state, action)
         return (target as (...a: unknown[]) => unknown)(...args)
       } finally {
         financialActionEntryActive = false

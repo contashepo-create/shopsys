@@ -165,14 +165,16 @@ export function buildCapitalDeclarationEntry(declaredMinor: number, capitalBalan
   const diff = declaredMinor - capitalBalanceMinor
   if (diff === 0) return []
   const amount = Math.abs(diff)
-  if (diff > 0) {
-    return [
+  const lines: JournalLine[] = diff > 0
+    ? [
       { accountCode: '3102', debit: amount, credit: 0, note: 'إعلان رأس المال — نقل من الأرباح المرحّلة' },
       { accountCode: '3101', debit: 0, credit: amount, note: 'استكمال رأس المال المعلن' },
     ]
-  }
-  return [
-    { accountCode: '3101', debit: amount, credit: 0, note: 'جزء من رأس المال المعلن' },
-    { accountCode: '3102', debit: 0, credit: amount, note: 'إعلان رأس المال — الفائض أرباح مرحّلة' },
-  ]
+    : [
+      { accountCode: '3101', debit: amount, credit: 0, note: 'جزء من رأس المال المعلن' },
+      { accountCode: '3102', debit: 0, credit: amount, note: 'إعلان رأس المال — الفائض أرباح مرحّلة' },
+    ]
+  /* حارس دفاعي (مراجعة 2026-12-14): قيد إعلان رأس المال متوازن بالبناء — يُثبت قبل الترحيل */
+  assertBalanced(lines)
+  return lines
 }

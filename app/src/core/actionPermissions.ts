@@ -5,7 +5,8 @@
  * فلا يُحجب من كان يصل إلى الصفحة). الفحص يقع عند **مدخل** الاستدعاء فقط (النداء الأول من الواجهة)،
  * وأي نداء داخلي من فعل آخر (اعتماد مستند ← ترحيل فاتورة) لا يُفحص مرتين.
  * المالك (بلا جلسة) لا يُحجب؛ المستخدم غير المعروف يُحجب.
- * مولَّد من مسح مستدعي الواجهة ثم رُوجع يدويًا (9 أفعال تُستدعى من مكونات داخل صفحات).
+ * مولَّد من مسح مستدعي الواجهة ثم رُوجع يدويًا (9 أفعال تُستدعى من مكونات داخل صفحات)؛
+ * + reverseEntry (عكس قيد اليومية) أُضيف في مراجعة C2 2026-12-14 لأنه لا يفحص صلاحية في المتجر إلا في فرع IFRS.
  */
 export const FINANCIAL_ACTION_PERMISSIONS: Readonly<Record<string, readonly string[]>> = {
   addAsset: ['acc.coa.manage'],
@@ -93,6 +94,8 @@ export const FINANCIAL_ACTION_PERMISSIONS: Readonly<Record<string, readonly stri
   releaseSubRetention: ['ops.activity.use'],
   remitWithholdingTax: ['ops.activity.use'],
   returnWalletService: ['ops.activity.use'],
+  // عكس قيد اليومية: الصلاحية نفسها التي تحرس زر العكس في الواجهة (موافقة مشرف لغير المخول) — راجعة يدويًا 2026-12-14
+  reverseEntry: ['acc.journal.reverse'],
   reverseTripExpense: ['ops.activity.use'],
   reverseVoucher: ['acc.vouchers'],
   sellCar: ['ops.activity.use'],

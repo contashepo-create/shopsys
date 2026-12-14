@@ -472,6 +472,7 @@ export function buildStandaloneTripExpenseEntry(args: {
     { accountCode: creditAccount, debit: 0, credit: amountMinor, note: creditNote },
   ]
   assertBalanced(lines)
+  assertBalanced(lines)
   return lines
 }
 
