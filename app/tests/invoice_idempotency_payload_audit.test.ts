@@ -24,7 +24,7 @@ describe('إعادة إرسال مسودة بمحتوى مختلف', () => {
   })
   it('بعد اعتماد المسودة لا تظهر تغييراتها المحلية كأنها رُحلت', () => {
     useAppStore.setState({ approvals: { enabled: true, scope: ['purchase'], thresholdMinor: 0, approverUserIds: [], autoApprovedUserIds: [] } })
-    useRawDataStore.setState({ currentUserId: 5, appUsers: [{ id: 5, nameAr: 'موظف', roleId: 'cashier', pinHash: '0'.repeat(64), active: true, branchId: null }] as never })
+    useRawDataStore.setState({ currentUserId: 5, appUsers: [{ id: 5, nameAr: 'موظف', roleId: 'branch_manager', pinHash: '0'.repeat(64), active: true, branchId: null }] as never })
     expect(() => purchase('approval', 1)).toThrow(/الاعتماد/)
     const request = S().docApprovals[0]
     useRawDataStore.setState({ currentUserId: null })
@@ -35,7 +35,7 @@ describe('إعادة إرسال مسودة بمحتوى مختلف', () => {
   })
   it('يبقى دليل مدخل البيع نفسه صالحاً بعد إضافة تاريخ التقديم أثناء الاعتماد', () => {
     useAppStore.setState({ approvals: { enabled: true, scope: ['sale'], thresholdMinor: 0, approverUserIds: [], autoApprovedUserIds: [] } })
-    useRawDataStore.setState({ currentUserId: 5, appUsers: [{ id: 5, nameAr: 'موظف', roleId: 'cashier', pinHash: '0'.repeat(64), active: true, branchId: null }] as never })
+    useRawDataStore.setState({ currentUserId: 5, appUsers: [{ id: 5, nameAr: 'موظف', roleId: 'branch_manager', pinHash: '0'.repeat(64), active: true, branchId: null }] as never })
     expect(() => sale('approval-sale', 1)).toThrow(/الاعتماد/)
     const request = S().docApprovals[0]
     useRawDataStore.setState({ currentUserId: null })

@@ -126,7 +126,9 @@ const saleArgs = () => ({
 /* ═══ 3) رفض شراء بسبب مكتوب ⇒ لا أثر محاسبي إطلاقاً ═══ */
 {
   const before = { journal: st().journal.length, purchases: st().purchases.length }
-  useDataStore.setState({ currentUserId: 1 })
+  /* الشراء يتطلب pur.invoice.create وليست للكاشير — حارس الأفعال المالية (2026-12-14) يرفضه قبل بوابة الاعتماد؛
+     فيُستخدم مدير فرع (يملك الصلاحية) وتبقى بوابة الاعتماد هي ما يُختبر. */
+  useDataStore.setState({ currentUserId: 2, appUsers: [{ id: 1, nameAr: 'كاشير محمد', roleId: 'cashier', pinHash: '0'.repeat(64), active: true }, { id: 2, nameAr: 'مدير فرع', roleId: 'branch_manager', pinHash: '0'.repeat(64), active: true }] })
   assert.throws(() => st().postPurchase({
     supplierId: st().suppliers[0].id, date: '2026-10-01',
     lines: [{ itemId: item.id, qty: 5, unitPriceMinor: 90000 }],

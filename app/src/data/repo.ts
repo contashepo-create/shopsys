@@ -37,6 +37,7 @@ import { createPreWipeBackup } from './preWipeBackup.ts'
 import { auditFromPatch, appendAudit, sanitizeText, validateIssue, verifyPin, isModernPinHash, hashPin, DEFAULT_OWNER_PROFILE, type OwnerProfile, type AuditEvent, type AppUser, type IssueReport, type IssueStatus } from '../core/audit.ts'
 import { userPrefsKey, type UserPreferences } from '../core/userPreferences.ts'
 import { effectivePermissionsFor, rolesWithOverrides } from '../core/permissions.ts'
+import { FINANCIAL_ACTION_PERMISSIONS, financialActionPermissionError } from '../core/actionPermissions.ts'
 import { isEligibleApprover, describeShiftContext } from '../core/refundApproval.ts'
 import {
   EMPTY_GUARD, registerFailure, lockoutMinutesLeft, tempPinExpired, validateResetRequest,
@@ -6803,6 +6804,21 @@ function assertBondAccess(state: DataState): DataState {
     if (!user || !effectivePermissionsFor(user, roles).has('ops.activity.use')) throw new Error('لا تملك صلاحية إدارة خطابات الضمان')
   }
   return scoped
+}
+
+/** حارس صلاحية موحَّد للأفعال المالية على مستوى المتجر (قرار المالك 2026-12-13).
+ * يُستدعى عند **مدخل** الاستدعاء (النداء الأول) — انظر guardFinancialState. */
+function assertFinancialActionPermission(state: DataState, action: string): void {
+  if (state.currentUserId == null) return
+  // المستخدم يُبحث في الحالة الكاملة لا في النطاق المرشَّح بالفرع النشط: فقد يعمل المستخدم
+  // على فرعه الخاص بينما يختلف الفرع النشط العام (انظر project_extract_treasury_review).
+  const user = state.appUsers.find((row) => row.id === state.currentUserId && row.active)
+  const company = useAppStore.getState().companySetup ?? useAppStore.getState().setup
+  const activityId = resolveBranchActivityId(getEffectiveActiveBranch(state), company.activityId)
+  const roles = rolesWithOverrides(state.roleOverrides, state.customRoles, activityId)
+  const owned = user ? effectivePermissionsFor(user, roles) : new Set<string>()
+  const error = financialActionPermissionError(action, owned)
+  if (error) throw new Error(error)
 }
 
 function assertQuotationAccess(state: DataState, permission = 'sales.quotation.manage'): DataState {
@@ -25863,6 +25879,46 @@ const scopedStoreApi = {
     useRawDataStore.setState(partial as never, replace as never)
   }) as typeof useRawDataStore.setState,
 }
+
+/* صلاحيات الأفعال المالية (قرار المالك 2026-12-13): فحص عند مدخل الاستدعاء فقط.
+   تُغلَّف دوال getState في الطبقة الخام والمُصفّاة بالفرع؛ النداء الأول من الواجهة يُفحص،
+   وكل نداء داخلي بين الأفعال (اعتماد مستند ← ترحيل فاتورة) يعمل على الكائن الأصلي بلا فحص متكرر. */
+const rawGetState = useRawDataStore.getState
+const scopedGetState = scopedStoreApi.getState
+let financialActionEntryActive = false
+/* الكائن المُغلَّف يُحفظ مؤقتًا لكل حالة أساس (WeakMap): تُعاد الهوية نفسها للحالة الواحدة
+   حتى تبقى مقارنات المراجع (toBe) في الاختبارات والاشتراكات صحيحة، ولا يُنشأ كائن جديد لكل قراءة. */
+const guardedStateCache = new WeakMap<DataState, DataState>()
+function guardFinancialState(state: DataState): DataState {
+  if (financialActionEntryActive || state.currentUserId == null) return state
+  const cached = guardedStateCache.get(state)
+  if (cached) return cached
+  const source = state as unknown as Record<string, unknown>
+  const wrapped: Record<string, unknown> = { ...source }
+  for (const action of Object.keys(FINANCIAL_ACTION_PERMISSIONS)) {
+    const target = source[action]
+    if (typeof target !== 'function') continue
+    wrapped[action] = (...args: unknown[]) => {
+      if (financialActionEntryActive) return (target as (...a: unknown[]) => unknown)(...args)
+      financialActionEntryActive = true
+      try {
+        assertFinancialActionPermission(state, action)
+        return (target as (...a: unknown[]) => unknown)(...args)
+      } finally {
+        financialActionEntryActive = false
+      }
+    }
+  }
+  const result = wrapped as unknown as DataState
+  guardedStateCache.set(state, result)
+  return result
+}
+function guardFinancialStateGetter(getter: () => DataState): () => DataState {
+  return () => guardFinancialState(getter())
+}
+
+useRawDataStore.getState = guardFinancialStateGetter(rawGetState)
+scopedStoreApi.getState = guardFinancialStateGetter(scopedGetState)
 
 export const useDataStore = Object.assign(useScopedDataStore, scopedStoreApi) as typeof useRawDataStore
 

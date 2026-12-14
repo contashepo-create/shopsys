@@ -93,7 +93,7 @@ it('يرفض شراء مشروع موقوف قبل إنشاء طلب اعتما�
  const id = S().projects[0].id
  S().setProjectOperationalStatus({ projectId: id, expected: 'running', status: 'on_hold', reason: 'تأجيل' })
  useAppStore.setState({ approvals: { enabled: true, scope: ['purchase'], thresholdMinor: 0, approverUserIds: [], autoApprovedUserIds: [] } })
- useRawDataStore.setState({ currentUserId: 5, appUsers: [{ id: 5, nameAr: 'موظف', roleId: 'cashier', pinHash: '', active: true }], docApprovals: [] })
+ useRawDataStore.setState({ currentUserId: 5, appUsers: [{ id: 5, nameAr: 'موظف', roleId: 'branch_manager', pinHash: '', active: true }], docApprovals: [] })
  const before = S()
  expect(() => S().postPurchase({ projectId: id, supplierId: 0, date: '2026-01-01', lines: [{ itemId: S().items[0].id, qty: 1, unitPriceMinor: 100 }], expenses: [], paidMinor: 100, notes: '' })).toThrow(/المشروع/)
  expect(S().docApprovals).toBe(before.docApprovals)

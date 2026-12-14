@@ -66,8 +66,11 @@ const interfaceStart = repoSource.indexOf('interface DataState {')
 const interfaceEnd = repoSource.indexOf('\n}\n', interfaceStart)
 const operations = [...new Set([...repoSource.slice(interfaceStart, interfaceEnd).matchAll(/^ {2}([A-Za-z_$][\w$]*): \(/gm)].map((m) => m[1]))]
 
+/* خريطة صلاحيات الأفعال (2026-12-14) تُعدّد أسماء الأفعال المالية نصًا بلا استدعاء — ليست واجهة،
+   فلا تُحسب توصيلًا (وإلا صار كل فعل غير موصول «موصولًا»). */
+const NON_UI_CORPUS = [join('src', 'data', 'repo.ts'), join('src', 'core', 'actionPermissions.ts')]
 const productionCorpus = [...reachable]
-  .filter((file) => !file.endsWith(join('src', 'data', 'repo.ts')))
+  .filter((file) => !NON_UI_CORPUS.some((excluded) => file.endsWith(excluded)))
   .map((file) => readFileSync(file, 'utf8'))
   .join('\n')
 

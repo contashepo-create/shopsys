@@ -487,9 +487,11 @@ console.log('\n═══ 8) تخصيص الأقسام والأنشطة لكل ف
   const branchPinHash = await hashPin('branch-123')
   st().setOwnerPin(ownerPinHash)
   const mainUser = st().addAppUser({ nameAr: 'محاسب الرئيسي', roleId: 'accountant', pinHash: await hashPin('main-123'), branchId: hqBranch.id })
+  /* مدير فرع (لا محاسب): حارس الأفعال المالية (2026-12-14) يرفض المحاسب عن المستخلصات قبل فحص العزل —
+     والاختبار يقصد العزل بين الفروع، فيحتاج دورًا يملك صلاحية الفعل. */
   const b2User = st().addAppUser({
     nameAr: 'موظف الشركة الثانية',
-    roleId: 'accountant',
+    roleId: 'branch_manager',
     pinHash: branchPinHash,
     employeeId: scoped.employees[0].id,
   })

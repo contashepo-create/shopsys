@@ -37,7 +37,7 @@ describe('ترحيل فاتورة وأمر شراء كوحدة واحدة', () =
   it('طلب الاعتماد يحفظ ارتباط الأمر وينفذ الفاتورة والاستلام معاً عند الاعتماد', () => {
     const order = addOrder()
     useAppStore.setState({ approvals: { enabled: true, scope: ['purchase'], thresholdMinor: 0, approverUserIds: [], autoApprovedUserIds: [] } })
-    useRawDataStore.setState({ currentUserId: 5, appUsers: [{ id: 5, nameAr: 'مستخدم', roleId: 'cashier', pinHash: '0'.repeat(64), active: true, branchId: null }] as never, docApprovals: [] })
+    useRawDataStore.setState({ currentUserId: 5, appUsers: [{ id: 5, nameAr: 'مستخدم', roleId: 'branch_manager', pinHash: '0'.repeat(64), active: true, branchId: null }] as never, docApprovals: [] })
     expect(() => S().postPurchase(input(order.id, 3, 'approve'))).toThrow(/الاعتماد/)
     expect(S().purchases).toHaveLength(0)
     expect(S().purchaseOrders[0].lines[0].receivedQty).toBe(0)
@@ -52,7 +52,7 @@ describe('ترحيل فاتورة وأمر شراء كوحدة واحدة', () =
   it('الاعتماد المتأخر يراجع المتبقي ولا يرحّل طلباً تقادمت كميته', () => {
     const order = addOrder(3)
     useAppStore.setState({ approvals: { enabled: true, scope: ['purchase'], thresholdMinor: 0, approverUserIds: [], autoApprovedUserIds: [] } })
-    useRawDataStore.setState({ currentUserId: 5, appUsers: [{ id: 5, nameAr: 'مستخدم', roleId: 'cashier', pinHash: '0'.repeat(64), active: true, branchId: null }] as never, docApprovals: [] })
+    useRawDataStore.setState({ currentUserId: 5, appUsers: [{ id: 5, nameAr: 'مستخدم', roleId: 'branch_manager', pinHash: '0'.repeat(64), active: true, branchId: null }] as never, docApprovals: [] })
     expect(() => S().postPurchase(input(order.id, 2, 'waiting'))).toThrow(/الاعتماد/)
     const request = S().docApprovals[0]
     useRawDataStore.setState({ currentUserId: null })

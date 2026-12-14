@@ -68,6 +68,8 @@ const repoUrl = pathToFileURL(join(root, 'src/data/repo.ts')).href
 const { useDataStore } = await import(`${repoUrl}?ulogin=1`)
 const st = () => useDataStore.getState()
 st().seed([])
+/* الرصيد الافتتاحي عمل محاسبي (acc.coa.manage) لا يملكه الكاشير — يُنشأ بجلسة المالك قبل دخول الجزار */
+st().setOpeningBalance({ kind: 'treasury', refId: '1101', amountMinor: 1000000, label: 'خزينة' })
 
 /* ═══ ب) الحساب مبني على موظف ═══ */
 const ownerHash = await hashPin('999999')
@@ -80,7 +82,10 @@ const inactiveEmp = st().employees.at(-1)
 const pin1 = await hashPin('123456')
 throws(() => st().addAppUser({ nameAr: 'x', roleId: 'cashier', pinHash: pin1, employeeId: 999 }), 'رفض موظف غير موجود')
 throws(() => st().addAppUser({ nameAr: 'x', roleId: 'cashier', pinHash: pin1, employeeId: inactiveEmp.id }), 'رفض موظف غير نشط')
+/* سير عمل الجزار (شراء ذبيحة + معالجة + بيع) يتطلب صلاحيات ليست في دور الكاشير — حارس الأفعال المالية (2026-12-14)
+   يرفضها؛ فيُمنح المستخدم الصلاحيتين صراحةً (extraPerms) فيبقى الدور كاشيرًا والاختبار يمرّ بالمسار المشروع. */
 const user = st().addAppUser({ nameAr: emp.nameAr, roleId: 'cashier', pinHash: pin1, employeeId: emp.id, phone: emp.phone, email: emp.email, initialPin: '123456', mustChangePin: true })
+st().setUserPermExceptions(user.id, ['pur.invoice.create', 'inv.adjust'], [])
 eq(user.employeeId, emp.id, 'الحساب مربوط بالموظف')
 eq(user.initialPin, '123456', 'الرقم المبدئي محفوظ للمدير')
 eq(user.mustChangePin, true, 'إجبار تغيير الرقم مفعل')
@@ -112,7 +117,6 @@ const purchaseEntry = st().journal.at(-1)
 eq(purchaseEntry.createdBy, 'أحمد الجزار', 'قيد الشراء باسم المنفذ الفعلي لا «المالك»')
 
 /* ═══ ح) الاستبدال بوزن عشري ═══ */
-st().setOpeningBalance({ kind: 'treasury', refId: '1101', amountMinor: 1000000, label: 'خزينة' })
 st().postProcessing({ kind: 'butcher', sourceItemId: carcass.id, sourceQty: 10, outputs: [{ itemId: leg.id, qty: 6 }], overheadMinor: 0, wasteQty: 4 })
 // بيع وزني 2.35 كجم ثم استبدال جزء عشري 1.15 كجم بقطعة أخرى وزنها 0.9
 const legCost = st().items.find((i) => i.id === leg.id).costMinor
