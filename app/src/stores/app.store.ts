@@ -1714,6 +1714,10 @@ export const useAppStore = create<AppState>()(
         if (state) state.einvoice = { ...DEFAULT_EINVOICE_SETTINGS, ...state.einvoice }
         // ترحيل: حسابات قبل الإرسال المجدول تحصل على الافتراضيات
         if (state) state.schedule = { ...DEFAULT_SCHEDULE_SETTINGS, ...state.schedule }
+        // مراجعة الويب/المزامنة 2026-12-15 (W-11): هوية الجهاز للمرساة المحلية **دائمًا**.
+        // كانت تُعاد من المرساة فقط لو مفقودة، فنسخة احتياطية من جهاز آخر تحمل deviceId
+        // ذلك الجهاز ويبدو الجهازان واحدًا في مزامنة السحابة وفي لوحة الترخيص.
+        if (state && state.deviceId !== BOOT.deviceId) state.deviceId = BOOT.deviceId
         // ترحيل: حسابات قبل ميزة الترخيص تحصل على هوية جهاز ومراسي زمنية
         if (state && !state.deviceId) {
           state.deviceId = BOOT.deviceId

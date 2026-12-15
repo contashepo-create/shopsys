@@ -30,8 +30,11 @@ let subscribed = false
 /**
  * مفاتيح جلسة محلية لا تُزامَن أبداً (تدقيق المالك — أمان تعدد الأجهزة):
  * هوية الدخول وحالة تسجيل الخروج محليتان؛ لا تسمح حالة سحابية بفتح جلسة مغلقة.
+ * `loginGuard` محلي أيضًا (مراجعة 2026-12-15 — W-4): كان يُدفع للسحابة فيُمسح قفل
+ * محاولات الرقم السري على جهاز بسحب حالة من جهاز آخر — فيصير التخمين بلا حد عبر الأجهزة.
+ * شبكة المحل تستثنيه منذ §102 (LAN_SESSION_KEYS)؛ المزامنة السحابية فاتتها.
  */
-const LOCAL_SESSION_KEYS = ['currentUserId', 'loggedOut'] as const
+const LOCAL_SESSION_KEYS = ['currentUserId', 'loggedOut', 'loginGuard'] as const
 
 /** تسلسل حالة المتجر: JSON.stringify يتجاهل الدوال فتبقى البيانات فقط — بلا مفاتيح الجلسة المحلية */
 function serializeStore(): string {
@@ -78,8 +81,17 @@ function assertIncomingLedgerSafe(parsed: Record<string, unknown>, previousJourn
 export function watchLocalChanges(): void {
   if (subscribed) return
   subscribed = true
-  useRawDataStore.subscribe(() => {
+  useRawDataStore.subscribe((next, prev) => {
     if (applyingPull) return
+    // مراجعة 2026-12-15 (W-3): تغيّر مفاتيح الجلسة وحدها (دخول/خروج/قفل محاولات) ليس تغيير
+    // بيانات — كانت ترفع dirty فتدفع الحالة كاملة كل دقيقة وترفع rev بلا أي تغيير.
+    let dataChanged = false
+    const nextRec = next as unknown as Record<string, unknown>, prevRec = prev as unknown as Record<string, unknown>
+    for (const key of Object.keys(nextRec)) {
+      if ((LOCAL_SESSION_KEYS as readonly string[]).includes(key)) continue
+      if (nextRec[key] !== prevRec[key]) { dataChanged = true; break }
+    }
+    if (!dataChanged) return
     const app = useAppStore.getState()
     if (app.sync.enabled && !app.sync.dirty) app.updateSync({ dirty: true })
   })

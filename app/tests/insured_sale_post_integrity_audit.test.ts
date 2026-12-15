@@ -44,7 +44,7 @@ it('يسجل نصيب المريض في الوردية ولا يتجاوز ال�
 it('لا يتجاوز نطاق اعتماد المبيعات المفعّل', () => {
  const { s, args } = fixture()
  useAppStore.setState(state => ({ setup: { ...state.setup, requireOpenShiftForSales: false }, approvals: { ...state.approvals, enabled: true, scope: ['sale'], thresholdMinor: 0, autoApprovedUserIds: [] } }))
- useRawDataStore.setState({ appUsers: [{ id: 9, nameAr: 'كاشير', roleId: 'cashier', pinHash: 'x', active: true, treasuryAccess: { grants: [{ treasuryCode: '1101', operations: ['receipt'] }] } }] as never, currentUserId: 9 })
+ useRawDataStore.setState({ appUsers: [{ id: 9, nameAr: 'كاشير', roleId: 'cashier', extraPerms: ['ops.activity.use'], pinHash: 'x', active: true, treasuryAccess: { grants: [{ treasuryCode: '1101', operations: ['receipt'] }] } }] as never, currentUserId: 9 })
  const before = useRawDataStore.getState()
  expect(() => s.postInsuredSale(args)).toThrow(/اعتماد/)
  expect(useRawDataStore.getState().journal).toBe(before.journal)

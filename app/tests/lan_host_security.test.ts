@@ -119,3 +119,14 @@ describe('③ الدوال الإدارية ممنوعة عبر الشبكة', (
     expect(store.state.postSale).toHaveBeenCalledTimes(1)
   })
 })
+
+describe('⑤ رسالة غير كائن لا تُسقط المضيف (مراجعة 2026-12-15 — W-9)', () => {
+  it('null / رقم / مصفوفة ⇒ رسالة خطأ للمعدّن ولا يرمي الاستثناء', () => {
+    const { host, id, last } = harness({ t: 1 })
+    for (const bad of [null, 5, 'text', []]) {
+      expect(() => host.handle(id, bad as never)).not.toThrow()
+      expect(last().op).toBe('error')
+      expect(last().message).toMatch(/غير صالحة/)
+    }
+  })
+})

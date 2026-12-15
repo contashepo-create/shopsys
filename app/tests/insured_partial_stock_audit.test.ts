@@ -67,7 +67,7 @@ it('لا يخفي قيد مرتجع جزئي أو صرف جهة عند فقد س
 })
 it('لا يرحل مرتجعاً بموظف لا يملك الاعتماد ويثبت رد المريض في الوردية', () => {
  const { s, claim } = fixture()
- useRawDataStore.setState({ appUsers: [{ id: 9, nameAr: 'كاشير', roleId: 'cashier', pinHash: 'x', active: true, treasuryAccess: { grants: [{ treasuryCode: '1101', operations: ['refund'] }] } }] as never, currentUserId: 9 })
+ useRawDataStore.setState({ appUsers: [{ id: 9, nameAr: 'كاشير', roleId: 'cashier', extraPerms: ['ops.activity.use'], pinHash: 'x', active: true, treasuryAccess: { grants: [{ treasuryCode: '1101', operations: ['refund'] }] } }] as never, currentUserId: 9 })
  const before = useRawDataStore.getState()
  expect(() => s.refundSettledInsuredSalePartial({ claimId: claim.id, qty: 1, treasury: '1101', reason: 'رد', confirmReturnedStock: true })).toThrow(/اعتماد|مشرف/)
  expect(useRawDataStore.getState().journal).toBe(before.journal)

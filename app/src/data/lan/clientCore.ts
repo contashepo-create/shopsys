@@ -143,8 +143,12 @@ export class LanClientCore {
     for (const [name, value] of Object.entries(state)) {
       if (typeof value !== 'function') continue
       if (this.originalFns.has(name)) continue
-      const body = String(value)
-      if (/\bset\s*\(|\bsetState\s*\(/.test(body)) this.writeFns.add(name)
+      /* الغلاف المحروس في المتجر يخفي الجسم الأصلي ويكشفه في __shopsysOriginal —
+         التصنيف من الأصل لا من نص الغلاف (W-10) */
+      const original = (value as { __shopsysOriginal?: unknown }).__shopsysOriginal
+      const body = String(original ?? value)
+      // كل فعل يغلّفه الحارس المركزي كتابة بحكم التعريف (ينشئ/يعدّل/يحذف) — لا يعتمد على نص الجسم
+      if (original !== undefined || /\bset\s*\(|\bsetState\s*\(/.test(body)) this.writeFns.add(name)
       else this.readFns.add(name)
     }
     const remote = (name: string) => (...args: unknown[]) => this.call(name, args)

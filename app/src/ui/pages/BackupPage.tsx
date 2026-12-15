@@ -29,6 +29,7 @@ import { flushSecureStorageWrites, getDeviceSecret, isStorageSealed, setDeviceSe
 import { wrapSecretWithPassword, unwrapSecretWithPassword, parseKeyFile, keyFileName, type SecretKeyFile } from '../../core/secretTransfer.ts'
 import { buildFullExportSheets, sheetsToExcelXml, sheetToCsv, downloadTextFile, exportFileName, type ExportSheet } from '../../core/fullExport.ts'
 import { localIsoTimestamp, localDateTimeLabel, todayLocalIso } from '../../core/time.ts'
+import { syncSliceAfterRestore } from '../../core/sync.ts'
 
 
 export function BackupPage() {
@@ -188,6 +189,14 @@ export function BackupPage() {
       // النسخة بلا إعدادات تترك الإعدادات الحالية مكانها؛ فحص مرجع قيد إقفالها
       // يجب أن يستعمل السنوات الحية التي ستبقى، لا قائمة فارغة أو حقل بيانات قديم.
       const restoredApp = backup.data.app == null ? useAppStore.getState() as unknown as Record<string, unknown> : unwrapPersisted(backup.data.app, useAppStore.getState() as unknown as Record<string, unknown>)
+      // مراجعة المزامنة 2026-12-15 (W-2): شريحة sync القديمة في النسخة تُلغي الاستعادة خلال دقيقة
+      // (سحب فوقها). على جهاز مُزامَد نحتفظ باتصاله الحالي ونُعلّم المستعاد dirty؛ يُكتب في المغلف نفسه.
+      if (backup.data.app != null) {
+        const appEnvelope = backup.data.app as Record<string, unknown>
+        const appEnvelopeState = (Object.hasOwn(appEnvelope, 'state') ? appEnvelope.state : appEnvelope) as Record<string, unknown>
+        const fixedSync = syncSliceAfterRestore(useAppStore.getState().sync, appEnvelopeState.sync)
+        if (fixedSync) { appEnvelopeState.sync = fixedSync; restoredApp.sync = fixedSync }
+      }
       if (restoredApp.fiscalYears !== undefined && !Array.isArray(restoredApp.fiscalYears)) throw new Error('السنوات المالية في إعدادات النسخة غير صالحة — لم تُستعد البيانات')
       assertFiscalYearsPreserved(useAppStore.getState().fiscalYears, restoredApp.fiscalYears)
       const restoredYears = Array.isArray(restoredApp.fiscalYears) ? restoredApp.fiscalYears as { id: number; branchId?: number | null; status: 'open' | 'closed'; nameAr: string; startDate: string; endDate: string }[] : []

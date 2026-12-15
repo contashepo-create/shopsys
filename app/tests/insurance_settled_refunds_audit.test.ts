@@ -145,7 +145,7 @@ it('لا تتجاوز عملية الصرف صلاحية خزينة الموظف
   s.settleInsuranceClaims(provider.id)
   s.refundClinicVisit({ visitId: visit.id, amountMinor: 4000, mode: 'cash', reason: 'رد' })
   const claim = useDataStore.getState().insuranceClaims[0]
-  useRawDataStore.setState({ appUsers: [{ id: 55, nameAr: 'موظف', roleId: 'cashier', pinHash: '0'.repeat(64), active: true, treasuryAccess: { grants: [] } }], currentUserId: 55 })
+  useRawDataStore.setState({ appUsers: [{ id: 55, nameAr: 'موظف', roleId: 'cashier', extraPerms: ['ops.activity.use'], pinHash: '0'.repeat(64), active: true, treasuryAccess: { grants: [] } }], currentUserId: 55 })
   const before = useRawDataStore.getState()
   expect(() => s.payInsuranceRefund({ claimId: claim.id, amountMinor: 1000, treasury: '1101', reason: 'صرف' })).toThrow(/غير مسموح/)
   expect(useRawDataStore.getState().journal).toEqual(before.journal)

@@ -132,7 +132,7 @@ describe('تنفيذ التصفير: حذف ذرّي مع حفظ سجل الفر
     await expect(S().wipeBranchData(2, { reason: 'تجربة', ownerPin: '123456', expectedTotalRows: preview.totalRows + 1 })).rejects.toThrow(/تغيّرت بيانات الفرع/)
     useRawDataStore.setState({ appUsers: [{ id: 1, nameAr: 'محاسب', roleId: 'accountant', pinHash: 'x', active: true }], currentUserId: 1 } as never)
     expect(() => S().previewBranchWipe(2)).toThrow(/للمالك فقط/)
-    await expect(S().wipeBranchData(2, { reason: 'تجربة', ownerPin: '123456', expectedTotalRows: preview.totalRows })).rejects.toThrow(/للمالك فقط/)
+    await expect(S().wipeBranchData(2, { reason: 'تجربة', ownerPin: '123456', expectedTotalRows: preview.totalRows })).rejects.toThrow(/للمالك فقط|لا تملك صلاحية/)
     expect(S().journal).toHaveLength(5)
   })
 })

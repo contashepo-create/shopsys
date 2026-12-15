@@ -31,8 +31,10 @@ const pinHash = await hashPin('123456')
 hostStore.getState().setOwnerPin(pinHash) /* حارس repo: لا مستخدمين قبل رقم المالك */
 hostStore.getState().addAppUser({ nameAr: 'كاشير المحل', roleId: 'cashier', pinHash })
 hostStore.getState().addAppUser({ nameAr: 'محاسب المحل', roleId: 'accountant', pinHash })
+hostStore.getState().addAppUser({ nameAr: 'كاشير المحل الثاني', roleId: 'cashier', pinHash })
 const cashier = hostStore.getState().appUsers.find((u) => u.nameAr === 'كاشير المحل')
 const accountant = hostStore.getState().appUsers.find((u) => u.nameAr === 'محاسب المحل')
+const cashier2 = hostStore.getState().appUsers.find((u) => u.nameAr === 'كاشير المحل الثاني')
 const item = hostStore.getState().addItem({
   nameAr: 'أرز 1كجم', categoryId: null, unit: 'كيس', priceMinor: 6000, costMinor: 4800,
   barcode: '', sku: '', isActive: true, trackExpiry: false, trackSerial: false, soldByWeight: false,
@@ -163,6 +165,12 @@ const saleArgs = (qty) => [{
 
 /* ── 9) التسلسل: نداءان متوازيان — كاتب واحد بلا تعارض ── */
 {
+  /* مراجعة 2026-12-15 (W-6): كان c2 (المحاسب) يبيع هنا وينجح فقط لأن حارس الصلاحيات
+     كان يُقيَّم كمستخدم المضيف. الآن المحاسب يُرفض من البيع صراحةً، والتسلسل يُختبر
+     بكاشير ثانٍ على c2 (الغرض تسلسل الكتابة لا بيع المحاسب). */
+  await assert.rejects(() => c2.core.call('postSale', saleArgs(1)), /لا تملك صلاحية/, 'المحاسب لا يبيع عبر الشبكة — الحارس يرى مستخدم الجلسة')
+  await c2.core.call('logout', [])
+  await c2.core.call('login', [cashier2.id, '123456'])
   const revBefore = hostCore.currentRev
   const [a, b] = await Promise.all([
     c1.core.call('postSale', saleArgs(1)),

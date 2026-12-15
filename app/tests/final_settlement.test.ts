@@ -183,7 +183,7 @@ describe('المخزن: مسودة لا تُقفل، والاعتماد يُنه
     expect(() => S().approveFinalSettlement(project.id, S().getProjectFinalSettlement(project.id).fingerprint)).toThrow(/لا تملك صلاحية اعتماد التسوية الختامية/)
     expect(S().projectFinalSettlements.find((row) => row.projectId === project.id)?.status).toBe('draft')
     // حذف المسودة بالصلاحية نفسها، ويُسجَّل في التدقيق
-    expect(() => S().deleteFinalSettlementDraft(project.id)).toThrow(/لا تملك صلاحية حذف مسودة التسوية الختامية/)
+    expect(() => S().deleteFinalSettlementDraft(project.id)).toThrow(/لا تملك صلاحية/)
     expect(S().projectFinalSettlements.find((row) => row.projectId === project.id)?.status).toBe('draft')
     useRawDataStore.setState({ currentUserId: null, appUsers: [] } as never)
     S().deleteFinalSettlementDraft(project.id)

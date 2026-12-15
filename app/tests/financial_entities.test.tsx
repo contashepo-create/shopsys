@@ -33,7 +33,7 @@ it('يمنع موظف الفرع والجلسة المغلقة من الوصول
  useRawDataStore.setState({ appUsers: [{ id: 3, nameAr: 'موظف', roleId: 'cashier', pinHash: '', active: true, branchId: 2 }], currentUserId: 3 })
  expect(useDataStore.getState().financialEntityProfiles).toEqual([])
  expect(() => S().saveFinancialEntityProfile(input, basis(), 'سبب')).toThrow(/للمالك/)
- expect(() => S().removeFinancialEntityProfile(S().financialEntityProfiles[0].id, basis(), 'سبب')).toThrow(/للمالك/)
+ expect(() => S().removeFinancialEntityProfile(S().financialEntityProfiles[0].id, basis(), 'سبب')).toThrow(/للمالك|لا تملك صلاحية/)
  useRawDataStore.setState({ currentUserId: null, loggedOut: true })
  expect(useDataStore.getState().financialEntityProfiles).toEqual([])
  expect(() => S().saveFinancialEntityProfile(input, basis(), 'سبب')).toThrow(/للمالك/)

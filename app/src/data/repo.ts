@@ -6815,8 +6815,13 @@ function assertFinancialActionPermission(state: DataState, action: string): void
   // على فرعه الخاص بينما يختلف الفرع النشط العام (انظر project_extract_treasury_review).
   const user = state.appUsers.find((row) => row.id === state.currentUserId && row.active)
   const company = useAppStore.getState().companySetup ?? useAppStore.getState().setup
-  const activityId = resolveBranchActivityId(getEffectiveActiveBranch(state), company.activityId)
-  const roles = rolesWithOverrides(state.roleOverrides, state.customRoles, activityId)
+  const effectiveBranch = getEffectiveActiveBranch(state)
+  const activityId = resolveBranchActivityId(effectiveBranch, company.activityId)
+  // صلاحيات الدور على مستوى الفرع (branchRoleOverrides) تُدمج هنا كما في المخزن المُصفَّى
+  // بالفرع (getBranchScopedDataState) — وإلا رُفض مسؤول فرع يملك الصلاحية على فرعه عند
+  // النداء على المتجر الخام (مراجعة 2026-12-15).
+  const branchOverrides = effectiveBranch ? (state.branchRoleOverrides?.[effectiveBranch.id] ?? {}) : {}
+  const roles = rolesWithOverrides({ ...state.roleOverrides, ...branchOverrides }, state.customRoles, activityId)
   const owned = user ? effectivePermissionsFor(user, roles) : new Set<string>()
   const error = financialActionPermissionError(action, owned)
   if (error) throw new Error(error)
@@ -25903,7 +25908,7 @@ function assertTodayOpenForPosting(state: DataState, action: string): void {
 }
 
 const GUARDED_STORE_ACTIONS: readonly string[] = [...new Set([...Object.keys(FINANCIAL_ACTION_PERMISSIONS), ...TODAY_DATED_POSTING_ACTIONS])]
-function guardFinancialState(state: DataState): DataState {
+function guardFinancialState(state: DataState, live: () => DataState = () => state): DataState {
   if (financialActionEntryActive) return state
   const cached = guardedStateCache.get(state)
   if (cached) return cached
@@ -25912,24 +25917,40 @@ function guardFinancialState(state: DataState): DataState {
   for (const action of GUARDED_STORE_ACTIONS) {
     const target = source[action]
     if (typeof target !== 'function') continue
+    /* حالة منشورة من حالة مغلَّفة (اختبارات/استعادة) تحمل الغلاف نفسه — لا يُغلَّف مرتين */
+    if ((target as { __shopsysOriginal?: unknown }).__shopsysOriginal) { wrapped[action] = target; continue }
+    const targetIsAsync = (target as { constructor?: { name?: string } }).constructor?.name === 'AsyncFunction'
     wrapped[action] = (...args: unknown[]) => {
       if (financialActionEntryActive) return (target as (...a: unknown[]) => unknown)(...args)
       financialActionEntryActive = true
       try {
-        assertFinancialActionPermission(state, action)
-        assertTodayOpenForPosting(state, action)
+        /* الهوية من الحالة **الحية** لا من الحالة المُلتقَطة وقت التغليف: الحالة المُلتقَطة
+           قد تكون أقدم من تبديل currentUserId (جلسة جهاز على شبكة المحل، دخول/خروج)
+           فيُقيَّم الحارس بمستخدم قديم — مراجعة 2026-12-15 (W-6). */
+        const current = live()
+        assertFinancialActionPermission(current, action)
+        assertTodayOpenForPosting(current, action)
         return (target as (...a: unknown[]) => unknown)(...args)
+      } catch (error) {
+        // عقد النداء محفوظ: الفعل async كان يرفض وعدًا، فرفض الحارس يرفض وعدًا لا يرمي متزامنًا
+        // (مراجعة 2026-12-15 — وإلا تغيّر سلوك await/try لدى المستدعي)
+        if (targetIsAsync && financialActionEntryActive) return Promise.reject(error)
+        throw error
       } finally {
         financialActionEntryActive = false
       }
     }
+    /* مصنِّف عميل الشبكة (lan/clientCore.remoteize) يميّز الكتابة من نص جسم الدالة —
+       نص الغلاف لا يحوي set( فيبدو «قراءة» فيُنفَّد الفعل محليًا على مرآة العميل ولا يصل
+       المضيف (مراجعة الويب/المزامنة 2026-12-15 — W-10). نكشف الأصل ليلتقطه المصنِّف. */
+    Object.defineProperty(wrapped[action], '__shopsysOriginal', { value: target, enumerable: false })
   }
   const result = wrapped as unknown as DataState
   guardedStateCache.set(state, result)
   return result
 }
 function guardFinancialStateGetter(getter: () => DataState): () => DataState {
-  return () => guardFinancialState(getter())
+  return () => guardFinancialState(getter(), getter)
 }
 
 useRawDataStore.getState = guardFinancialStateGetter(rawGetState)

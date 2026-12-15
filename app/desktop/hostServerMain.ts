@@ -28,6 +28,10 @@ export interface LanHostServerStatus {
 }
 
 let server: WebSocketServer | null = null
+/** سقف إطار واحد من جهاز (رسائل العميل pair/hello/call صغيرة؛ ملفات مستندات base64 قد تكبر) */
+const LAN_MAX_PAYLOAD_BYTES = 32 * 1024 * 1024
+/** سقف الأجهزة المتصلة في آنٍ واحد (محل واحد لا يبلغ هذا) */
+const LAN_MAX_CONNECTIONS = 32
 const connections = new Map<number, WebSocket>()
 let nextConnectionId = 1
 
@@ -68,13 +72,16 @@ export function initLanHostIpc(getWindow: () => BrowserWindow | null): void {
     stopServer()
     const win = getWindow()
     if (!win) return { running: false, port: null, addresses: [] } satisfies LanHostServerStatus
-    server = new WebSocketServer({ host: '0.0.0.0', port: opts.port })
+    server = new WebSocketServer({ host: '0.0.0.0', port: opts.port, maxPayload: LAN_MAX_PAYLOAD_BYTES })
     /* بلا معالج 'error' يصبح فشل المنفذ (مثلاً EADDRINUSE) استثناءً غير معالج في العملية الرئيسية */
     server.on('error', (err: Error) => {
       console.warn(`[lan-host] فشل خادم الشبكة: ${err.message}`)
       stopServer()
     })
     server.on('connection', (ws: WebSocket) => {
+      /* حدود ما قبل الاقتران (مراجعة الويب/المزامنة 2026-12-15 — W-9): الاقتران يحمي
+         البيانات لكنه لا يحمي المضيف من إغراق قبل الاقتران — إطارات ضخمة أو اتصالات كثيرة. */
+      if (connections.size >= LAN_MAX_CONNECTIONS) { ws.close(1013, 'too many devices'); return }
       const id = nextConnectionId++
       connections.set(id, ws)
       win.webContents.send('lan-host:ws-open', { connectionId: id } satisfies WsOpenEvent)
