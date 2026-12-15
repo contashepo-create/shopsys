@@ -532,6 +532,17 @@ export const ACTIVITY_ROLES: Record<string, Role[]> = {
       id: 'butcher_master', nameAr: 'معلم جزارة (تقطيع وتجهيز)', isSystem: true,
       permissions: ['sales.quotation.manage', 'sales.delivery-note.manage', 'ops.activity.use', 'inv.view', 'inv.count', 'inv.item.manage'],
     },
+    {
+      // الجزّار الكامل (قرار 2026-12-15): سير عمل محل الجزارة شراء ذبيحة ← تقطيع ← بيع بالوزن.
+      // كان يُنفَّذ عمليًا بدور cashier + استثناءين يدويين (pur.invoice.create, inv.adjust) —
+      // فصار دورًا نظاميًا صريحًا، والدور cashier لم يُمسّ.
+      id: 'butcher', nameAr: 'جزّار (شراء وتقطيع وبيع)', isSystem: true,
+      permissions: ['sales.quotation.manage', 'sales.delivery-note.manage', 'sales.pos.open', 'sales.invoice.create', 'sales.return.create', 'sales.shift.close',
+        'inv.view', 'inv.item.manage', 'inv.count', 'inv.adjust',
+        'pur.invoice.create',
+        'ops.activity.use',
+      ],
+    },
   ],
   dates: [
     {

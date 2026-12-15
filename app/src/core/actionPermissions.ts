@@ -16,7 +16,8 @@ export const FINANCIAL_ACTION_PERMISSIONS: Readonly<Record<string, readonly stri
   addClinicVisit: ['ops.activity.use'],
   addEquipmentCost: ['ops.activity.use'],
   addExternalCommission: ['acc.vouchers'],
-  addItem: ['inv.view', 'pur.invoice.create', 'sales.invoice.create'],
+  // إدارة الأصناف (قرار 2026-12-15): نفس صلاحية أزرار الإنشاء في الفاتورة المتقدمة ونوافذ الأصناف — لا صلاحية العرض
+  addItem: ['inv.item.manage'],
   addLatePurchaseExpense: ['pur.invoice.create', 'acc.vouchers'],
   addLease: ['ops.activity.use'],
   addProjectCost: ['ops.activity.use'],
@@ -111,7 +112,7 @@ export const FINANCIAL_ACTION_PERMISSIONS: Readonly<Record<string, readonly stri
   settleInsuranceClaims: ['ops.activity.use'],
   settlePurchaseExpensePayable: ['pur.invoice.create'],
   transferFx: ['rep.sales'],
-  updateItem: ['inv.view', 'sales.price.edit'],
+  updateItem: ['inv.item.manage', 'sales.price.edit'],
   updateTrip: ['ops.activity.use'],
 }
 

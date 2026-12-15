@@ -135,12 +135,15 @@ console.log('5️⃣ postSaleReturn يختم الاعتماد ويوثق الو�
 {
   const store = useDataStore
   // بيع داخل وردية ثم إقفالها ثم مرتجع في وردية جديدة لمستخدم آخر
+  // إنشاء الصنف بجلسة المالك (addItem تشترط inv.item.manage منذ قرار 2026-12-15 — الكاشير لا ينشئ أصنافًا)، ثم العودة للكاشير
+  store.setState({ currentUserId: null })
   store.getState().addItem({
     nameAr: 'صنف الاختبار', sku: '', barcodes: [], categoryId: 1, baseUnit: 'قطعة', extraUnits: [],
     costMinor: 6000, stockQty: 10, priceMinor: 10000, minQty: 0, trackExpiry: false, trackSerial: false,
     warrantyMonths: 0, soldByWeight: false, variantColors: [], variantSizes: [], isActive: true,
   })
   const item = store.getState().items.at(-1)
+  store.setState({ currentUserId: 2 })
   store.getState().openShift('كاشير', 0)
   const shift1 = store.getState().shifts.at(-1)
   const sale = store.getState().postSale({

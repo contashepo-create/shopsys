@@ -4237,7 +4237,7 @@ function ensurePatientDebtor(
     if (existing) {
       customerId = existing.id
     } else {
-      customerId = nextId(customers)
+      customerId = nextId(customers, state.idFloors?.customers ?? 0)
       customers = [...customers, {
         ...EMPTY_EXTENDED,
         id: customerId, nameAr, phone: patient.phone ?? '', creditLimitMinor: 0,
@@ -10268,7 +10268,7 @@ export const useRawDataStore = create<DataState>()(
         let custodyTxs = state.custodyTxs
         if (custodyFile && inv.paidMinor > 0) {
           custodyTxs = [...custodyTxs, {
-            id: nextId(custodyTxs), fileId: custodyFile.id, type: 'invoice' as const,
+            id: nextId(custodyTxs, state.idFloors?.custodyTxs ?? 0), fileId: custodyFile.id, type: 'invoice' as const,
             date: inv.date, amountMinor: inv.paidMinor, excessMinor: 0,
             description: `فاتورة شراء ${invoiceNumber}`,
             treasury: null, projectId: inv.projectId ?? null, purchaseId, journalEntryId: entryId,
@@ -10278,7 +10278,7 @@ export const useRawDataStore = create<DataState>()(
         for (const e of inv.expenses) {
           if ((e.paidBy ?? 'supplier') !== 'custody' || e.custodyFileId == null || e.amountMinor <= 0) continue
           custodyTxs = [...custodyTxs, {
-            id: nextId(custodyTxs), fileId: e.custodyFileId, type: 'expense' as const,
+            id: nextId(custodyTxs, state.idFloors?.custodyTxs ?? 0), fileId: e.custodyFileId, type: 'expense' as const,
             date: inv.date, amountMinor: expensePayableAmount(e), excessMinor: 0,
             description: `${e.nameAr} — فاتورة شراء ${invoiceNumber}`,
             treasury: null, projectId: inv.projectId ?? null, purchaseId, journalEntryId: entryId,
@@ -10288,7 +10288,7 @@ export const useRawDataStore = create<DataState>()(
         let projectCosts = state.projectCosts
         if (inv.projectId != null) {
           projectCosts = [...projectCosts, {
-            id: nextId(projectCosts), projectId: inv.projectId, kind: 'materials' as CostKind,
+            id: nextId(projectCosts, state.idFloors?.projectCosts ?? 0), projectId: inv.projectId, kind: 'materials' as CostKind,
             amountMinor: grandTotal, date: inv.date,
             description: `فاتورة شراء ${invoiceNumber}${custodyFile ? ` — من عهدة ${custodyFile.fileNumber}` : ''}`,
             payment: inv.paidMinor >= grandTotal ? 'cash' as const : 'credit' as const,
@@ -10470,7 +10470,7 @@ export const useRawDataStore = create<DataState>()(
         let custodyTxs = state.custodyTxs
         if (custodyFile) {
           custodyTxs = [...custodyTxs, {
-            id: nextId(custodyTxs), fileId: custodyFile.id, type: 'expense' as const,
+            id: nextId(custodyTxs, state.idFloors?.custodyTxs ?? 0), fileId: custodyFile.id, type: 'expense' as const,
             date: args.date, amountMinor: args.amountMinor, excessMinor: 0,
             description: `${args.nameAr} — مصروف لاحق على فاتورة ${purchase.invoiceNumber}`,
             treasury: null, projectId: purchase.projectId ?? null, purchaseId: purchase.id, journalEntryId: entryId,
@@ -10479,7 +10479,7 @@ export const useRawDataStore = create<DataState>()(
         let projectCosts = state.projectCosts
         if (purchase.projectId != null) {
           projectCosts = [...projectCosts, {
-            id: nextId(projectCosts), projectId: purchase.projectId, kind: 'materials' as CostKind,
+            id: nextId(projectCosts, state.idFloors?.projectCosts ?? 0), projectId: purchase.projectId, kind: 'materials' as CostKind,
             amountMinor: args.amountMinor, date: args.date,
             description: `${args.nameAr} — مصروف لاحق على فاتورة ${purchase.invoiceNumber}`,
             payment: args.paidBy === 'supplier' ? 'credit' as const : 'cash' as const,
@@ -12254,7 +12254,7 @@ export const useRawDataStore = create<DataState>()(
             }
             employeeAdvances = employeeAdvances.map((a) => (a.id === existing.id ? { ...a, amountMinor: args.amountMinor } : a))
           } else if (args.amountMinor > 0) {
-            const advId = nextId(employeeAdvances)
+            const advId = nextId(employeeAdvances, state.idFloors?.employeeAdvances ?? 0)
             employeeAdvances = [...employeeAdvances, {
               id: advId, advanceNumber: `ADV-${String(advId).padStart(4, '0')}`,
               employeeId: empId, date: postingDate,
@@ -15478,7 +15478,7 @@ export const useRawDataStore = create<DataState>()(
         let custodyTxs = state.custodyTxs
         if (payCustodyFile && totalOut > 0) {
           custodyTxs = [...custodyTxs, {
-            id: nextId(custodyTxs), fileId: payCustodyFile.id, type: 'expense' as const,
+            id: nextId(custodyTxs, state.idFloors?.custodyTxs ?? 0), fileId: payCustodyFile.id, type: 'expense' as const,
             date: now.slice(0, 10), amountMinor: totalOut, excessMinor: 0,
             description: `صرف مسير رواتب ${runNumber} — ${label}`,
             treasury: null, projectId: null, purchaseId: null, journalEntryId: entryId,
@@ -19188,7 +19188,7 @@ export const useRawDataStore = create<DataState>()(
         let projectCosts = state.projectCosts
         if (projectId != null) {
           projectCosts = [...projectCosts, {
-            id: nextId(projectCosts), projectId, kind: 'other' as CostKind,
+            id: nextId(projectCosts, state.idFloors?.projectCosts ?? 0), projectId, kind: 'other' as CostKind,
             amountMinor: args.amountMinor - inputVatMinor, date: now.slice(0, 10),
             ...(inputVatMinor > 0 ? { vatMinor: inputVatMinor, grossMinor: args.amountMinor, invoiceRef: args.taxInvoiceRef!.trim() } : {}),
             custodyFileId: file.id,
@@ -19224,19 +19224,19 @@ export const useRawDataStore = create<DataState>()(
           }]
           if (args.returnedMinor > 0) {
             custodyTxs = [...custodyTxs, {
-              id: nextId(custodyTxs), fileId: file.id, type: 'return' as const, date: now.slice(0, 10),
+              id: nextId(custodyTxs, state.idFloors?.custodyTxs ?? 0), fileId: file.id, type: 'return' as const, date: now.slice(0, 10),
               amountMinor: args.returnedMinor, excessMinor: 0, description: 'مرتجع نقدي عند التسوية',
               treasury: args.treasury, projectId: null, purchaseId: null, journalEntryId: entryId,
             }]
           }
           if (shortage > 0) {
             custodyTxs = [...custodyTxs, {
-              id: nextId(custodyTxs), fileId: file.id, type: 'shortage' as const, date: now.slice(0, 10),
+              id: nextId(custodyTxs, state.idFloors?.custodyTxs ?? 0), fileId: file.id, type: 'shortage' as const, date: now.slice(0, 10),
               amountMinor: shortage, excessMinor: 0, description: 'عجز عهدة — سلفة على الموظف',
               treasury: null, projectId: null, purchaseId: null, journalEntryId: entryId,
             }]
             // العجز يصير سلفة تُخصم من الرواتب على دفعات بحرية المالك (طلب المالك)
-            const advId = nextId(employeeAdvances)
+            const advId = nextId(employeeAdvances, state.idFloors?.employeeAdvances ?? 0)
             employeeAdvances = [...employeeAdvances, {
               id: advId, advanceNumber: `ADV-${String(advId).padStart(4, '0')}`,
               employeeId: file.employeeId, date: now,
