@@ -1152,6 +1152,12 @@ function wireUpdater(): void {
     // نُدير الإغلاق والحفظ يدوياً ثم نطلق المثبّت الصامت؛ لا نكرر معالج quit.
     autoUpdater.autoInstallOnAppQuit = false
     autoUpdater.autoRunAppAfterInstall = true
+    /* D-1 (قرار المالك 2026-12-16: بلا توقيع كود حاليًا) — تقوية مجانية بلا أثر على العملاء:
+       القناة المستقرة فقط (لا تُثبَّت نسخة تجريبية) ومنع الرجوع إلى إصدار أقدم عبر تغيير القناة
+       (هجوم الرجوع إلى نسخة قديمة ضعيفة). القيم الافتراضية هي نفسها، لكنها تُثبَّت صراحةً
+       كي لا تتغير مع ترقية electron-updater. */
+    autoUpdater.allowDowngrade = false
+    autoUpdater.allowPrerelease = false
     if (process.platform === 'win32') (autoUpdater as import('electron-updater').NsisUpdater).installDirectory = installationDir()
     ensureUpdaterFeed(autoUpdater)
     autoUpdater.on('checking-for-update', () => recordUpdaterState({ status: 'checking' }))
