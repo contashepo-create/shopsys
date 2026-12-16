@@ -662,7 +662,7 @@ export function ReportsPage() {
                     </td>
                     <td className="px-4 py-2 text-left">
                       {job.status === 'scheduled' && <button type="button" onClick={() => setDeliveryStatus(job.id, 'in_progress')} className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-500/10 text-amber-600 hover:bg-amber-500/20 ml-1">بدء التنفيذ</button>}
-                      <button type="button" onClick={() => setDeliveryStatus(job.id, 'done')} className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-600 hover:bg-emerald-500/20">تم التسليم</button>
+                      <Link to="/sales/delivery-tasks" className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-600 hover:bg-emerald-500/20">تأكيد التسليم (بتوقيع العميل)</Link>
                     </td>
                   </tr>
                 ))}

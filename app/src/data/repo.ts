@@ -137,7 +137,7 @@ import { agingFromStatement, customerStatement, supplierStatement, statementBala
 import { openCustomerSpecializedDocuments, openSupplierSpecializedDocuments } from '../core/openPartyDocuments.ts'
 import { convertFxToBookMinor, describeFxLeg, validateFxLeg, type FxLeg } from '../core/foreignCurrency.ts'
 import { buildFxConversionEntry, computeFxConversion, fxConversionFlows, fxConversionHistoryIssues, fxHoldingsFromFlows, proportionalFxCost, validateFxConversion, FX_GAIN_ACCOUNT, FX_LOSS_ACCOUNT, type FxConversionDoc, type FxFlow, type FxHolding } from '../core/fxTreasury.ts'
-import { buildYearClosingLines, validateYearClose, validateFiscalYear, dateInClosedYear, closingMechanismIds, fiscalYearsForBranch, isFiscalCloseArtifactValid, isFiscalCloseBasisValid, isFiscalCloseReversalValid, isFiscalCloseReversalSequenceValid, fiscalCloseReversalClaims, hasActivityAfterFiscalClose, type FiscalYear } from '../core/fiscal.ts'
+import { buildYearClosingLines, validateYearClose, validateFiscalYear, dateInClosedYear, closingMechanismIds, fiscalYearsForBranch, isFiscalCloseArtifactValid, isFiscalCloseBasisValid, isFiscalCloseReversalValid, isFiscalCloseReversalSequenceValid, fiscalCloseReversalClaims, hasActivityAfterFiscalClose, isValidFiscalDate, type FiscalYear } from '../core/fiscal.ts'
 import { reviewFiscalCloseJournal } from '../core/fiscalCloseReview.ts'
 import { fiscalCloseLinkIssues, hasAmbiguousUnassignedFiscalReversals, hasHiddenFiscalReversalClaims } from '../core/fiscalCloseLinkReview.ts'
 import { useAppStore } from '../stores/app.store.ts'
@@ -1057,6 +1057,8 @@ export interface LaundryOrder {
   lines: LaundryLine[]
   prepaidMinor: number // العربون المقبوض عند الاستلام
   prepaidEntryId: number | null
+  /** خزينة قبض العربون (كود الحساب) — يُردّ منها عند الإلغاء؛ السجل القديم بلا هذا الحقل يُشتقّ من قيد العربون نفسه */
+  prepaidTreasury?: string
   deliverEntryId: number | null
   cancelEntryId: number | null
   totalMinor: number // إجمالي قبل الضريبة (أسعار البنود)
@@ -1157,6 +1159,8 @@ export interface MaintenanceTicket {
   /** عربون مقبوض عند الاستلام (نمط RepairShopr deposit): قيده خزينة/2109 ويُصفى عند التسليم */
   prepaidMinor?: number
   prepaidEntryId?: number | null
+  /** خزينة قبض العربون (كود الحساب) — يُردّ منها عند الإلغاء؛ السجل القديم بلا هذا الحقل يُشتقّ من قيد العربون نفسه */
+  prepaidTreasury?: string
   /** موعد التسليم الموعود (جولة المغسلة) — '' أو غياب = بلا موعد */
   promisedAt?: string
   status: TicketStatus
@@ -4482,6 +4486,22 @@ function assertTreasuryNotNegative(
       throw new Error(`رصيد «${name}» سيصبح سالباً — العملية مرفوضة. فعّل مفتاح «السماح بالرصيد السالب في الخزائن والبنوك» من الإعدادات العامة (مفتاح المخزون لا يشمل الخزائن — كلاهما مفتاح مستقل)`)
     }
   }
+}
+
+/** خزينة عربون مستند (تذكرة صيانة / أمر غسيل): الحقل المخزَّن أولًا، وإلا تُشتقّ من قيد العربون نفسه (سجل أقدم من الحقل)، وإلا 1101 كما كان.
+ *  إصلاح (مراجعة ممنهجة): كان ردّ العربون عند الإلغاء يُخرَج دائمًا من 1101 وإن قُبِض العربون في خزينة أخرى ⇒ رصيد 1101 ينخفض بلا مال خرج منها فعلًا. */
+function prepaidTreasuryOf(journal: JournalEntry[], stored: string | undefined, prepaidEntryId: number | null | undefined): string {
+  if (stored) return stored
+  const entry = prepaidEntryId == null ? undefined : journal.find((e) => e.id === prepaidEntryId)
+  return entry?.lines.find((l) => l.debit > 0 && l.accountCode !== '2109')?.accountCode ?? '1101'
+}
+
+/** توقيع رقمي من لوحة التوقيع (SignaturePad ⇒ data:image/png;base64): صيغة صورة فقط وبحجم معقول —
+ *  يمنع تخزين نص كبير/غريب عبر الشبكة في لقطة المتجر (تدعيم: المرفقات لها validateAttachment، والتواقيع لم يكن لها فحص) */
+function assertSignatureDataUrl(dataUrl: string, label = 'التوقيع'): void {
+  if (!dataUrl || !dataUrl.trim()) throw new Error(`${label} فارغ`)
+  if (!/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(dataUrl)) throw new Error(`${label} يجب أن يكون صورة صالحة (PNG/JPEG) من لوحة التوقيع`)
+  if (dataUrl.length > 1_500_000) throw new Error(`${label} كبير جداً — أعد التقاطه`)
 }
 
 /** الفرع الفعال حالياً (فرع الموظف المربوط أو الفرع الذي اختاره المالك) — null = العرض الشامل لكل الفروع */
@@ -8400,7 +8420,7 @@ export const useRawDataStore = create<DataState>()(
       setAttendanceDay: (args) => {
         const state = get()
         assertEmployeeInActiveBranch(state, args.employeeId)
-        if (!/^\d{4}-\d{2}-\d{2}$/.test(args.date)) throw new Error('تاريخ غير سليم (YYYY-MM-DD)')
+        if (!isValidFiscalDate(args.date)) throw new Error('تاريخ غير سليم (YYYY-MM-DD)')
         const existing = state.attendanceRecords.find((r) => r.employeeId === args.employeeId && r.date === args.date)
         if (existing) {
           set({ attendanceRecords: state.attendanceRecords.map((r) => (r.id === existing.id
@@ -8426,7 +8446,7 @@ export const useRawDataStore = create<DataState>()(
         const nextRecords = [...state.attendanceRecords]
         for (const row of args.rows) {
           if (!allowedEmployeeIds.has(row.employeeId)) throw new Error(`موظف رقم ${row.employeeId} غير موجود في هذا الفرع — أعد المطابقة`)
-          if (!/^\d{4}-\d{2}-\d{2}$/.test(row.date)) throw new Error(`تاريخ غير سليم في الاستيراد: ${row.date}`)
+          if (!isValidFiscalDate(row.date)) throw new Error(`تاريخ غير سليم في الاستيراد: ${row.date}`)
           const existing = byDate.get(`${row.employeeId}|${row.date}`)
           if (existing) {
             updated += 1
@@ -14270,6 +14290,13 @@ export const useRawDataStore = create<DataState>()(
         const user = state.appUsers.find((u) => u.id === id)
         if (!user) throw new Error('المستخدم غير موجود')
         if (user.roleId === 'owner' && patch.roleId && patch.roleId !== 'owner') throw new Error('حساب المالك لا يُخفَّض دوره — محمي بنيوياً')
+        // حماية بنيوية (مراجعة ممنهجة): حساب المالك لا يُعدَّل إلا من المالك نفسه — كان مدير بدور مخصص
+        // يملك «المستخدمون والصلاحيات» يستطيع تغيير رقم المالك (pinHash) أو تعطيل حسابه (active=false)
+        // أو تقييد خزائنه، أي تجاوز سلم الصلاحيات من الأسفل. مثل removeAppUser وsetUserPermExceptions.
+        if (user.roleId === 'owner') {
+          const actor = state.appUsers.find((u) => u.id === state.currentUserId)
+          if (actor && actor.roleId !== 'owner') throw new Error('حساب المالك لا يُعدَّل إلا من المالك نفسه')
+        }
         assertAppUserInActiveBranch(state, user)
         const activeBranch = getEffectiveActiveBranch(state)
         if (activeBranch && patch.branchId !== undefined && patch.branchId !== activeBranch.id) throw new Error('لا يمكن نقل مستخدم إلى فرع آخر من هذا الفرع')
@@ -17562,7 +17589,7 @@ export const useRawDataStore = create<DataState>()(
         const state = get()
         const contract = state.rentalContracts.find((c) => c.id === contractId)
         if (!contract) throw new Error('العقد غير موجود')
-        if (!dataUrl) throw new Error('التوقيع فارغ')
+        assertSignatureDataUrl(dataUrl)
         const updated: RentalContract = phase === 'delivery'
           ? { ...contract, deliverySignatureDataUrl: dataUrl }
           : { ...contract, returnSignatureDataUrl: dataUrl }
@@ -23432,6 +23459,7 @@ export const useRawDataStore = create<DataState>()(
           technicianId: args.technicianId ?? null,
           prepaidMinor: prepaid > 0 ? prepaid : undefined,
           prepaidEntryId,
+          prepaidTreasury: prepaid > 0 ? (args.treasury ?? '1101') : undefined,
           promisedAt: args.promisedAt || undefined,
           status: 'received',
           statusHistory: [{ status: 'received', at: now }],
@@ -23455,16 +23483,17 @@ export const useRawDataStore = create<DataState>()(
         }
         const now = localIsoTimestamp()
         let journal = state.journal
-        // إلغاء تذكرة عليها عربون: رده تلقائياً من الخزينة (2109 مدين / 1101 دائن)
+        // إلغاء تذكرة عليها عربون: رده تلقائياً من خزينة القبض نفسها (2109 مدين / الخزينة دائن) — لا تجعل رصيدها سالباً
         if (status === 'cancelled' && (ticket.prepaidMinor ?? 0) > 0) {
           const entryId = nextId(journal, state.idFloors?.journal ?? 0)
           journal = [...journal, {
             id: entryId, entryNumber: entryId, date: now.slice(0, 10),
             description: `إلغاء تذكرة صيانة ${ticket.ticketNumber} — رد العربون`,
             sourceType: 'maintenance_ticket', sourceId: ticket.id,
-            lines: buildTicketCancelEntry(ticket.prepaidMinor ?? 0, ticket.ticketNumber),
+            lines: buildTicketCancelEntry(ticket.prepaidMinor ?? 0, ticket.ticketNumber, prepaidTreasuryOf(state.journal, ticket.prepaidTreasury, ticket.prepaidEntryId)),
             createdBy: activeUserName(get()), createdAt: now, reversedByEntryId: null, reversesEntryId: null,
           }]
+          assertTreasuryNotNegative(state.journal, journal, state.treasuries, state)
         }
         const updated: MaintenanceTicket = {
           ...ticket,
@@ -23556,7 +23585,7 @@ export const useRawDataStore = create<DataState>()(
         const state = get()
         const ticket = state.tickets.find((t) => t.id === ticketId)
         if (!ticket) throw new Error('التذكرة غير موجودة')
-        if (!dataUrl) throw new Error('التوقيع فارغ')
+        assertSignatureDataUrl(dataUrl)
         const updated: MaintenanceTicket = phase === 'received'
           ? { ...ticket, receivedSignatureDataUrl: dataUrl }
           : { ...ticket, deliveredSignatureDataUrl: dataUrl }
@@ -24483,7 +24512,7 @@ export const useRawDataStore = create<DataState>()(
       addMarketPrice: (args) => {
         const state = get()
         if (!args.commodityName.trim()) throw new Error('اكتب اسم السلعة')
-        if (!/^\d{4}-\d{2}-\d{2}$/.test(args.date)) throw new Error('تاريخ غير صالح')
+        if (!isValidFiscalDate(args.date)) throw new Error('تاريخ غير صالح')
         if (!Number.isFinite(args.pricePerUnitMinor) || args.pricePerUnitMinor < 0) throw new Error('السعر غير صالح')
         const entry: MarketPriceEntry = { id: nextId(state.marketPrices, state.idFloors?.marketPrices ?? 0), date: args.date, commodityName: args.commodityName.trim(), unit: args.unit.trim() || 'كجم', pricePerUnitMinor: args.pricePerUnitMinor, note: args.note?.trim() || undefined }
         set({ marketPrices: [...state.marketPrices, entry] })
@@ -24568,10 +24597,18 @@ export const useRawDataStore = create<DataState>()(
         const state = get()
         const job = state.deliveryJobs.find((j) => j.id === id)
         if (!job) throw new Error('طلب التوصيل غير موجود')
-        set({ deliveryJobs: state.deliveryJobs.map((j) => (j.id === id ? { ...j, status, completedAt: status === 'done' ? new Date().toISOString() : j.completedAt } : j)) })
+        // إصلاح (مراجعة ممنهجة): «تم التسليم» كان يُضبط من صفحة التقارير بلا توقيع العميل، فيتجاوز
+        // قاعدة «التوقيع مطلوب لتأكيد التسليم» التي تفرضها شاشة مهام التوصيل. التأكيد من مسار التوقيع فقط.
+        if (status === 'done') throw new Error('تأكيد التسليم يتطلب توقيع العميل — من شاشة «مهام التوصيل»')
+        if (job.status === 'done') throw new Error('طلب التوصيل مُسلَّم بالفعل — لا يُعدَّل')
+        set({ deliveryJobs: state.deliveryJobs.map((j) => (j.id === id ? { ...j, status } : j)) })
       },
 
       deleteDeliveryJob: (id) => {
+        const job = get().deliveryJobs.find((j) => j.id === id)
+        if (!job) return
+        // إصلاح (مراجعة ممنهجة): الحظر كان في الواجهة فقط («لا يُحذف طلب بدأ تنفيذه ولا مسلَّم») — يُنفَّذ في المخزن
+        if (job.status !== 'scheduled') throw new Error('لا يُحذف طلب توصيل بدأ تنفيذه أو سُلَّم — التسليم دليل تم ولا يُلغى من هنا')
         set({ deliveryJobs: get().deliveryJobs.filter((j) => j.id !== id) })
       },
 
@@ -24579,7 +24616,8 @@ export const useRawDataStore = create<DataState>()(
         const state = get()
         const job = state.deliveryJobs.find((j) => j.id === id)
         if (!job) throw new Error('طلب التوصيل غير موجود')
-        if (!signatureDataUrl.trim()) throw new Error('التوقيع مطلوب لتأكيد التسليم')
+        if (job.status === 'done') throw new Error('طلب التوصيل مُسلَّم بالفعل — لا يُوقَّع مرتين')
+        assertSignatureDataUrl(signatureDataUrl, 'توقيع العميل')
         set({
           deliveryJobs: state.deliveryJobs.map((j) =>
             j.id === id ? { ...j, status: 'done' as const, completedAt: new Date().toISOString(), deliverySignatureDataUrl: signatureDataUrl } : j,
@@ -24627,7 +24665,7 @@ export const useRawDataStore = create<DataState>()(
           receivedAt: now, promisedAt: args.promisedAt, status: 'received',
           rackNumber: args.rackNumber?.trim() || undefined,
           lines, prepaidMinor: args.prepaidMinor,
-          prepaidEntryId, deliverEntryId: null, cancelEntryId: null,
+          prepaidEntryId, prepaidTreasury: args.prepaidMinor > 0 ? (args.treasury ?? '1101') : undefined, deliverEntryId: null, cancelEntryId: null,
           totalMinor: laundryTotal(lines), grandMinor: 0, taxMinor: 0,
           notes: args.notes.trim(),
           statusHistory: [{ status: 'received', at: now }],
@@ -24718,13 +24756,15 @@ export const useRawDataStore = create<DataState>()(
         if (order.prepaidMinor > 0) {
           const entryId = nextId(journal, state.idFloors?.journal ?? 0)
           cancelEntryId = entryId
+          // الردّ من خزينة القبض نفسها (لا من 1101 افتراضاً) — ويُمنع أن يجعل رصيدها سالباً
           journal = [...journal, {
             id: entryId, entryNumber: entryId, date: now.slice(0, 10),
             description: `إلغاء أمر غسيل ${order.orderNumber} — رد العربون`,
             sourceType: 'laundry', sourceId: order.id,
-            lines: buildLaundryCancelEntry(order.prepaidMinor, `رد عربون ${order.orderNumber}`),
+            lines: buildLaundryCancelEntry(order.prepaidMinor, `رد عربون ${order.orderNumber}`, prepaidTreasuryOf(state.journal, order.prepaidTreasury, order.prepaidEntryId)),
             createdBy: activeUserName(get()), createdAt: now, reversedByEntryId: null, reversesEntryId: null,
           }]
+          assertTreasuryNotNegative(state.journal, journal, state.treasuries, state)
         }
         const updated: LaundryOrder = { ...order, status: 'cancelled', cancelEntryId, statusHistory: [...order.statusHistory, { status: 'cancelled', at: now }] }
         set({ laundryOrders: state.laundryOrders.map((o) => (o.id === orderId ? updated : o)), journal })

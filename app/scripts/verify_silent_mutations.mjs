@@ -53,7 +53,6 @@ const DOCUMENTED_SILENT = new Map([
   ['deleteMarketPrice', 'حذف سعر سوق idempotent'],
   ['deleteControlledDispense', 'حذف صرف مراقب idempotent'],
   ['deleteColdChainReading', 'حذف قراءة تبريد idempotent'],
-  ['deleteDeliveryJob', 'حذف مهمة توصيل idempotent'],
   ['removePatientAttachment', 'حذف مرفق idempotent'],
   ['removeDocumentFile', 'حذف ملف مستند idempotent'],
   ['removeCategory', 'حذف تصنيف idempotent'],
