@@ -1469,8 +1469,11 @@ function wireIpc(): void {
   ipcMain.handle('print:printers', () => listPrinters())
 
   /* v1.0.13 — إرسال مستند PDF عبر واتساب: توليد + حفظ + حافظة + فتح المحادثة */
-  ipcMain.handle('pdf:export-share', (_event, html: string, fileName: string, waLink?: string) =>
-    exportPdfShare(html, fileName, waLink))
+  ipcMain.handle('pdf:export-share', (event, html: string, fileName: string, waLink?: string) => {
+    /* مراجعة 2026-12-16: نفس تحقق print:print — القناة تكتب ملفًا في التنزيلات ويفتح رابطًا خارجيًا، فلا تُترك لأي مُصيّر يحمل الـpreload فقط. */
+    if (!trustedAppSender(event.sender)) throw new Error('طلب تصدير PDF من مصدر غير موثوق')
+    return exportPdfShare(html, fileName, waLink)
+  })
 
   /* §102 — مضيف شبكة المحل: خادم ws في هذه العملية، منطق المضيف في المُصيّر */
   initLanHostIpc(() => mainWindow)
