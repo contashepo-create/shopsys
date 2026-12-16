@@ -181,6 +181,7 @@ export function accountBalance(rootType: AccountRootType, totalDebit: Minor, tot
 /** توليد القيد العاكس (التصحيح الوحيد المسموح — القاعدة 2) */
 export function buildReversalLines(original: JournalLine[]): JournalLine[] {
   // الطرف ومركز التكلفة يُنقلان مع العكس وإلا بقي كشف الطرف بصف بلا مقابل (AUDIT-011)
+  // (تحويل خالص بلا تحقق توازن: يُختبر بسطر واحد، والحارس المركزي يفحص القيد الناتج عند الكتابة)
   return original.map((l) => ({
     accountCode: l.accountCode, debit: l.credit, credit: l.debit, note: l.note,
     ...(l.costCenterId != null ? { costCenterId: l.costCenterId } : {}),

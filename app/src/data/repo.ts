@@ -7967,6 +7967,8 @@ export const useRawDataStore = create<DataState>()(
           assertJournalIntegrity(state.journal, nextJournal, {
             coa: [...fullCoa(STANDARD_COA, nextTreasuries), ...customAsAccounts((patch as Partial<DataState>).customAccounts ?? state.customAccounts ?? [])],
             fiscalYears: useAppStore.getState().fiscalYears,
+            /* مراجعة 2026-12-16: نفس نطاق repo.ts — السنوات العامة القديمة تخص الفرع الرئيسي */
+            mainBranchId,
             ...(branchWipeAuthorization ? { authorizedBranchWipe: branchWipeAuthorization } : {}),
             sourceDocumentIndexes,
             sourceCollectionIndexes,

@@ -219,7 +219,6 @@ export function buildPurchaseEntryV2(args: {
   for (const e of expensePayments) lines.push({ accountCode: e.account, debit: 0, credit: e.amountMinor, note: e.note })
   if (remaining > 0) lines.push({ accountCode: '2101', debit: 0, credit: remaining, note: 'دين للمورد' })
   assertBalanced(lines)
-  assertBalanced(lines)
   return lines
 }
 
@@ -242,7 +241,6 @@ export function buildLateExpenseEntry(args: {
     if (d.amountMinor > 0) lines.push({ accountCode: d.account, debit: d.amountMinor, credit: 0, note: d.note })
   }
   lines.push({ accountCode: args.creditAccount, debit: 0, credit: total, note: args.creditNote })
-  assertBalanced(lines)
   assertBalanced(lines)
   return lines
 }
