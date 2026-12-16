@@ -28,7 +28,7 @@ import { roundCashAmount } from '../core/cashRounding.ts'
 /** طرق الدفع المعلنة في `PaymentMethod` — مرجع التحقق الوحيد عند الترحيل. */
 const PAYMENT_METHODS: ReadonlySet<string> = new Set(['cash', 'credit', 'card', 'terminal'])
 import { computeTotals, buildSaleEntry, buildSaleEntryWithAllocations, baseQty, normalizeMovementQty, normalizeSaleMovementLine, exceedsCreditLimit, CreditLimitError, SALE_PARTY_RECEIVABLE, type CartLine, type PaymentMethod, type CartTotals } from '../core/pos.ts'
-import { cumulativeSaleReturnTotals, buildReturnLines, buildReturnLinesPerLine, buildReturnEntryAlloc, allocationOf, validateRefundAllocation, deriveTaxConfig, returnCashRefundMinor, returnCreditRefundMinor, damagedCostOf, type RefundMode, type RefundAllocation, type ReturnLine, type ReturnLineSpec } from '../core/returns.ts'
+import { cumulativeSaleReturnTotals, buildReturnLines, buildReturnLinesPerLine, buildReturnEntryAlloc, allocationOf, validateRefundAllocation, deriveTaxConfig, returnCashRefundMinor, saleReturnCreditNoteNumber, returnCreditRefundMinor, damagedCostOf, type RefundMode, type RefundAllocation, type ReturnLine, type ReturnLineSpec } from '../core/returns.ts'
 import { saleEditBlocks } from '../core/invoiceEdit.ts'
 import { assertPurchaseExpenseCancellationsSafe } from '../core/purchaseExpenseCancellationGuard.ts'
 import { assertPurchaseExpenseReversalsSafe, planPurchaseExpenseReversal, PURCHASE_EXPENSE_REVERSAL_MODE_LABELS, type PurchaseExpenseReversalMode, type PriorReversalLike } from '../core/purchaseExpenseReversal.ts'
@@ -11637,7 +11637,11 @@ export const useRawDataStore = create<DataState>()(
           variantStocks: updatedVariantStocks,
           installmentPlans: updatedPlans,
           ...(terminalRefund ? { paymentTerminalTransactions: [...state.paymentTerminalTransactions, terminalRefund] } : {}),
-          auditLog: appendAudit(state.auditLog, [{ at: now, user: requesterName, kind: 'doc', title: auditTitle }]),
+          auditLog: appendAudit(state.auditLog, [
+            { at: now, user: requesterName, kind: 'doc', title: auditTitle },
+            /* D-2: المرتجع «بلا رد» يصدر إشعارًا دائنًا تلقائيًا — يُثبت في التدقيق كإصدار مستند ضريبي */
+            ...(alloc.waivedMinor > 0 ? [{ at: now, user: requesterName, kind: 'doc', title: `إصدار إشعار دائن تلقائي ${saleReturnCreditNoteNumber(ret.refCode)} — مرتجع بلا رد ${ret.returnNumber} (متنازَل عنه ${alloc.waivedMinor} بالوحدة الصغرى)`, refKey: `saleReturn:${ret.id}` }] : []),
+          ]),
         })
         return ret
       },

@@ -517,3 +517,52 @@ export function buildReturnEntryAlloc(
   assertBalanced(lines)
   return lines
 }
+
+/* ─── إشعار دائن تلقائي للمرتجع «بلا رد» (قرار المالك 2026-12-16 — يغلق D-2) ─── */
+export interface SaleReturnCreditNote {
+  /** CN-YYMMDD-XXXXXC — مشتق من مرجع المرتجع، ثابت لكل مرتجع بلا عدّاد منفصل */
+  number: string
+  /** تاريخ الإصدار = تاريخ المرتجع (يُصدر معه في الحركة نفسها) */
+  issuedAt: string
+  originalInvoiceNumber: string
+  originalInvoiceDate: string
+  /** قيمة البضاعة المعادة كاملة (أساس + ضريبة) — الإشعار يغطي المرتجع كله */
+  totalMinor: number
+  /** ضريبة المخرجات المخفَّضة بالإشعار */
+  taxMinor: number
+  /** ما رُدّ للعميل فعلاً (نقدي + ذمم + رصيد دائن) = الإجمالي − المتنازَل عنه */
+  refundedMinor: number
+  /** ما تنازل عنه العميل («بدون مقابل») — سبب إصدار الإشعار */
+  waivedRefundMinor: number
+}
+
+/** رقم الإشعار الدائن من مرجع المرتجع: SRT-YYMMDD-XXXXXC ⇒ CN-YYMMDD-XXXXXC */
+export function saleReturnCreditNoteNumber(returnRefCode: string): string {
+  const ref = returnRefCode.trim()
+  return ref.startsWith('SRT-') ? `CN-${ref.slice(4)}` : `CN-${ref}`
+}
+
+/**
+ * متى تنازل العميل عن ردّ كل أو بعض قيمة المرتجع («مرتجع بلا رد») يُصدر الإشعار الدائن **تلقائيًا**:
+ * هو المستند الضريبي الذي يجيز تخفيض ضريبة المخرجات عن البضاعة المعادة التي لم يُرد مقابلها.
+ * ─ لا قيد إضافي ولا حركة مخزون إضافية: القيد قيد المرتجع نفسه (يعكس الأساس والضريبة ويعيد البضاعة مرة واحدة)،
+ *   والإشعار مستند ضريبي يُعدِّل الفاتورة الأصلية ولا يكرر شيئًا. يعيد null للمرتجع المردود كاملًا (مستند المرتجع الحالي يكفي).
+ */
+export function saleReturnCreditNote(
+  ret: { refCode: string; date: string; totals: { totalMinor: number; taxMinor: number }; waivedRefundMinor?: number },
+  original: { invoiceNumber: string; date: string },
+): SaleReturnCreditNote | null {
+  const waived = ret.waivedRefundMinor ?? 0
+  if (waived === 0) return null
+  if (!Number.isSafeInteger(waived) || waived < 0 || waived > ret.totals.totalMinor) throw new RangeError('قيمة التنازل عن الرد غير صالحة')
+  return {
+    number: saleReturnCreditNoteNumber(ret.refCode),
+    issuedAt: ret.date,
+    originalInvoiceNumber: original.invoiceNumber,
+    originalInvoiceDate: original.date,
+    totalMinor: ret.totals.totalMinor,
+    taxMinor: ret.totals.taxMinor,
+    refundedMinor: ret.totals.totalMinor - waived,
+    waivedRefundMinor: waived,
+  }
+}
