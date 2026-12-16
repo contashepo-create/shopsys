@@ -315,7 +315,6 @@ export function buildCarPurchaseInvoiceEntry(args: {
   if (paid > 0) lines.push({ accountCode: treasury, debit: 0, credit: paid, note: 'مدفوع نقداً/بنكياً من الفاتورة' })
   if (remaining > 0) lines.push({ accountCode: '2101', debit: 0, credit: remaining, note: `المتبقي مستحق${args.supplierLabel ? ` للمورد ${args.supplierLabel}` : ' للمورد'}` })
   assertBalanced(lines)
-  assertBalanced(lines)
   return lines
 }
 

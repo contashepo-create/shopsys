@@ -132,7 +132,6 @@ export function buildInsuredEntry(args: {
     lines.push({ accountCode: '1103', debit: 0, credit: args.cogsMinor, note: 'خروج مخزون' })
   }
   assertBalanced(lines)
-  assertBalanced(lines)
   return lines
 }
 

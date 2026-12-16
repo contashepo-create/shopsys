@@ -225,7 +225,6 @@ export function buildAssetDisposalEntry(args: {
   lines.push({ accountCode: '1201', debit: 0, credit: costMinor, note: `إخراج ${args.assetLabel} من الأصول` })
   if (resultMinor > 0) lines.push({ accountCode: ASSET_GAIN_ACCOUNT, debit: 0, credit: resultMinor, note: `ربح بيع ${args.assetLabel}` })
   assertBalanced(lines)
-  assertBalanced(lines)
   return lines
 }
 
