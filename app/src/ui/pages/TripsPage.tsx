@@ -1171,6 +1171,9 @@ export function TripExpensesPage() {
   const [filterTripId, setFilterTripId] = useState('')
   const [filterBearer, setFilterBearer] = useState<'all' | TripExpenseBearer>('all')
   const [viewingExp, setViewingExp] = useState<TripExpenseRecord | null>(null)
+  // عكس مصروف نقلة: سبب إلزامي بنافذة تأكيد (كان بنقرة واحدة بلا أثر سبب — مراجعة ممنهجة 6)
+  const [reverseExpFor, setReverseExpFor] = useState<TripExpenseRecord | null>(null)
+  const [reverseExpReason, setReverseExpReason] = useState('')
   const [open, setOpen] = useState(false)
   const [tripId, setTripId] = useState('')
   const [bearer, setBearer] = useState<TripExpenseBearer>('company')
@@ -1326,14 +1329,7 @@ export function TripExpensesPage() {
                         <span className="px-2 py-0.5 rounded bg-slate-200 dark:bg-slate-800 text-[10px] font-bold text-slate-500">معكوس #{exp.reversedByEntryId}</span>
                       ) : (
                         <button
-                          onClick={() => {
-                            try {
-                              const rev = reverseTripExpense(exp.id)
-                              toast.show(`تم عكس مصروف النقلة ${rev.expenseNumber} وتوليد القيد العاكس ✅`)
-                            } catch (err) {
-                              toast.show((err as Error).message, 'error')
-                            }
-                          }}
+                          onClick={() => { setReverseExpFor(exp); setReverseExpReason('') }}
                           data-reverse-trip-expense
                           title="عكس وإلغاء مصروف النقلة بقيد عاكس"
                           className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-500/10"
@@ -1383,6 +1379,38 @@ export function TripExpensesPage() {
             </div>
           )
         })()}
+      </Modal>
+
+      <Modal open={reverseExpFor !== null} onClose={() => setReverseExpFor(null)} title={reverseExpFor ? `عكس مصروف النقلة ${reverseExpFor.expenseNumber}` : ''}>
+        {reverseExpFor && (
+          <div className="space-y-3 text-[12.5px]">
+            <div className="rounded-xl bg-rose-500/[0.04] border border-rose-500/20 p-3 space-y-1">
+              <div><span className="text-slate-400">البيان: </span><b>{reverseExpFor.nameAr}</b> — <b className="font-mono">{fmt(reverseExpFor.amountMinor)}</b></div>
+              <div><span className="text-slate-400">النقلة: </span><b>{reverseExpFor.tripNumber}</b></div>
+              <div className="text-rose-600">يُولَّد قيد عاكس كامل للمصروف ويُعلَّم «معكوس» — لا يُلغى من هنا إلا بخطأ مسجَّل.</div>
+            </div>
+            <Field label="سبب العكس (إلزامي — يُثبت في بيان القيد العاكس)">
+              <textarea value={reverseExpReason} onChange={(e) => setReverseExpReason(e.target.value)} rows={3} className={inputCls} placeholder="مثال: سُجّل مرتين بالخطأ / مبلغ خاطئ" />
+            </Field>
+            <div className="flex justify-end gap-2">
+              <Btn variant="ghost" onClick={() => setReverseExpFor(null)}>إلغاء</Btn>
+              <Btn
+                disabled={!reverseExpReason.trim()}
+                onClick={() => {
+                  try {
+                    const rev = reverseTripExpense(reverseExpFor.id, reverseExpReason)
+                    toast.show(`تم عكس مصروف النقلة ${rev.expenseNumber} وتوليد القيد العاكس ✅`)
+                    setReverseExpFor(null)
+                  } catch (err) {
+                    toast.show((err as Error).message, 'error')
+                  }
+                }}
+              >
+                <RotateCcw size={14} className="ml-1" /> عكس القيد
+              </Btn>
+            </div>
+          </div>
+        )}
       </Modal>
 
       <Modal open={open} onClose={() => setOpen(false)} title="تسجيل مصروف على فاتورة نقلة" wide subtitle="حدد النقلة وبيان المصروف وهل يُحمّل داخلياً على الشركة أم على حساب العميل">

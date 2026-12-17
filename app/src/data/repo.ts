@@ -3060,7 +3060,8 @@ interface DataState {
     notes?: string
   }) => TripExpenseRecord
   /** عكس / إلغاء مصروف نقلة مستقل وتوليد قيد عاكس متوازن */
-  reverseTripExpense: (expenseId: number) => TripExpenseRecord
+  /** عكس مصروف نقلة بقيد عاكس — السبب إلزامي كنظيره reverseEntry (مراجعة ممنهجة 6) */
+  reverseTripExpense: (expenseId: number, reason: string) => TripExpenseRecord
   /** إجمالي غير المسوى لسائق */
   getDriverDueBalance: (driverId: number) => number
   /** تسوية كل مستحقات سائق دفعة واحدة من خزينة/بنك */
@@ -16680,13 +16681,15 @@ export const useRawDataStore = create<DataState>()(
         })
         return record
       },
-      reverseTripExpense: (expenseId) => {
+      reverseTripExpense: (expenseId, reason) => {
         const state = get()
         const exp = state.tripExpenses.find((x) => x.id === expenseId)
         if (!exp) throw new Error('مصروف النقلة غير موجود')
         // المسار الحالي يحذف حركة العهدة ولا يحتفظ بأصلها وعكسها، وقد يمس ملفاً مسوّى.
         if (exp.paymentSource === 'custody' || exp.custodyFileId != null || state.custodyTxs.some(row => row.journalEntryId === exp.journalEntryId)) throw new Error('عكس مصروف نقلة مرتبط بعهدة غير مدعوم بأدلة كافية — راجعه بمستند تصحيح مستقل')
         if (exp.reversedByEntryId) throw new Error('مصروف النقلة معكوس بالفعل')
+        // سبب العكس إلزامي (كان بنقرة واحدة بلا أثر سبب) — مثل عكس القيد اليدوي والسند وتحويل العملة
+        if (typeof reason !== 'string' || !reason.trim()) throw new Error('سبب العكس إلزامي — اكتب سبباً واضحاً للمراجعة')
         const oldEntry = state.journal.find((e) => e.id === exp.journalEntryId)
         if (!oldEntry) throw new Error('قيد المصروف غير موجود')
         const revId = nextId(state.journal, state.idFloors?.journal ?? 0)
@@ -16695,7 +16698,7 @@ export const useRawDataStore = create<DataState>()(
           id: revId,
           entryNumber: revId,
           date: now.slice(0, 10),
-          description: `عكس مصروف نقلة ${exp.expenseNumber} — ${exp.nameAr} (${exp.tripNumber})`,
+          description: `عكس مصروف نقلة ${exp.expenseNumber} — ${exp.nameAr} (${exp.tripNumber}) — السبب: ${reason.trim()}`,
           sourceType: 'reversal',
           sourceId: oldEntry.id,
           lines: buildReversalLines(oldEntry.lines),

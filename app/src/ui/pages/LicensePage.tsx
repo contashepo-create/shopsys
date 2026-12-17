@@ -12,6 +12,7 @@ import {
   type LicenseFeature,
 } from '../../core/license.ts'
 import { Btn, Field, inputCls, useToast } from '../components/ui.tsx'
+import { confirmDialog } from '../components/confirmStore.ts'
 import { activateOnline } from '../../core/activation.ts'
 
 const ALL_FEATURES: LicenseFeature[] = ['einvoice_eg', 'einvoice_sa', 'multi_branch', 'telegram_bot']
@@ -114,7 +115,12 @@ export function LicensePage() {
                   </>
                 )
               })()}
-              <button onClick={() => { clearActivation(); toast.show('أُزيل التفعيل من هذا الجهاز') }} className="text-[11px] text-rose-500 hover:text-rose-600 font-bold pt-1">إزالة التفعيل</button>
+              <button onClick={async () => {
+                // إزالة التفعيل توقف ميزات هذا الجهاز حتى إعادة الإدخال — لا تتم بنقرة واحدة (مراجعة ممنهجة 6)
+                const ok = await confirmDialog({ title: 'إزالة التفعيل من هذا الجهاز؟', message: 'سيعود البرنامج إلى وضع غير مفعَّل على هذا الجهاز حتى تُدخل مفتاح الترخيص مجددًا. تأكد من احتفاظك بالمفتاح قبل المتابعة.', confirmLabel: 'إزالة التفعيل', danger: true, testId: 'confirm-clear-activation' })
+                if (!ok) return
+                clearActivation(); toast.show('أُزيل التفعيل من هذا الجهاز')
+              }} className="text-[11px] text-rose-500 hover:text-rose-600 font-bold pt-1">إزالة التفعيل</button>
             </div>
           ) : (
             <div className="mt-4 space-y-3">
