@@ -160,6 +160,8 @@ export const FINANCIAL_ACTION_PERMISSIONS: Readonly<Record<string, readonly stri
   reverseEntry: ['acc.journal.reverse'],
   reverseFxConversion: ['acc.journal.reverse', 'acc.vouchers'],
   reverseTripExpense: ['ops.activity.use'],
+  // مراجعة ممنهجة (D-3 جرد): كان فحص الصلاحية داخل postVoucher لسداد قسائم الرواتب فقط، فمرّ كاشير بلا acc.vouchers عبر الشبكة.
+  postVoucher: ['acc.vouchers'],
   reverseVoucher: ['acc.vouchers'],
   sellCar: ['ops.activity.use'],
   sellConsignmentCar: ['ops.activity.use'],

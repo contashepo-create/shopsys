@@ -41,6 +41,9 @@ const st = () => useDataStore.getState()
 const app = () => useAppStore.getState()
 const bal = (code) => st().journal.flatMap((e) => e.lines).filter((l) => l.accountCode === code).reduce((s, l) => s + l.debit - l.credit, 0)
 const loginCashier = () => useDataStore.setState({ currentUserId: 1 })
+/* سند القبض صار محرسًا مركزيًا بـacc.vouchers (مراجعة ممنهجة 2026-12-16): الحارس يرفض الكاشير قبل بوابة الاعتماد،
+   فيُستخدم مدير فرع (يملك الصلاحية) وتبقى بوابة الاعتماد هي ما يُختبر — كالشراء في القسم 3. */
+const loginManager = () => useDataStore.setState({ currentUserId: 2, appUsers: [{ id: 1, nameAr: 'كاشير محمد', roleId: 'cashier', pinHash: '0'.repeat(64), active: true }, { id: 2, nameAr: 'مدير فرع', roleId: 'branch_manager', pinHash: '0'.repeat(64), active: true }] })
 const loginOwner = async () => {
   if (st().currentUserId != null) st().logout()
   await st().login(null, '999999')
@@ -146,9 +149,9 @@ const saleArgs = () => ({
   ok('رفض شراء بسبب مكتوب — لا قيد ولا فاتورة')
 }
 
-/* ═══ 4) سند قبض الكاشير ⇒ معلّق ثم معتمد يظهر بسجل السندات ═══ */
+/* ═══ 4) سند قبض (مدير فرع) ⇒ معلّق ثم معتمد يظهر بسجل السندات ═══ */
 {
-  loginCashier()
+  loginManager()
   const before = { vouchers: st().vouchers.length, treasury: bal('1101') }
   assert.throws(() => st().postVoucher({ kind: 'receipt', treasury: '1101', counterAccountCode: '1104', amountMinor: 50000, description: 'دفعة من العميل', partyKind: 'customer', partyId: customer.id }), /للاعتماد/)
   assert.equal(bal('1101'), before.treasury, 'السند المعلّق لا يمسّ الخزينة')

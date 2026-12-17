@@ -6845,7 +6845,15 @@ function assertFinancialActionPermission(state: DataState, action: string): void
   const roles = rolesWithOverrides({ ...state.roleOverrides, ...branchOverrides }, state.customRoles, activityId)
   const owned = user ? effectivePermissionsFor(user, roles) : new Set<string>()
   const error = financialActionPermissionError(action, owned)
-  if (error) throw new Error(error)
+  if (!error) return
+  /* سندات القبض/الصرف/التحويل: منح الخزائن الممنوحة للمستخدم صراحةً (treasuryAccess.grants) مسار تخويل بديل
+     عن صلاحية الدور acc.vouchers — والتحقيق داخل الفعل يضبط الخزينة والعملية وسقف المبلغ لكل منحة.
+     مستخدم غير موجود/معطّل يُرفض برسالة محددة (لا يعتمد على تحقيق داخلي). */
+  if (action === 'postVoucher') {
+    if (!user) throw new Error('المستخدم غير موجود أو معطّل — سجّل الدخول مجددًا')
+    if (user.treasuryAccess?.grants?.length) return
+  }
+  throw new Error(error)
 }
 
 function assertQuotationAccess(state: DataState, permission = 'sales.quotation.manage'): DataState {
