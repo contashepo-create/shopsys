@@ -481,8 +481,9 @@ export function EvmDashboardPage() {
 const ALL_ACTIONS: ApprovalAction[] = ['quotation_to_project', 'material_requisition', 'sub_certificate', 'project_extract']
 
 export function ApprovalsPage() {
-  const { approvalFlows, approvalRequests, employees, setApprovalFlow, requestApproval, decideApproval } = useDataStore()
+  const { approvalFlows, approvalRequests, employees, setApprovalFlow, requestApproval, decideApproval, appUsers, currentUserId } = useDataStore()
   const cur = useCur()
+  const ownerName = useAppStore((s) => s.setup.ownerName)
   const toast = useToast()
 
   /* تحرير مسار */
@@ -526,7 +527,7 @@ export function ApprovalsPage() {
 
   const decide = (id: number, decision: 'approved' | 'rejected') => {
     try {
-      const r = decideApproval(id, decision, 'المالك', '')
+      const r = decideApproval(id, decision, appUsers.find((u) => u.id === currentUserId)?.nameAr ?? ownerName ?? 'المالك', '') // D-3: هوية المعتمِد من الجلسة
       toast.show(r.status === 'approved' ? '✅ اكتمل الاعتماد — يمكن تنفيذ الإجراء الآن' : r.status === 'rejected' ? 'رُفض الطلب' : `تمت الموافقة — بانتظار المستوى ${r.currentStep + 1}`)
     } catch (e) { toast.show((e as Error).message, 'error') }
   }

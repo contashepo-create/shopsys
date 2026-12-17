@@ -66,6 +66,7 @@ mem.clear()
 mem.set('shopsys-app', JSON.stringify({ state: { setup: { requireOpenShiftForSales: false,  done: true, countryCode: 'SA', activityId: 'butcher', vatPercent: 15, taxInclusive: true, allowNegativeTreasury: false }, license: { plan: 'pro' } }, version: 0 }))
 const repoUrl = pathToFileURL(join(root, 'src/data/repo.ts')).href
 const { useDataStore } = await import(`${repoUrl}?ulogin=1`)
+const { registerSupervisorApproval } = await import(pathToFileURL(join(root, 'src/core/supervisorApproval.ts')).href)
 const st = () => useDataStore.getState()
 st().seed([])
 /* الرصيد الافتتاحي عمل محاسبي (acc.coa.manage) لا يملكه الكاشير — يُنشأ بجلسة المالك قبل دخول الجزار */
@@ -119,6 +120,8 @@ eq(purchaseEntry.createdBy, 'أحمد الجزار', 'قيد الشراء باس
 st().postProcessing({ kind: 'butcher', sourceItemId: carcass.id, sourceQty: 10, outputs: [{ itemId: leg.id, qty: 6 }], overheadMinor: 0, wasteQty: 4 })
 // بيع وزني 2.35 كجم ثم استبدال جزء عشري 1.15 كجم بقطعة أخرى وزنها 0.9
 const legCost = st().items.find((i) => i.id === leg.id).costMinor
+/* D-3: الاسم المجرد لم يعد يكفي — يعتمد المشرف (اعتماد حيّ للجلسة والصلاحية) ثم يُختم باسمه */
+registerSupervisorApproval({ approvedBy: 'اختبار الترحيل', byUserId: null, requesterId: st().currentUserId ?? null, permId: 'sales.price.edit' })
 st().postSale({ lines: [{ itemId: leg.id, nameAr: 'فخذ', qty: 2.35, unitPriceMinor: 6000, unitCostMinor: legCost, discountPercent: 0, soldByWeight: true }], customerId: null, payment: 'cash', invoiceDiscountPercent: 0, taxPercent: 15, taxInclusive: true, treasury: '1101', priceFloorOverrideBy: 'اختبار الترحيل' })
 const sale = st().sales.at(-1)
 const exch = st().postExchange({

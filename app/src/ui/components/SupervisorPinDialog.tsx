@@ -42,11 +42,12 @@ export function useSupervisorApproval(permId: string = REFUND_APPROVE_PERM, opti
 
   const request = useCallback((onApproved: (approvedBy?: string) => void) => {
     if (!needsPin) {
-      onApproved(undefined) // مخول — يمر مباشرة، والختم باسمه
+      /* مخول — يمر مباشرة، والختم باسمه هو (D-3: الغلاف المركزي يقبل لغير المالك ختم النفس أو اعتمادًا حيًّا فقط) */
+      onApproved(activeUser?.nameAr)
       return
     }
     setPin(''); setError(''); setPending(() => onApproved)
-  }, [needsPin])
+  }, [needsPin, activeUser])
 
   const confirm = async () => {
     if (!pending || busy) return

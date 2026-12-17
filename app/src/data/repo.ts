@@ -37,7 +37,8 @@ import { createPreWipeBackup } from './preWipeBackup.ts'
 import { auditFromPatch, appendAudit, sanitizeText, validateIssue, verifyPin, isModernPinHash, hashPin, DEFAULT_OWNER_PROFILE, type OwnerProfile, type AuditEvent, type AppUser, type IssueReport, type IssueStatus } from '../core/audit.ts'
 import { userPrefsKey, type UserPreferences } from '../core/userPreferences.ts'
 import { effectivePermissionsFor, rolesWithOverrides } from '../core/permissions.ts'
-import { FINANCIAL_ACTION_PERMISSIONS, financialActionPermissionError } from '../core/actionPermissions.ts'
+import { clearSupervisorApprovals, registerSupervisorApproval, resolveApprovalArgs, type ApprovalArgsContext } from '../core/supervisorApproval.ts'
+import { ACTION_APPROVAL_FIELDS, FINANCIAL_ACTION_PERMISSIONS, financialActionPermissionError } from '../core/actionPermissions.ts'
 import { TODAY_DATED_POSTING_ACTIONS } from '../core/todayDatedPostingActions.ts'
 import { isEligibleApprover, describeShiftContext } from '../core/refundApproval.ts'
 import {
@@ -6830,8 +6831,10 @@ function assertBondAccess(state: DataState): DataState {
 
 /** حارس صلاحية موحَّد للأفعال المالية على مستوى المتجر (قرار المالك 2026-12-13).
  * يُستدعى عند **مدخل** الاستدعاء (النداء الأول) — انظر guardFinancialState. */
-function assertFinancialActionPermission(state: DataState, action: string): void {
-  if (state.currentUserId == null) return
+/* خطأ الصلاحية (null = مسموح). للفعل ذي حقول اعتماد (D-3) يكفي اعتماد مشرف حيّ مستهلَك بدل صلاحية الدور —
+   كان removeItem يُرفض مركزيًا قبل فحص الاعتماد، فمسار «مشرف يعتمد حذف كاشير» كان معطّلًا. */
+function financialActionErrorFor(state: DataState, action: string): string | null {
+  if (state.currentUserId == null) return null
   // المستخدم يُبحث في الحالة الكاملة لا في النطاق المرشَّح بالفرع النشط: فقد يعمل المستخدم
   // على فرعه الخاص بينما يختلف الفرع النشط العام (انظر project_extract_treasury_review).
   const user = state.appUsers.find((row) => row.id === state.currentUserId && row.active)
@@ -6845,15 +6848,26 @@ function assertFinancialActionPermission(state: DataState, action: string): void
   const roles = rolesWithOverrides({ ...state.roleOverrides, ...branchOverrides }, state.customRoles, activityId)
   const owned = user ? effectivePermissionsFor(user, roles) : new Set<string>()
   const error = financialActionPermissionError(action, owned)
-  if (!error) return
+  if (!error) return null
   /* سندات القبض/الصرف/التحويل: منح الخزائن الممنوحة للمستخدم صراحةً (treasuryAccess.grants) مسار تخويل بديل
      عن صلاحية الدور acc.vouchers — والتحقيق داخل الفعل يضبط الخزينة والعملية وسقف المبلغ لكل منحة.
      مستخدم غير موجود/معطّل يُرفض برسالة محددة (لا يعتمد على تحقيق داخلي). */
   if (action === 'postVoucher') {
-    if (!user) throw new Error('المستخدم غير موجود أو معطّل — سجّل الدخول مجددًا')
-    if (user.treasuryAccess?.grants?.length) return
+    if (!user) return 'المستخدم غير موجود أو معطّل — سجّل الدخول مجددًا'
+    if (user.treasuryAccess?.grants?.length) return null
   }
-  throw new Error(error)
+  return error
+}
+
+/** سياق طالب الاعتماد من الجلسة الحية: المالك (بلا مستخدم) أو مستخدم فعال بصلاحياته الفعلية. */
+function approvalContext(state: DataState): ApprovalArgsContext {
+  const user = state.currentUserId == null ? null : state.appUsers.find((row) => row.id === state.currentUserId && row.active) ?? null
+  if (!user) return { requesterId: state.currentUserId ?? null, requesterPerms: new Set<string>(), requesterName: null }
+  const company = useAppStore.getState().companySetup ?? useAppStore.getState().setup
+  const branch = getEffectiveActiveBranch(state)
+  const branchOverrides = branch ? (state.branchRoleOverrides?.[branch.id] ?? {}) : {}
+  const roles = rolesWithOverrides({ ...state.roleOverrides, ...branchOverrides }, state.customRoles, resolveBranchActivityId(branch, company.activityId))
+  return { requesterId: user.id, requesterPerms: effectivePermissionsFor(user, roles), requesterName: user.nameAr }
 }
 
 function assertQuotationAccess(state: DataState, permission = 'sales.quotation.manage'): DataState {
@@ -14631,6 +14645,7 @@ export const useRawDataStore = create<DataState>()(
       logout: () => {
         const state = get()
         const activeUser = state.appUsers.find((u) => u.id === state.currentUserId)
+        clearSupervisorApprovals() // D-3: اعتمادات هذه الجلسة لا تُورَّث للجلسة التالية
         set({
           loggedOut: true,
           auditLog: appendAudit(state.auditLog, [{ at: new Date().toISOString(), user: activeUser?.nameAr ?? 'المالك', kind: 'auth', title: `تسجيل خروج «${activeUser?.nameAr ?? 'المالك'}»` }]),
@@ -14645,7 +14660,9 @@ export const useRawDataStore = create<DataState>()(
         // 1) رقم المالك الرئيسي يعتمد دائماً
         if (state.ownerPinHash && (await verifyPin(pin, state.ownerPinHash))) {
           set({ loginGuard: EMPTY_GUARD })
-          return { approvedBy: 'المالك' }
+          /* D-3: الاسم وحده لم يعد يُقبل من المخزن لغير جلسة المالك — يُسجَّل اعتماد حيّ
+             (الطالب + الصلاحية + 120 ثانية + استخدام واحد) يتحقق منه الغلاف المركزي. */
+          return { approvedBy: registerSupervisorApproval({ approvedBy: 'المالك', byUserId: null, requesterId: state.currentUserId ?? null, permId: permId ?? null }) }
         }
         // 2) رقم مستخدم نشط مؤهل من النطاق نفسه؛ لا يُقبل اعتماد مستخدم من فرع آخر.
         const scopedState = getBranchScopedDataState(state)
@@ -14656,7 +14673,7 @@ export const useRawDataStore = create<DataState>()(
           if (!isEligibleApprover(u, perms, permId)) continue
           if (await verifyPin(pin, u.pinHash)) {
             set({ loginGuard: EMPTY_GUARD })
-            return { approvedBy: u.nameAr }
+            return { approvedBy: registerSupervisorApproval({ approvedBy: u.nameAr, byUserId: u.id, requesterId: state.currentUserId ?? null, permId: permId ?? null }) }
           }
         }
         // رفض: يسجل محاولة فاشلة (قد يقفل مؤقتاً) + حدث تدقيق
@@ -14915,6 +14932,7 @@ export const useRawDataStore = create<DataState>()(
       wipeBranchData: async (id, args) => {
         const initial = get()
         assertCanManageBranches(initial)
+        clearSupervisorApprovals() // D-3: اعتمادات معلّقة على بيانات تُصفَّر لا معنى لها
         const ownerHash = initial.ownerPinHash
         if (!ownerHash) throw new Error('يجب تعيين الرقم السري للمالك في الصلاحيات قبل تصفير فرع')
         if (typeof args?.ownerPin !== 'string' || !args.ownerPin) throw new Error('أدخل الرقم السري للمالك قبل التصفير')
@@ -22222,7 +22240,22 @@ export const useRawDataStore = create<DataState>()(
         const flows = scoped.approvalFlows.filter(f => f.action === req.action)
         if (flows.length !== 1) throw new Error('مسار الموافقات غير معرف أو غير فريد في الفرع الحالي')
         const flow = flows[0]
-        const updated = applyApprovalDecision(req, flow, decision, decidedBy, note ?? '')
+        const step = flow.steps[req.currentStep]
+        if (!step) throw new Error('مستوى الموافقة غير موجود في المسار')
+        /* D-3: هوية المعتمِد من الجلسة لا من المستدعي — كان «المالك» يُمرَّر نصًّا من الواجهة بلا أي حارس،
+           فكان أي مستخدم يعتمد طلبات سير العمل باسم المالك. القرار لصاحب الدور/الموظف المحدد في المستوى،
+           أو لمن يملك docs.approve، أو للمالك. */
+        let actor = decidedBy
+        if (state.currentUserId != null) {
+          const user = scoped.appUsers.find((u) => u.id === state.currentUserId && u.active)
+          const roles = rolesWithOverrides(scoped.roleOverrides, scoped.customRoles, appSetupForState(state).activityId)
+          const perms = user ? effectivePermissionsFor(user, roles) : new Set<string>()
+          const roleDef = roles.find((r) => r.id === user?.roleId)
+          const allowed = !!user && (user.roleId === 'owner' || perms.has('docs.approve') || step.employeeId === user.id || roleDef?.nameAr === step.roleAr)
+          if (!allowed) throw new Error('لا تملك صلاحية اعتماد هذا المستوى — القرار لصاحب الدور المحدد في المسار أو لمن يملك اعتماد المستندات أو للمالك')
+          actor = user.nameAr
+        }
+        const updated = applyApprovalDecision(req, flow, decision, actor, note ?? '')
         set({ approvalRequests: state.approvalRequests.map((r) => (r.id === requestId ? updated : r)) })
         return updated
       },
@@ -25985,9 +26018,17 @@ function guardFinancialState(state: DataState, live: () => DataState = () => sta
            قد تكون أقدم من تبديل currentUserId (جلسة جهاز على شبكة المحل، دخول/خروج)
            فيُقيَّم الحارس بمستخدم قديم — مراجعة 2026-12-15 (W-6). */
         const current = live()
-        assertFinancialActionPermission(current, action)
+        const permError = financialActionErrorFor(current, action)
+        if (permError && !(action in ACTION_APPROVAL_FIELDS)) throw new Error(permError)
+        if (!permError) assertTodayOpenForPosting(current, action)
+        /* D-3: أسماء المعتمدين في الوسائط لا تُصدَّق كنص — resolveApprovalArgs؛
+           والصلاحية الناقصة تُستكمل باعتماد حيّ مستهلَك (وليس بمجرد ذكر اسم).
+           الترتيب محفوظ: رسالة الصلاحية قبل حارس السنة لمن لا صلاحية له ولا اعتماد. */
+        const { args: safeArgs, consumedPerms } = resolveApprovalArgs(action, args, approvalContext(current))
+        const required = FINANCIAL_ACTION_PERMISSIONS[action] ?? []
+        if (permError && !consumedPerms.some((p) => p != null && required.includes(p))) throw new Error(permError)
         assertTodayOpenForPosting(current, action)
-        return (target as (...a: unknown[]) => unknown)(...args)
+        return (target as (...a: unknown[]) => unknown)(...safeArgs)
       } catch (error) {
         // عقد النداء محفوظ: الفعل async كان يرفض وعدًا، فرفض الحارس يرفض وعدًا لا يرمي متزامنًا
         // (مراجعة 2026-12-15 — وإلا تغيّر سلوك await/try لدى المستدعي)

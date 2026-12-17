@@ -163,6 +163,9 @@ export const FINANCIAL_ACTION_PERMISSIONS: Readonly<Record<string, readonly stri
   // مراجعة ممنهجة (D-3 جرد): كان فحص الصلاحية داخل postVoucher لسداد قسائم الرواتب فقط، فمرّ كاشير بلا acc.vouchers عبر الشبكة.
   postVoucher: ['acc.vouchers'],
   reverseVoucher: ['acc.vouchers'],
+  /* اعتماد البيع بخسارة على مستوى العرض (F4) كان بلا أي حارس: أي مستخدم يعتمد. نفس صلاحية تعديل السعر. */
+  approvePromotionBelowCost: ['sales.price.edit'],
+  revokePromotionBelowCost: ['sales.price.edit'],
   sellCar: ['ops.activity.use'],
   sellConsignmentCar: ['ops.activity.use'],
   sellProperty: ['ops.activity.use'],
@@ -184,6 +187,47 @@ export const FINANCIAL_ACTION_PERMISSIONS: Readonly<Record<string, readonly stri
 }
 
 /** رسالة الخطأ إن لم يملك المستخدم أيًا من صلاحيات الفعل؛ null = مسموح (المالك أو يملك صلاحية). */
+/**
+ * D-3 — حقول أسماء المعتمدين في وسائط الأفعال، ولكل حقل الصلاحيات التي يعتمدها. الغلاف المركزي
+ * (resolveApprovalArgs) يتحقق منها: جلسة المالك تقبل الاسم المجرد؛ وغيره يختم باسمه فقط إن كان يملك
+ * صلاحية الحقل، وإلا يلزم اعتماد حيّ من approveByPin (اسم + طالب + صلاحية + 120 ثانية + استخدام واحد).
+ * `keys` = خاصية داخل كائن وسيط؛ `positions` = وسيط موضعي (رقمه يبدأ من 0)؛ SELF_STAMP = ختم باسم
+ * المستخدم الحالي نفسه فقط (هوية القرار من الجلسة لا من المستدعي).
+ * أي فعل جديد يقبل اسم معتمد يجب إضافته هنا وإلا فالاسم المجرد يُقبل كما كان (فجوة) — بوابة
+ * tests/supervisor_approval_token.test.ts ترفض ذلك.
+ */
+export const SELF_STAMP = '__self__'
+const CREDIT: { keys: Readonly<Record<string, readonly string[]>> } = { keys: { creditLimitOverrideBy: ['sales.credit.override'] } }
+
+export const ACTION_APPROVAL_FIELDS: Readonly<Record<string, { keys?: Readonly<Record<string, readonly string[]>>; positions?: Readonly<Record<number, readonly string[]>> }>> = {
+  removeItem: { keys: { approvedBy: ['inv.item.delete'] } },
+  applySettlement: { keys: { approvedBy: ['inv.adjust'] } },
+  setRestaurantOrderLines: { positions: { 3: ['sales.void.override'] } },
+  waiveEmployeeDeduction: { keys: { approvedBy: ['trs.payment.approve'] } },
+  approvePromotionBelowCost: { positions: { 1: [SELF_STAMP] } },
+  postWalletService: { keys: { creditLimitOverrideBy: ['sales.credit.override'] } },
+  returnWalletService: { positions: { 2: ['sales.credit.override'] } },
+  refundLaundryOrder: { keys: { approvedBy: ['sales.credit.override'] } },
+  refundMaintenanceTicket: { keys: { approvedBy: ['sales.credit.override'] } },
+  refundTrip: { keys: { approvedBy: ['sales.credit.override'] } },
+  refundLabOrder: { keys: { approvedBy: ['sales.credit.override'] } },
+  refundClinicVisit: { keys: { approvedBy: ['sales.credit.override'] } },
+  refundRental: { keys: { approvedBy: ['sales.credit.override'] } },
+  refundProjectExtract: { keys: { approvedBy: ['sales.credit.override'] } },
+  addProjectExtract: { keys: { creditLimitOverrideBy: ['sales.credit.override'] } },
+  editProjectExtract: { keys: { creditLimitOverrideBy: ['sales.credit.override'] } },
+  editSale: { keys: { priceFloorOverrideBy: ['sales.price.edit'], creditLimitOverrideBy: ['sales.credit.override'] } },
+  postSale: { keys: { approvedBy: ['sales.credit.override', 'sales.void.override', 'sales.discount.grant'], priceFloorOverrideBy: ['sales.price.edit'], creditLimitOverrideBy: ['sales.credit.override'], expiryOverrideBy: ['sales.expiry.override'] } },
+  postSaleReturn: { keys: { approvedBy: ['sales.credit.override', 'sales.void.override'] } },
+  postExchange: { keys: { approvedBy: ['sales.credit.override', 'sales.price.edit'], priceFloorOverrideBy: ['sales.price.edit'], creditLimitOverrideBy: ['sales.credit.override'] } },
+  postPurchase: { keys: { approvedBy: ['pur.invoice.edit'] } },
+  postPurchaseReturn: { keys: { approvedBy: ['pur.invoice.edit'] } },
+  postPayroll: { keys: { deductionOverrideBy: ['trs.payment.approve'] } },
+  decideApproval: { positions: { 2: [SELF_STAMP] } },
+  addClinicVisit: CREDIT, registerLabOrder: CREDIT, openRental: CREDIT, issueRentalInvoice: CREDIT, sellCar: CREDIT,
+  sellConsignmentCar: CREDIT, deliverTicket: CREDIT, postTrip: CREDIT, updateTrip: CREDIT, settleRestaurantOrder: CREDIT, createInstallmentPlan: CREDIT,
+}
+
 export function financialActionPermissionError(action: string, effectivePermissions: ReadonlySet<string> | null): string | null {
   const required = FINANCIAL_ACTION_PERMISSIONS[action]
   if (!required || effectivePermissions === null) return null
