@@ -17,7 +17,7 @@ import { OverlayPortal } from './ui.tsx'
 import { usePrintPreview } from './printPreviewStore.ts'
 import { useAppStore } from '../../stores/app.store.ts'
 import { printHtml } from '../print/printReceipt.ts'
-import { applyPreviewScale } from '../print/previewScale.ts'
+import { applyPreviewScale, estimateA4Scale } from '../print/previewScale.ts'
 import { QuickPrintSettings } from './QuickPrintSettings.tsx'
 
 const PAPER_PX = 302 // رول 80mm عند 96dpi
@@ -39,6 +39,8 @@ export function ThermalPreview() {
   const frameRef = useRef<HTMLIFrameElement>(null)
   const [pos, setPos] = useState<{ x: number; y: number } | null>(null)
   const dragRef = useRef<{ dx: number; dy: number } | null>(null)
+  const automaticFitDone = useRef(false)
+  useEffect(() => { if (!open) automaticFitDone.current = false }, [open])
 
   useEffect(() => {
     if (!open) return
@@ -51,10 +53,20 @@ export function ThermalPreview() {
       if (!frame || mini) return
       const height = Math.max(doc.body?.scrollHeight ?? 0, doc.documentElement?.scrollHeight ?? 0)
       if (height > 0) frame.style.height = `${height}px`
+      if (!automaticFitDone.current && wide && !/@page\s*\{[^}]*\bsize\s*:\s*A5\b/i.test(handle?.html ?? '')) {
+        const body = doc.body
+        const width = body?.getBoundingClientRect().width ?? 0
+        const contentHeight = body?.getBoundingClientRect().height ?? 0
+        if (width > 0 && contentHeight > 0) {
+          automaticFitDone.current = true
+          const fitted = estimateA4Scale(width, contentHeight)
+          if (fitted !== 100) setScale(fitted)
+        }
+      }
     }
     const raf = requestAnimationFrame(resize)
     return () => cancelAnimationFrame(raf)
-  }, [html, open, mini])
+  }, [html, open, mini, wide, handle?.html, setScale])
 
   /* المعاينة الحية: أي تغيير في إعدادات الطباعة (من اللوحة السريعة هنا أو من
      قسم الطباعة الكامل) يعيد بناء HTML فوراً — بلا إغلاق ولا إعادة فتح. */
@@ -232,13 +244,13 @@ export function ThermalPreview() {
 
         <div className="px-3 py-2 text-xs" data-print-scale-controls>
           {rebuildError && <p role="alert" className="text-red-600 font-bold">تعذر تحديث المستند؛ الصورة المعروضة قديمة والطباعة موقوفة حتى تصحيح البيانات.</p>}
-          <label className="flex items-center gap-2">مقياس المحتوى <input aria-label="مقياس الطباعة" type="range" min="40" max="120" step="5" value={scale} onChange={event => setScale(Number(event.target.value))} className="flex-1" /><b>{scale}%</b></label>
+          <label className="flex items-center gap-2">مقياس المحتوى <input aria-label="مقياس الطباعة" type="range" min="40" max="120" step="5" value={scale} onChange={event => { automaticFitDone.current = true; setScale(Number(event.target.value)) }} className="flex-1" /><b>{scale}%</b></label>
           {wide && !/@page\s*\{[^}]*\bsize\s*:\s*A5\b/i.test(handle?.html ?? '') && <button type="button" className="text-sky-600 underline" onClick={() => {
             const doc = frameRef.current?.contentDocument
             const height = Math.max(doc?.body?.scrollHeight ?? 0, doc?.documentElement?.scrollHeight ?? 0)
-            if (height > 0) setScale(Math.max(40, Math.min(100, Math.floor((scale * paper * 1.25 / height) / 5) * 5)))
+            if (height > 0) { automaticFitDone.current = true; setScale(Math.max(40, Math.min(100, Math.floor((scale * paper * 1.25 / height) / 5) * 5))) }
           }}>تقدير الاحتواء في صفحة A4</button>}
-          <p className="text-slate-500">التقدير لا يضمن صفحة واحدة: راجع معاينة الطابعة وحجم الخط؛ قد يتطلب المستند الطويل ورقاً أكبر أو صفحات إضافية.</p>
+          <p className="text-slate-500">يُقدَّر احتواء المستند القصير تلقائياً عند الفتح، ويمكنك تغيير المقياس يدوياً. التقارير الطويلة تبقى متعددة الصفحات؛ راجع معاينة الطابعة وحجم الخط.</p>
         </div>
         <div className="thermal-preview-paper">
           {/* العرض نسبي حتى لا يظهر أي تمرير أفقي مهما اختلفت هوامش المتصفح */}
