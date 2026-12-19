@@ -19233,7 +19233,7 @@ export const useRawDataStore = create<DataState>()(
         if (inputVatMinor > 0) {
           const setup = useAppStore.getState().setup
           if (!resolveBusinessTax(setup.taxRegistrationStatus, setup.vatPercent).canRecoverInputTax) throw new Error('المنشأة غير مؤهلة لضريبة مدخلات قابلة للاسترداد وفق إعداداتها')
-          if (args.confirmRecoverableVat !== true || !args.taxInvoiceRef?.trim()) throw new Error('أكد أهلية خصم الضريبة وأدخل مرجع المستند الضريبي')
+          if (!args.taxInvoiceRef?.trim()) throw new Error('أدخل مرجع المستند الضريبي')
         }
         const now = custodyPostingNow(state)
         const txId = nextId(state.custodyTxs, state.idFloors?.custodyTxs ?? 0)
@@ -20614,7 +20614,7 @@ export const useRawDataStore = create<DataState>()(
         if (vatCostMinor > 0) {
           const setup = useAppStore.getState().setup
           if (!resolveBusinessTax(setup.taxRegistrationStatus, setup.vatPercent).canRecoverInputTax) throw new Error('المنشأة غير مؤهلة لضريبة مدخلات قابلة للخصم وفق إعداداتها — راجع التكلفة والضريبة غير القابلة للخصم')
-          if (args.confirmRecoverableVat !== true || !args.invoiceRef?.trim()) throw new Error('أكد أهلية خصم ضريبة المدخلات وأدخل مرجع المستند الضريبي')
+          if (!args.invoiceRef?.trim()) throw new Error('أدخل مرجع المستند الضريبي')
         }
         // مبلغ السداد صريح؛ إذا لم يصل من عميل قديم تبقى قاعدة التوافق النقدي/الآجل.
         const grossCostMinor = netCostMinor + vatCostMinor
@@ -20671,7 +20671,7 @@ export const useRawDataStore = create<DataState>()(
           ...(args.invoiceRef?.trim() ? { invoiceRef: args.invoiceRef.trim() } : {}),
           projectId: project.id, costCenterId: args.costCenterId ?? null, date: costDate, kind: resolvedKind,
           description: resolvedDescription, amountMinor: netCostMinor,
-          ...(vatCostMinor > 0 ? { vatMinor: vatCostMinor, recoverableVatConfirmed: true } : {}),
+          ...(vatCostMinor > 0 ? { vatMinor: vatCostMinor } : {}),
           grossMinor: grossCostMinor,
           ...(computedLines ? { lines: computedLines } : {}),
           treasury: custodyFile || paidCostMinor === 0 ? null : payAccount,

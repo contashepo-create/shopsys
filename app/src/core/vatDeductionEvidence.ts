@@ -131,7 +131,7 @@ function resolveEvidence(root: JournalEntry, ctx: VatEvidenceContext): { referen
     case 'project_cost': {
       const rec = sourceId == null ? undefined : ctx.projectCosts.find((r) => r.id === sourceId)
       if (!rec) return { reference: null, reasons: ['record_not_found'] }
-      // المسار يشترط تأكيد الأهلية + مرجع المستند وقت الترحيل؛ غيابهما في سجل قديم يُعلَّم ولا يُملأ
+      // مرجع المستند مطلوب وقت الترحيل؛ غيابه في سجل قديم يُعلَّم ولا يُملأ
       const reasons: VatEvidenceReason[] = []
       if (!has(rec.invoiceRef)) reasons.push('document_reference_missing')
       if (rec.supplierId == null) reasons.push('supplier_tax_number_not_captured')

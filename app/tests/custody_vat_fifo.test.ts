@@ -40,9 +40,8 @@ it('مصروف بلا ضريبة يحافظ على المعالجة القديم
 it.each([-1, 0.5, 11500, 12000, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1])('يرفض ضريبة غير صالحة %s دون كتابة', value => {
  const f = open(); const before = S(); expect(() => post(f.id, { inputVatMinor: value })).toThrow(); expect(S()).toBe(before)
 })
-it('لا يفصل ضريبة بلا تأكيد أو مرجع أو عندما تمنعها صفة المنشأة', () => {
+it('لا يفصل ضريبة بلا مرجع أو عندما تمنعها صفة المنشأة', () => {
  const f = open(); const before = S()
- expect(() => post(f.id, { confirmRecoverableVat: false })).toThrow(/أكد/)
  expect(() => post(f.id, { taxInvoiceRef: '  ' })).toThrow(/مرجع/)
  const setup = { ...useAppStore.getState().setup, taxRegistrationStatus: 'exempt' as const }; useAppStore.setState({ setup })
  expect(() => post(f.id)).toThrow(/غير مؤهلة/); expect(S()).toBe(before)

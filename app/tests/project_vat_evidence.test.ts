@@ -34,14 +34,14 @@ it('يرفض دفعة مشروع سعودية بلا واقعة ضريبية م�
 })
 
 it('يقيد فاتورة مشروع 100 زائد 15 مدخلات مع المرجع والتأكيد، ويطابق التقرير حركة الدفتر', () => {
- const p = project(), cost = S().addProjectCost(args(p.id))
- expect(cost).toMatchObject({ amountMinor: 10000, vatMinor: 1500, grossMinor: 11500, invoiceRef: 'INV-42', recoverableVatConfirmed: true })
+ const p = project(), cost = S().addProjectCost({ ...args(p.id), confirmRecoverableVat: false })
+ expect(cost).toMatchObject({ amountMinor: 10000, vatMinor: 1500, grossMinor: 11500, invoiceRef: 'INV-42' })
+ expect(cost.recoverableVatConfirmed).toBeUndefined()
  expect(S().journal.find(row => row.id === cost.journalEntryId)?.lines.map(l => [l.accountCode, l.debit, l.credit])).toEqual([['5110', 10000, 0], ['2102', 1500, 0], ['1101', 0, 11500]])
  expect(vatReport(S().journal, { from: '2026-01-01', to: '2026-12-31' })).toMatchObject({ inputVatMinor: 1500, outputVatMinor: 0, netDueMinor: -1500 })
 })
-it('يرفض خصم المدخلات بلا تأكيد أو مرجع أو أهلية، دون كتابة جزئية', () => {
+it('يرفض خصم المدخلات بلا مرجع أو عند منع الصفة الضريبية، دون كتابة جزئية', () => {
  const p = project(), base = args(p.id), before = S()
- expect(() => S().addProjectCost({ ...base, confirmRecoverableVat: false })).toThrow(/أكد/)
  expect(() => S().addProjectCost({ ...base, invoiceRef: ' ' })).toThrow(/مرجع/)
  const setup = { ...useAppStore.getState().companySetup, taxRegistrationStatus: 'exempt' as const }; useAppStore.setState({ companySetup: setup, setup })
  expect(() => S().addProjectCost(base)).toThrow(/غير مؤهلة/)

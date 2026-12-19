@@ -182,7 +182,6 @@ describe('قسم مصروفات المشروعات المستقل + قسم ال�
 
     // إثبات المستند وتأكيد أهلية الخصم قبل حفظ الفاتورة
     fireEvent.change(screen.getByPlaceholderText('مثال: INV-8821'), { target: { value: 'INV-123' } })
-    fireEvent.click(screen.getByRole('checkbox', { name: /أؤكد أهلية خصم ضريبة المدخلات/ }))
     fireEvent.click(document.querySelector('[data-save-project-expense]')!)
 
     expect(S().projectCosts.length).toBe(1)
