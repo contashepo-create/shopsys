@@ -142,7 +142,8 @@ ok('App يعيد التحقق بعد الترطيب ولا يحكم قبل ان�
   assert.match(appSrc, /reverifyActivation\(\)/, 'يستدعي الفحص عند الإقلاع')
   assert.match(appSrc, /licenseAudit\.status === 'checking'/, 'بوابة تمنع وميض شاشة القفل أثناء الفحص')
   const gateAt = appSrc.indexOf("licenseAudit.status === 'checking'")
-  const lockAt = appSrc.indexOf('if (setup.completed && lockReason)')
+  assert.match(appSrc, /if \(setup\.completed && !firstRunCommitPending && licenseAudit\.status === 'checking'\)/, 'التحقق قبل فتح البرنامج بعد تأكيد التسجيل')
+  const lockAt = appSrc.indexOf('if (setup.completed && !firstRunCommitPending && lockReason)')
   assert.ok(gateAt > -1 && lockAt > -1 && gateAt < lockAt, 'بوابة الفحص قبل قرار القفل')
 })
 
