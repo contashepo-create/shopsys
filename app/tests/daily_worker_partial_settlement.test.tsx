@@ -70,3 +70,16 @@ it('تكاليف المشروع والقيود تتبع المبلغ المصر�
   expect(() => state.settleDailyWorker(worker.id, 'invalid', 100)).toThrow()
   expect(useRawDataStore.getState().journal).toHaveLength(2)
 })
+it('ملاحظات اليوم تحفظ وتظهر في كشف العامل مع الدفعة والرصيد', () => {
+  const worker = setup(), state = useRawDataStore.getState()
+  const record = state.addDailyWorkRecord({ workerId: worker.id, projectId: null, date: '2026-01-01', days: 0.5, notes: 'دهانات الدور الأول' })
+  state.updateDailyWorkRecord(record.id, { date: record.date, days: record.days, wageMinor: record.wageMinor, notes: 'دهانات الدور الثاني' })
+  state.settleDailyWorker(worker.id, '1101', 4000)
+  render(<DailyWorkersPage />)
+  fireEvent.click(screen.getByText('كشف العمل والدفعات والطباعة'))
+  const statement = document.querySelector('[data-daily-worker-statement]')!
+  expect(statement.textContent).toContain('دهانات الدور الثاني')
+  expect(statement.textContent).toContain('دفعة لليومية')
+  expect(statement.textContent).toContain('50.00')
+  fireEvent.click(screen.getByText('طباعة الكشف'))
+})

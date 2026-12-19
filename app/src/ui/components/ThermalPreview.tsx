@@ -45,6 +45,15 @@ export function ThermalPreview() {
     const doc = frameRef.current?.contentDocument
     if (!doc) return
     doc.open(); doc.write(html); doc.close()
+    // اجعل ورقة المعاينة تتمدد داخل حوار واحد قابل للتمرير بدلاً من حصرها في شريط داخلي ضيق.
+    const frame = frameRef.current
+    const resize = () => {
+      if (!frame || mini) return
+      const height = Math.max(doc.body?.scrollHeight ?? 0, doc.documentElement?.scrollHeight ?? 0)
+      if (height > 0) frame.style.height = `${height}px`
+    }
+    const raf = requestAnimationFrame(resize)
+    return () => cancelAnimationFrame(raf)
   }, [html, open, mini])
 
   /* المعاينة الحية: أي تغيير في إعدادات الطباعة (من اللوحة السريعة هنا أو من

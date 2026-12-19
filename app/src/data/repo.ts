@@ -3446,9 +3446,9 @@ interface DataState {
   addDailyWorker: (args: { nameAr: string; phone: string; dailyWageMinor: number }) => DailyWorker
   /** §94-مراجعة-2: تعديل عامل يومية — اليومية تسري على أيام العمل القادمة (المسجلة محفوظة بأجرها وقت تسجيلها) */
   updateDailyWorker: (id: number, changes: { nameAr?: string; phone?: string; dailyWageMinor?: number; active?: boolean }) => DailyWorker
-  addDailyWorkRecord: (args: { workerId: number; projectId: number | null; date: string; days: number; wageMinor?: number }) => DailyWorkRecord
+  addDailyWorkRecord: (args: { workerId: number; projectId: number | null; date: string; days: number; wageMinor?: number; notes?: string }) => DailyWorkRecord
   /** تسوية كل يوميات عامل غير المسددة: مشاريع→5110 وتشغيل عام→5108 ← خزينة */
-  updateDailyWorkRecord: (id: number, changes: { date: string; days: number; wageMinor: number }) => DailyWorkRecord
+  updateDailyWorkRecord: (id: number, changes: { date: string; days: number; wageMinor: number; notes?: string }) => DailyWorkRecord
   settleDailyWorker: (workerId: number, treasury: string, amountMinor?: number) => { total: number; recordCount: number }
   /* ─── أوامر التعديل: أذون صرف مواد + تحصيلات FIFO + دفعات باطن + EVM + موافقات ─── */
   /** إذن صرف مواد لمشروع: خصم مخزون بالمتوسط المرجح → 5110/1103 بصارف ومستلم إلزاميين */
@@ -4510,6 +4510,7 @@ function assertSignatureDataUrl(dataUrl: string, label = 'التوقيع'): void
 /** الفرع الفعال حالياً (فرع الموظف المربوط أو الفرع الذي اختاره المالك) — null = العرض الشامل لكل الفروع */
 export function getEffectiveActiveBranch(state: DataState): Branch | null {
   const activeUser = state.appUsers.find((u) => u.id === state.currentUserId) ?? null
+  if (state.currentUserId != null && !activeUser) return null
   const linkedEmployee = activeUser?.employeeId != null
     ? state.employees.find((employee) => employee.id === activeUser.employeeId)
     : null
@@ -4524,7 +4525,9 @@ export function getEffectiveActiveBranch(state: DataState): Branch | null {
     ? assignedBranchId == null ? activeMain : assignedBranch
     : null
   if (activeUser && activeUser.roleId !== 'owner') return userBranch
-  if (state.activeBranchId == null) return null
+  // مع فرع واحد رئيسي نشط لا توجد حالة اختيار ملتبسة. لا ينطبق ذلك على
+  // منشأة متعددة الفروع أو على موظف مقيّد بفرع مفقود/معطّل.
+  if (state.activeBranchId == null) return state.branches.length === 1 ? activeMain : null
   return state.branches.find((branch) => branch.id === state.activeBranchId && branch.active) ?? null
 }
 
@@ -21892,7 +21895,7 @@ export const useRawDataStore = create<DataState>()(
         if (!(args.days > 0) || args.days > 31) throw new Error('عدد الأيام بين نصف يوم و31')
         const wage = args.wageMinor ?? Math.round(worker.dailyWageMinor * args.days)
         if (!Number.isInteger(wage) || wage <= 0) throw new Error('الأجر يجب أن يكون موجباً')
-        const rec: DailyWorkRecord = { id: nextId(state.dailyWorkRecords, state.idFloors?.dailyWorkRecords ?? 0), workerId: worker.id, projectId: args.projectId ?? null, date: args.date, days: args.days, wageMinor: wage, settled: false, settlementId: null }
+        const rec: DailyWorkRecord = { id: nextId(state.dailyWorkRecords, state.idFloors?.dailyWorkRecords ?? 0), workerId: worker.id, projectId: args.projectId ?? null, date: args.date, days: args.days, wageMinor: wage, notes: sanitizeText(args.notes ?? '', 500), settled: false, settlementId: null }
         set({ dailyWorkRecords: [...state.dailyWorkRecords, rec] })
         return rec
       },
@@ -21904,7 +21907,7 @@ export const useRawDataStore = create<DataState>()(
         if (!isValidExpiryDate(changes.date)) throw new Error('تاريخ العمل غير صحيح')
         if (!Number.isFinite(changes.days) || changes.days <= 0 || changes.days > 31) throw new Error('عدد الأيام غير صحيح')
         if (!Number.isSafeInteger(changes.wageMinor) || changes.wageMinor <= 0) throw new Error('الأجر يجب أن يكون مبلغاً موجباً صحيحاً')
-        const updated = { ...rec, date: changes.date, days: changes.days, wageMinor: changes.wageMinor }
+        const updated = { ...rec, date: changes.date, days: changes.days, wageMinor: changes.wageMinor, notes: sanitizeText(changes.notes ?? rec.notes ?? '', 500) }
         set({ dailyWorkRecords: state.dailyWorkRecords.map(r => r.id === id ? updated : r) })
         return updated
       },

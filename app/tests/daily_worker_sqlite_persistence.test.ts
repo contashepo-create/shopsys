@@ -20,7 +20,7 @@ it('دفعة جزئية تستمر بعد إغلاق SQLite وإعادة ترط�
     useAppStore.setState(s => ({ setup: { ...s.setup, allowNegativeTreasury: true } }))
     const state = useDataStore.getState()
     const worker = state.addDailyWorker({ nameAr: 'عامل اختبار', phone: '', dailyWageMinor: 18000 })
-    state.addDailyWorkRecord({ workerId: worker.id, projectId: null, date: '2026-01-01', days: 1 })
+    state.addDailyWorkRecord({ workerId: worker.id, projectId: null, date: '2026-01-01', days: 1, notes: 'تركيب أرضيات' })
     state.settleDailyWorker(worker.id, '1101', 4000)
     await flushPendingDesktopSnapshots()
     db.close(); open = false
@@ -30,6 +30,7 @@ it('دفعة جزئية تستمر بعد إغلاق SQLite وإعادة ترط�
     await Promise.all([app.useAppStore.persist.rehydrate(), data.useDataStore.persist.rehydrate()])
     const loaded = data.useDataStore.getState()
     expect(loaded.dailyWorkRecords[0].payments?.[0].amountMinor).toBe(4000)
+    expect(loaded.dailyWorkRecords[0].notes).toBe('تركيب أرضيات')
     expect(loaded.journal.some(j => j.id === loaded.dailyWorkRecords[0].payments?.[0].entryId)).toBe(true)
     expect(loaded.settleDailyWorker(worker.id, '1101').total).toBe(14000)
     const restartedStorage = await import('../src/data/persistentStorage.ts')

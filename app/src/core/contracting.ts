@@ -1751,6 +1751,7 @@ export interface DailyWorkRecord {
   date: string
   days: number // يوم أو نصف يوم (0.5)
   wageMinor: Minor // أجر هذا السجل = days × اليومية (قابل للتعديل)
+  notes?: string // بيان العمل، اختياري للسجلات السابقة
   settled: boolean
   settlementId: number | null
   payments?: { entryId: number; amountMinor: Minor }[] // تخصيصات الدفعات؛ السجل القديم المسدد بلا تخصيصات يبقى مسدداً
