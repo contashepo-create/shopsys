@@ -5,9 +5,9 @@ const original = useRawDataStore.getState(), app = useAppStore.getState()
 const main = { id: 1, nameAr: 'الرئيسي', isMain: true, warehouseId: 1, treasuryCode: '1101', active: true, customModulesMode: 'all', enabledModules: [] } as const
 const other = { ...main, id: 2, nameAr: 'الفرعي', isMain: false, treasuryCode: '1102' }
 afterEach(() => { useRawDataStore.setState(original); useAppStore.setState(app) })
-it('الفرع الرئيسي الوحيد يحدد تلقائياً للمالك ويُسجّل سند الصرف عليه', () => {
+it('اختيار الفرع الرئيسي صراحة يسمح بسند الصرف ويختم القيد', () => {
   useAppStore.setState({ setup: { ...app.setup, allowNegativeTreasury: true }, fiscalYears: [] })
-  useRawDataStore.setState({ ...original, branches: [main] as never, activeBranchId: null, currentUserId: null, journal: [], vouchers: [] })
+  useRawDataStore.setState({ ...original, branches: [main] as never, activeBranchId: 1, currentUserId: null, journal: [], vouchers: [] })
   const state = useRawDataStore.getState()
   expect(getEffectiveActiveBranch(state)?.id).toBe(1)
   const voucher = state.postVoucher({ kind: 'payment', treasury: '1101', counterAccountCode: '5108', amountMinor: 100, description: 'مصروف' })

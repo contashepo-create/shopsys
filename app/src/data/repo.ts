@@ -4510,7 +4510,6 @@ function assertSignatureDataUrl(dataUrl: string, label = 'التوقيع'): void
 /** الفرع الفعال حالياً (فرع الموظف المربوط أو الفرع الذي اختاره المالك) — null = العرض الشامل لكل الفروع */
 export function getEffectiveActiveBranch(state: DataState): Branch | null {
   const activeUser = state.appUsers.find((u) => u.id === state.currentUserId) ?? null
-  if (state.currentUserId != null && !activeUser) return null
   const linkedEmployee = activeUser?.employeeId != null
     ? state.employees.find((employee) => employee.id === activeUser.employeeId)
     : null
@@ -4525,9 +4524,7 @@ export function getEffectiveActiveBranch(state: DataState): Branch | null {
     ? assignedBranchId == null ? activeMain : assignedBranch
     : null
   if (activeUser && activeUser.roleId !== 'owner') return userBranch
-  // مع فرع واحد رئيسي نشط لا توجد حالة اختيار ملتبسة. لا ينطبق ذلك على
-  // منشأة متعددة الفروع أو على موظف مقيّد بفرع مفقود/معطّل.
-  if (state.activeBranchId == null) return state.branches.length === 1 ? activeMain : null
+  if (state.activeBranchId == null) return null
   return state.branches.find((branch) => branch.id === state.activeBranchId && branch.active) ?? null
 }
 
