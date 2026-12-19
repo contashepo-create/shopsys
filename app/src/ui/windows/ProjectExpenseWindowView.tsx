@@ -59,6 +59,7 @@ export function ProjectExpenseWindowView() {
     projects, suppliers, boqItems, costCenters, projectExpenseCategories,
     addProjectExpenseCategory, getProjectProfit, getProjectBudgetVariance,
   } = useDataStore()
+  const [advanced, setAdvanced] = useState(false)
   const [checksOpen, setChecksOpen] = useState(false)
   const posting = useRef(false)
   const requiresReview = useRef(false)
@@ -302,6 +303,11 @@ export function ProjectExpenseWindowView() {
 
   return (
     <div className="space-y-4 p-5" data-window-view="project-expense" data-project-expense-window>
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-slate-50 p-3 dark:bg-slate-800/50">
+        <div><b>{advanced ? 'إدخال متقدم' : 'إدخال مبسط'}</b><p className="text-xs text-slate-500">اختر المشروع، أدخل البنود، ثم حدد المبلغ المدفوع والضريبة عند الحاجة.</p></div>
+        <button type="button" aria-pressed={advanced} data-expense-advanced-toggle onClick={() => setAdvanced((value) => !value)} className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-bold">{advanced ? 'العودة للمبسط' : 'خيارات متقدمة'}</button>
+      </div>
+      {!advanced && (costCenterId != null || generalNotes.trim() || lines.some((line) => line.boqItemId)) && <p className="text-xs text-amber-700">توجد خيارات متقدمة مدخلة وستبقى محفوظة عند الترحيل؛ افتح الخيارات المتقدمة لمراجعتها.</p>}
       {/* حقول علوية واسعة: المشروع والمورد — بلا خنق للأسماء الطويلة */}
       <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
         <Field label="المشروع المحمَّل عليه المصروف *">
@@ -363,8 +369,8 @@ export function ProjectExpenseWindowView() {
       </div>
 
       {selectedProject && !selectedProjectProfit && <p role="alert" className="text-amber-700">يلزم مراجعة المستخلصات وتكاليف المشروع ومرتجعات الشراء وتوزيع الرواتب وقيودها قبل عرض ربحية المشروع.</p>}
-      {selectedProject && selectedProjectProfit && <p className="text-amber-700 text-xs">الربحية تشمل توزيعات القسائم المثبتة فقط؛ لا تشمل المسير المجمّع أو القسائم بلا توزيع.</p>}
-      {selectedProject && selectedProjectProfit && (
+      {advanced && selectedProject && selectedProjectProfit && <p className="text-amber-700 text-xs">الربحية تشمل توزيعات القسائم المثبتة فقط؛ لا تشمل المسير المجمّع أو القسائم بلا توزيع.</p>}
+      {advanced && selectedProject && selectedProjectProfit && (
         <div className="grid grid-cols-2 gap-2 rounded-xl border border-orange-500/25 bg-orange-500/5 p-3 text-center text-[12px] sm:grid-cols-4" data-expense-project-summary>
           <div><span className="block text-[10.5px] text-slate-500">قيمة العقد</span><b>{fmt(selectedProject.contractValueMinor)} {cur.symbol}</b></div>
           <div><span className="block text-[10.5px] text-slate-500">المستخلصات{selectedProjectProfit.additionalSalesCount > 0 ? ' + فواتير إضافية' : ' الصادرة'} ({completionPct}٪ منجز)</span><b className="text-emerald-600">{fmt(selectedProjectProfit.extractedMinor + selectedProjectProfit.additionalRevenueMinor)} {cur.symbol}</b></div>
@@ -400,7 +406,7 @@ export function ProjectExpenseWindowView() {
         </div>
       </div>
 
-      <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+      <div className={advanced ? "grid grid-cols-1 gap-3 md:grid-cols-2" : "hidden"} data-expense-advanced-fields>
         <Field label="مركز التكلفة العام (اختياري)">
           <select value={costCenterId ?? ''} onChange={(e) => { setCostCenterId(e.target.value ? Number(e.target.value) : null); touch() }} className={inputCls}>
             <option value="">بدون مركز عام</option>
@@ -428,7 +434,7 @@ export function ProjectExpenseWindowView() {
               <th className="p-2 text-right font-bold">#</th>
               <th className="min-w-[220px] p-2 text-right font-bold">بيان البند *</th>
               <th className="min-w-[230px] p-2 text-right font-bold">التصنيف — اختر أو أنشئ من «أخرى…»</th>
-              {projectBoq.length > 0 && <th className="min-w-[140px] p-2 text-right font-bold">بند BOQ (اختياري)</th>}
+              {advanced && projectBoq.length > 0 && <th className="min-w-[140px] p-2 text-right font-bold">بند BOQ (اختياري)</th>}
               <th className="w-24 p-2 text-center font-bold">الكمية</th>
               <th className="w-32 p-2 text-center font-bold">السعر *</th>
               <th className="p-2 text-left font-bold">القيمة</th>
@@ -487,7 +493,7 @@ export function ProjectExpenseWindowView() {
                     </div>
                   )}
                 </td>
-                {projectBoq.length > 0 && (
+                {advanced && projectBoq.length > 0 && (
                   <td className="p-2">
                     <select value={draft.boqItemId} onChange={(e) => updateLine(draft.id, { boqItemId: e.target.value })} className={inputCls}>
                       <option value="">— عام —</option>

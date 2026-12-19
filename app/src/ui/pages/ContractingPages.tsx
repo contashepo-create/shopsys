@@ -223,6 +223,7 @@ export function ProjectsPage() {
     } finally { projectDeletionPending.current = false; setDeletingProject(false) }
   }
   const [open, setOpen] = useState(false)
+  const [projectAdvanced, setProjectAdvanced] = useState(false)
   const [nameAr, setNameAr] = useState('')
   const [clientName, setClientName] = useState('')
   const [clientId, setClientId] = useState('') // يحدد صاحب ذمم مستخلصات المشروع
@@ -316,6 +317,7 @@ export function ProjectsPage() {
       setContractType(d.contractType === 'unit_rate' || d.contractType === 'lump_sum' || d.contractType === 'cost_plus' ? d.contractType : ''); setQuantityTolerance(typeof d.quantityTolerance === 'string' ? d.quantityTolerance : '0')
       setCostPlusMargins({ ...emptyCostPlusMarginInputs(), ...(d.costPlusMargins && typeof d.costPlusMargins === 'object' ? d.costPlusMargins : {}) }); setCostPlusCeiling(typeof d.costPlusCeiling === 'string' ? d.costPlusCeiling : '')
       setValueMode(d.valueMode ?? 'boq'); setBoqDraft(d.boqDraft?.length ? d.boqDraft : [emptyBoqLine()]); setBoqSections(Array.isArray(d.boqSections) ? d.boqSections : []); setCollapsedSections([]); setDeletingSection(null)
+      setProjectAdvanced(true)
       setOpen(true)
       toast.show('استُعيدت مسودة المشروع — أكمل وأنشئه ✓')
     } catch { toast.show('تعذر قراءة المسودة المحفوظة', 'error') }
@@ -992,36 +994,48 @@ export function ProjectsPage() {
               <Field label="اسم المشروع *" icon={<Hammer size={11} />}>
                 <input value={nameAr} onChange={(e) => setNameAr(e.target.value)} className={inputCls} placeholder="فيلا الشيخ زايد…" />
               </Field>
+              <div hidden={!projectAdvanced}>
               <Field label="رقم العقد الرسمي">
                 <input value={contractNumber} onChange={(e) => setContractNumber(e.target.value)} className={inputCls} dir="ltr" placeholder="CT-2026-014" />
               </Field>
+              </div>
               <Field label="محتجز ضمان الأعمال ٪" hint="يُخصم من كل مستخلص ويُفرج عنه عند التسليم">
                 <input value={retention} onChange={(e) => setRetention(e.target.value)} inputMode="decimal" className={inputCls} />
               </Field>
               <Field label="تاريخ البدء">
                 <input type="date" value={startDate} onChange={(e) => setStartDate(e.target.value)} className={inputCls} dir="ltr" />
               </Field>
+              <div hidden={!projectAdvanced}>
               <Field label="التسليم المتوقع">
                 <input type="date" value={expectedEnd} onChange={(e) => setExpectedEnd(e.target.value)} className={inputCls} dir="ltr" />
               </Field>
+              </div>
               <Field label="العميل / الجهة المالكة">
                 <div id="project-client-field" className="invoice-doc-infield flex gap-1">
                   <input className={inputCls} value={clientName} onChange={(e) => setClientName(e.target.value)} placeholder="اسم الجهة" aria-label="اسم العميل" />
                   <CustomerQuickPicker parties={customers} value={clientId ? Number(clientId) : 0} onChange={(id) => { setClientId(id ? String(id) : ''); const c = useDataStore.getState().customers.find((x) => x.id === id); if (c && !clientName.trim()) setClientName(c.nameAr) }} cashLabel="بلا ربط" label="بحث العميل" cashValue={0} />
                 </div>
               </Field>
+              <div hidden={!projectAdvanced}>
               <Field label="مدير المشروع" hint="من سجل الموظفين">
                 <PartyQuickPicker parties={employees.filter((employee) => employee.active)} value={managerId ? Number(managerId) : 0} onChange={(id) => setManagerId(id ? String(id) : '')} cashLabel="لاحقاً" label="بحث مدير المشروع" cashValue={0} />
               </Field>
+              </div>
+              <div hidden={!projectAdvanced}>
               <Field label="موقع التنفيذ">
                 <input value={location} onChange={(e) => setLocation(e.target.value)} className={inputCls} placeholder="المنصورة — حي الجامعة" />
               </Field>
+              </div>
+              <div hidden={!projectAdvanced}>
               <Field label="وسوم (افصل بـ ،)">
                 <input value={tags} onChange={(e) => setTags(e.target.value)} className={inputCls} placeholder="حكومي، تشطيبات" />
               </Field>
+              </div>
+              <div hidden={!projectAdvanced}>
               <Field label="ملاحظات العقد">
                 <input value={notes} onChange={(e) => setNotes(e.target.value)} className={inputCls} />
               </Field>
+              </div>
             </>
           }
           partyMeta={
@@ -1036,6 +1050,11 @@ export function ProjectsPage() {
           }
         >
           <section className="invoice-shell invoice-reference-shell overflow-visible rounded-b-2xl border-x border-b border-slate-300 bg-white shadow-lg dark:border-slate-700 dark:bg-card-dark" data-project-boq>
+            <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-50 p-3 dark:bg-slate-800/50">
+              <div><b>{projectAdvanced ? 'مشروع — إدخال متقدم' : 'مشروع — إدخال مبسط'}</b><p className="text-xs text-slate-500">أدخل اسم المشروع والعميل والبنود؛ راجع المحتجز وضريبة قيمة العقد قبل الحفظ.</p></div>
+              <button type="button" data-project-advanced-toggle aria-pressed={projectAdvanced} onClick={() => setProjectAdvanced((value) => !value)} className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-bold">{projectAdvanced ? 'العودة للمبسط' : 'خيارات متقدمة'}</button>
+            </div>
+            {!projectAdvanced && (recognition || contractType || contractNumber || location || expectedEnd || managerId || tags || notes || boqSections.length > 0 || boqDraft.some(line => line.code.trim() || line.estCost.trim())) && <p className="px-3 text-xs text-amber-700">توجد تفاصيل متقدمة مدخلة وستبقى محفوظة؛ افتح الخيارات المتقدمة لمراجعتها.</p>}
             <div className="invoice-lines-panel min-w-0 overflow-visible border-b border-slate-200 bg-white dark:border-slate-700 dark:bg-card-dark">
               <div className="invoice-lines-toolbar flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 bg-gradient-to-l from-emerald-500/10 to-transparent p-3 dark:border-slate-700">
                 <div className="invoice-lines-toolbar-title"><b>قيمة العقد وجدول الكميات (BOQ)</b><small>كل بند: كود ووصف ووحدة وكمية وسعر — قيمة العقد تُحسب تلقائياً</small></div>
@@ -1060,24 +1079,32 @@ export function ProjectsPage() {
                   </select>
                   {contractVatInclusive !== '' && <small className="block text-[11px] text-emerald-700" data-project-contract-net-preview>الصافي المخزَّن بعد فك {contractVatInclusive}٪: {fmt(effectiveContractMinor)} {cur.symbol}</small>}
                 </Field>
+                <div hidden={!projectAdvanced}>
                 <Field label="أساس الاعتراف بالإيراد (IFRS 15)" hint="يُحدد من العقد — يُحجب مركز العقد إن تُرك بلا تحديد">
                   <select aria-label="أساس الاعتراف بالإيراد" data-project-revenue-recognition className={inputCls} value={recognition} onChange={(e) => setRecognition(e.target.value as '' | RevenueRecognitionBasis)}>
                     <option value="">غير محدد — راجع العقد</option>
                     {(Object.keys(REVENUE_RECOGNITION_LABELS) as RevenueRecognitionBasis[]).map((key) => <option key={key} value={key}>{REVENUE_RECOGNITION_LABELS[key]}</option>)}
                   </select>
                 </Field>
+                </div>
+                <div hidden={!projectAdvanced}>
                 <Field label="دليل الأساس من العقد" hint="بند/طبيعة الأعمال — مطلوب عند اختيار الأساس">
                   <input aria-label="دليل أساس الاعتراف" data-project-revenue-recognition-evidence className={inputCls} maxLength={REVENUE_RECOGNITION_EVIDENCE_MAX} value={recognitionEvidence} onChange={(e) => setRecognitionEvidence(e.target.value)} placeholder={recognition ? 'مثال: البند 4 — إنشاء على أرض العميل' : 'اختر الأساس أولاً'} />
                 </Field>
+                </div>
+                <div hidden={!projectAdvanced}>
                 <Field label="نوع العقد" hint="قياسي: إعادة قياس بالكميات · مقطوعية: نسبة إنجاز فقط · تكلفة + هامش: من تكاليف المشروع المؤهلة بهامش كل فئة">
                   <select aria-label="نوع العقد" data-project-contract-type className={inputCls} value={contractType} onChange={(e) => setContractType(e.target.value as '' | ContractType)}>
                     <option value="">قياسي (إعادة قياس) — الافتراضي</option>
                     {(Object.keys(CONTRACT_TYPE_LABELS) as ContractType[]).map((key) => <option key={key} value={key}>{CONTRACT_TYPE_LABELS[key]}</option>)}
                   </select>
                 </Field>
+                </div>
+                <div hidden={!projectAdvanced}>
                 <Field label="هامش تجاوز الكميات ٪ (قياسي)" hint={`كميات العقد تقديرية؛ يُستخلص الزائد حتى هذا الهامش دون أمر تغيير (0–${QUANTITY_TOLERANCE_MAX_PERCENT}٪)`}>
                   <input aria-label="هامش تجاوز الكميات" data-project-quantity-tolerance className={inputCls} type="number" min={0} max={QUANTITY_TOLERANCE_MAX_PERCENT} disabled={contractType === 'lump_sum' || contractType === 'cost_plus'} value={contractType === 'lump_sum' || contractType === 'cost_plus' ? '0' : quantityTolerance} onChange={(e) => setQuantityTolerance(e.target.value)} />
                 </Field>
+                </div>
               </div>
               {contractType === 'cost_plus' && (
                 <CostPlusContractFields anchorPrefix="project" margins={costPlusMargins} onMargin={(kind, value) => setCostPlusMargins((prev) => ({ ...prev, [kind]: value }))} ceiling={costPlusCeiling} onCeiling={setCostPlusCeiling} currencySymbol={cur.symbol} inputCls={inputCls} />
@@ -1091,8 +1118,8 @@ export function ProjectsPage() {
               ) : (
                 <div className="space-y-2 p-3 min-h-0 flex flex-col">
                   <div className="flex flex-wrap gap-2">
-                    <Btn variant="ghost" onClick={() => { const id = crypto.randomUUID(); setBoqSections(prev => [...prev, { id, nameAr: '' }]); setBoqDraft(prev => [...prev, emptyBoqLine(id)]) }}>+ عنوان قسم</Btn>
-                    <span className="text-xs text-slate-500">القسم للتنظيم فقط ولا يدخل في قيمة العقد</span>
+                    <div hidden={!projectAdvanced}><Btn variant="ghost" onClick={() => { const id = crypto.randomUUID(); setBoqSections(prev => [...prev, { id, nameAr: '' }]); setBoqDraft(prev => [...prev, emptyBoqLine(id)]) }}>+ عنوان قسم</Btn>
+                    <span className="text-xs text-slate-500">القسم للتنظيم فقط ولا يدخل في قيمة العقد</span></div>
                   </div>
                   <div className="project-boq-scroll space-y-3" data-project-boq-scroll tabIndex={0} aria-label="بنود جدول كميات المشروع">
                     {[{ id: null as string | null, nameAr: 'بنود غير مصنفة' }, ...boqSections].map(section => {
@@ -1112,13 +1139,13 @@ export function ProjectsPage() {
                         {!isCollapsed && <>
                           {sectionRows.map(({ line: l, index: i }) => (
                     <div key={i} data-project-boq-line className="grid grid-cols-2 sm:grid-cols-7 gap-2 items-end p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-700">
-                      <Field label="كود البند"><input value={l.code} onChange={(e) => patchBoqLine(i, { code: e.target.value })} className={inputCls} dir="ltr" placeholder={String(i + 1)} /></Field>
+                      <div hidden={!projectAdvanced}><Field label="كود البند"><input value={l.code} onChange={(e) => patchBoqLine(i, { code: e.target.value })} className={inputCls} dir="ltr" placeholder={String(i + 1)} /></Field></div>
                       <div className="col-span-2"><Field label="وصف البند *"><input id={i === 0 ? 'project-first-boq-line' : undefined} value={l.descriptionAr} onChange={(e) => patchBoqLine(i, { descriptionAr: e.target.value })} className={inputCls} placeholder="أعمال حفر وردم…" /></Field></div>
                       <Field label="الوحدة *"><input value={l.unit} onChange={(e) => patchBoqLine(i, { unit: e.target.value })} className={inputCls} placeholder="م2 / م3 / طن" /></Field>
                       <Field label="الكمية *"><input value={l.qty} onChange={(e) => patchBoqLine(i, { qty: e.target.value })} inputMode="decimal" className={inputCls} dir="ltr" /></Field>
                       <Field label={`سعر الوحدة (${cur.symbol}) *`}><input value={l.unitPrice} onChange={(e) => patchBoqLine(i, { unitPrice: e.target.value })} inputMode="decimal" className={inputCls} dir="ltr" /></Field>
                       <div className="flex items-center gap-1.5">
-                        <div className="flex-1 min-w-0">
+                        <div className="flex-1 min-w-0" hidden={!projectAdvanced}>
                           <Field label="تكلفة تقديرية/وحدة" hint="">
                             <input value={l.estCost} onChange={(e) => patchBoqLine(i, { estCost: e.target.value })} inputMode="decimal" className={inputCls} dir="ltr" placeholder="اختياري" />
                           </Field>
@@ -1389,7 +1416,7 @@ export function ProjectsPage() {
           <Btn variant="ghost" onClick={() => navigate('/contracting/expenses')} data-nav-project-expenses>
             <Hammer className="w-4 h-4 text-rose-600" /> قسم مصروفات المشروعات
           </Btn>
-          <Btn onClick={() => setOpen(true)}><Plus className="w-4 h-4" /> مشروع جديد</Btn>
+          <Btn onClick={() => { setProjectAdvanced(false); setOpen(true) }}><Plus className="w-4 h-4" /> مشروع جديد</Btn>
         </div>
       </div>
 

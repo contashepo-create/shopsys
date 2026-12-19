@@ -807,6 +807,7 @@ export function DailyWorkersPage() {
   const [recProject, setRecProject] = useState<number | ''>('')
   const [recDate, setRecDate] = useState(todayLocalIso())
   const [recDays, setRecDays] = useState('1')
+  const [recWage, setRecWage] = useState('')
 
   const [settleTreasury, setSettleTreasury] = useState('1101')
 
@@ -824,7 +825,7 @@ export function DailyWorkersPage() {
     if (recFor == null) return
     try {
       // المشروع اختياري (أمر التعديل): بلا مشروع = عمالة تشغيل عام → مصروف عمومي 5108
-      const r = addDailyWorkRecord({ workerId: recFor, projectId: recProject === '' ? null : (recProject as number), date: recDate, days: Number(recDays) || 0 })
+      const r = addDailyWorkRecord({ workerId: recFor, projectId: recProject === '' ? null : (recProject as number), date: recDate, days: Number(recDays) || 0, ...(recWage.trim() ? { wageMinor: toMinor(recWage, cur.decimals) } : {}) })
       toast.show(`سُجل ${r.days} يوم عمل بأجر ${fmt(r.wageMinor)}${r.projectId == null ? ' — تشغيل عام' : ''} ✅`)
       setRecFor(null)
     } catch (e) { toast.show((e as Error).message, 'error') }
@@ -876,7 +877,7 @@ export function DailyWorkersPage() {
                   </div>
                 )}
                 <div className="flex gap-2">
-                  <Btn variant="soft" onClick={() => { setRecFor(w.id); setRecProject('') }} className="flex-1 !text-[12px]">+ يوم عمل</Btn>
+                  <Btn variant="soft" onClick={() => { setRecFor(w.id); setRecProject(''); setRecDays('1'); setRecWage(''); setRecDate(todayLocalIso()) }} className="flex-1 !text-[12px]">+ يوم عمل</Btn>
                   <Btn onClick={() => doSettle(w.id)} disabled={due <= 0} className="flex-1 !text-[12px]">تسوية {due > 0 && fmt(due)}</Btn>
                   <button onClick={() => openWorkerEdit(w)} data-dw-edit title="تعديل بيانات العامل وأجره — الأجر يسري على الأيام القادمة" className="p-2 rounded-lg text-slate-400 hover:text-sky-600 hover:bg-sky-500/10 transition-all"><Pencil size={15} /></button>
                 </div>
@@ -910,6 +911,10 @@ export function DailyWorkersPage() {
             <Field label="التاريخ"><input type="date" value={recDate} onChange={(e) => setRecDate(e.target.value)} className={inputCls} /></Field>
             <Field label="عدد الأيام" hint="نصف يوم = 0.5"><input value={recDays} onChange={(e) => setRecDays(e.target.value)} inputMode="decimal" className={inputCls} /></Field>
           </div>
+          <Field label={`أجر هذا السجل (${cur.symbol}) — اختياري`} hint="اتركه فارغاً لحساب الأجر تلقائياً من عدد الأيام واليومية؛ أو اكتب الأجر المتفق عليه لهذا السجل فقط.">
+            <input aria-label="أجر سجل العمل" value={recWage} onChange={(e) => setRecWage(e.target.value)} inputMode="decimal" className={inputCls} placeholder="يُحسب تلقائياً" />
+          </Field>
+          {recFor != null && !recWage.trim() && <p className="text-xs text-slate-500">الأجر المحسوب: {fmt(Number.isFinite(Number(recDays)) && Number(recDays) >= 0 && Number(recDays) <= 31 ? Math.round((dailyWorkers.find(w => w.id === recFor)?.dailyWageMinor ?? 0) * Number(recDays)) : 0)}</p>}
           <DocOutcome>الأثر: <b>لا قيد</b> لحظة تسجيل اليوم — يتراكم على العامل؛ وعند تسوية أيامه يُقيَّد <b>5110 تكلفة تنفيذ المشاريع</b> بما ارتبط بمشروع و<b>5108 مصروفات عمومية</b> بما كان تشغيلاً عاماً، مقابل <b>الخزينة</b> دائناً.</DocOutcome>
           <Btn onClick={saveRecord} shortcut="F9" className="w-full">تسجيل</Btn>
         </div>
