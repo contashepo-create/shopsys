@@ -19,6 +19,7 @@ import { useAppStore } from '../../stores/app.store.ts'
 import { printHtml } from '../print/printReceipt.ts'
 import { applyPreviewScale, estimateA4Scale } from '../print/previewScale.ts'
 import { QuickPrintSettings } from './QuickPrintSettings.tsx'
+import { ReportQuickPrintSettings } from './ReportQuickPrintSettings.tsx'
 
 const PAPER_PX = 302 // رول 80mm عند 96dpi
 const PAPER_58_PX = 220 // رول 58mm
@@ -120,7 +121,7 @@ export function ThermalPreview() {
        لو بدّله المستخدم والمعاينة مفتوحة (أو من قسم الطباعة والمصغّرة معلقة)
        ننفّذ القيمة الجديدة */
     /* fromPreview: هذا هو زر الطباعة داخل نافذة المعاينة نفسها — لا تفتح معاينة ثانية */
-    printHtml(applyPreviewScale(current.html, scale), { silent: useAppStore.getState().receipt.silentPrint ?? false, fromPreview: true })
+    printHtml(applyPreviewScale(current.html, scale), { silent: current.settingsKind === 'report' ? false : useAppStore.getState().receipt.silentPrint ?? false, fromPreview: true })
     closePreview()
   }, [closePreview, scale])
 
@@ -219,7 +220,7 @@ export function ThermalPreview() {
         <header onPointerDown={startDrag} data-thermal-drag>
           <span className="thermal-grip" aria-hidden="true"><GripVertical size={13} /></span>
           <b><Printer size={13} /> {title}</b>
-          <small>{wide ? 'فاتورة كبيرة — اسحب النافذة بحرية' : `رول ${receipt.paperWidth}mm — اسحب النافذة بحرية`}</small>
+          <small>{handle?.settingsKind === 'report' ? 'تقرير — اسحب النافذة بحرية' : wide ? 'فاتورة كبيرة — اسحب النافذة بحرية' : `رول ${receipt.paperWidth}mm — اسحب النافذة بحرية`}</small>
           <button type="button" onClick={closePreview} aria-label="إغلاق المعاينة"><X size={13} /></button>
         </header>
 
@@ -230,7 +231,7 @@ export function ThermalPreview() {
               <button type="button" onClick={() => setQuickOpen(false)} aria-label="إغلاق الإعدادات السريعة"><X size={12} /></button>
             </div>
             {/* نفس لوحة الإعدادات السريعة المشتركة (نافذة الفاتورة المنبثقة تستعملها أيضاً) */}
-            <QuickPrintSettings wide={wide} />
+            {handle?.settingsKind === 'report' ? <ReportQuickPrintSettings /> : <QuickPrintSettings wide={wide} />}
             <button
               type="button"
               className="thermal-preview-quick-extra"

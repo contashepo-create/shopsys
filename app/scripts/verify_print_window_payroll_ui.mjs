@@ -72,7 +72,7 @@ const css = read('index.css')
   assert.ok(/setMini\(true\); nav\('\/settings\/printing'\)/.test(preview), 'الإعدادات الإضافية لا تصغّر المعاينة وتفتح قسم الطباعة')
   assert.ok(/data-thermal-mini/.test(preview) && /data-thermal-expand/.test(preview), 'لا وضع مصغّر حي أسفل الشاشة')
   assert.ok(/receipt === receiptRef\.current\) return/.test(preview) && /refresh\(\)/.test(preview), 'المعاينة لا تتحدث فورياً مع إعدادات الطباعة')
-  assert.ok(/silent: useAppStore\.getState\(\)\.receipt\.silentPrint \?\? false/.test(preview), 'الطباعة من المعاينة لا تقرأ مفتاح الصامتة لحظة الطباعة')
+  assert.ok(/current\.settingsKind === 'report' \? false : useAppStore\.getState\(\)\.receipt\.silentPrint \?\? false/.test(preview), 'الفاتورة لا تقرأ الصامتة لحظة الطباعة أو التقرير يرث إعدادها')
   /* الوضع المصغّر لا يختطق لوحة المفاتيح (المستخدم يعمل في قسم الطباعة)،
      وحقول الإدخال لا تُفجّر الطباعة بEnter */
   assert.ok(/if \(!open \|\| mini\) return/.test(preview), 'المعاينة المصغّرة تختطف لوحة مفاتيح قسم الطباعة')

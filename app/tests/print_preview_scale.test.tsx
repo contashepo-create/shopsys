@@ -61,3 +61,20 @@ it('يبدأ تقدير A4 تلقائياً ويحترم تعديل المستخ
    await waitFor(() => expect((screen.getByLabelText('مقياس الطباعة') as HTMLInputElement).value).toBe('100'))
  } finally { measure.mockRestore() }
 })
+it('إعدادات التقرير السريعة تغيّر التقارير فقط ولا ترث الطباعة الصامتة للفاتورة', async () => {
+ const { useAppStore } = await import('../src/stores/app.store.ts')
+ const initial = useAppStore.getState()
+ try {
+  initial.updateReceipt({ silentPrint: true, accentColor: '#112233' })
+  render(<MemoryRouter><ThermalPreview /></MemoryRouter>)
+  act(() => usePrintPreview.getState().openPreview({ html: '<html><body>تقرير</body></html>', wide: true, settingsKind: 'report', rebuild: () => `<html><body>${useAppStore.getState().reportPrint.accentColor}</body></html>` }))
+  fireEvent.click(document.querySelector('[data-thermal-settings]')!)
+  expect(document.querySelector('[data-report-quick-settings]')).toBeTruthy()
+  fireEvent.change(screen.getByLabelText('لون التقرير'), { target: { value: '#abcdef' } })
+  expect(useAppStore.getState().reportPrint.accentColor).toBe('#abcdef')
+  expect(useAppStore.getState().receipt.accentColor).toBe('#112233')
+  await waitFor(() => expect(usePrintPreview.getState().handle?.html).toContain('#abcdef'))
+  fireEvent.click(document.querySelector('[data-thermal-print]')!)
+  expect(print.mock.calls.at(-1)?.[1]).toMatchObject({ silent: false, fromPreview: true })
+ } finally { useAppStore.setState(initial) }
+})

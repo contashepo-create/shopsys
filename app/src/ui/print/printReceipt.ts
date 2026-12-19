@@ -266,6 +266,7 @@ export function printHtml(
     openPrintPreview({
       html,
       wide: true,
+      ...(html.includes('class="rp-body"') && rebuildShell ? { settingsKind: 'report' as const } : {}),
       title: explicitPreview?.title ?? (match ? `معاينة ${match[1]} قبل الطباعة` : 'معاينة التقرير قبل الطباعة'),
       rebuild,
     })

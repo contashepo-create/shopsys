@@ -18,6 +18,8 @@ export interface PrintPreviewHandle {
   html: string
   /** فاتورة كبيرة (A4) بدل رول الكاشير */
   wide: boolean
+  /** غلاف تقرير موحد؛ إعداداته لا تُكتب إلى الفاتورة. */
+  settingsKind?: 'report'
   title?: string
   /**
    * إعادة بناء المعاينة بالإعدادات الحالية — closure يلتقط نموذج المستند

@@ -70,6 +70,7 @@ describe('المعاينة الحية لإعدادات التقارير', () => 
     printHtml(html)
     const handle = usePrintPreview.getState().handle
     expect(handle).toBeTruthy()
+    expect(handle?.settingsKind).toBe('report')
     expect(typeof handle?.rebuild).toBe('function')
     live = { ...live, accentColor: '#ff0000', showSignatures: true }
     const rebuilt = handle?.rebuild?.() ?? ''
