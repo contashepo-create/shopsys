@@ -21927,6 +21927,7 @@ export const useRawDataStore = create<DataState>()(
         const balances = records.map(r => ({ r, paid: paidOf(r) }))
         const due = balances.reduce((sum, row) => sum + row.r.wageMinor - row.paid, 0)
         if (!Number.isSafeInteger(due)) throw new Error('الرصيد خارج الحدود الآمنة')
+        if (due === 0) throw new Error('لا أجور غير مسددة')
         const total = amountMinor ?? due
         if (!Number.isSafeInteger(total) || total <= 0 || total > due) throw new Error('مبلغ السداد يجب أن يكون موجباً ولا يتجاوز المتبقي')
         assertTreasuryForPosting(state, treasury, 'payment', total)

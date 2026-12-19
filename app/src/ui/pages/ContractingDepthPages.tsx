@@ -936,7 +936,7 @@ export function DailyWorkersPage() {
         <div className="space-y-3">
           <p>المتبقي: {fmt(settleFor == null ? 0 : unsettledOf(settleFor).reduce((sum, r) => sum + r.wageMinor - paidOf(r), 0))}</p>
           <Field label={`المبلغ المصروف (${cur.symbol})`} hint="اتركه فارغاً لسداد الرصيد كاملاً"><input aria-label="مبلغ الدفعة" value={settleAmount} onChange={e => setSettleAmount(e.target.value)} inputMode="decimal" className={inputCls} /></Field>
-          <DocOutcome>يُثبت المصروف وتكلفة المشروع عند الصرف فقط؛ التسجيل لا ينشئ قيد استحقاق.</DocOutcome>
+          <DocOutcome>عند الصرف: تكلفة المشروع <b>5110 مديناً</b> أو مصروف التشغيل <b>5108 مديناً</b> مقابل <b>الخزينة دائناً</b>؛ التسجيل لا ينشئ قيد استحقاق.</DocOutcome>
           <Btn onClick={() => { if (settleFor != null) doSettle(settleFor) }} className="w-full">تأكيد صرف الدفعة</Btn>
         </div>
       </Modal>
