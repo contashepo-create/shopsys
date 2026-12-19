@@ -175,6 +175,7 @@ export const FINANCIAL_ACTION_PERMISSIONS: Readonly<Record<string, readonly stri
   setTicketStatus: ['ops.activity.use'],
   settleCustodyFile: ['party.employee.manage'],
   settleDailyWorker: ['ops.activity.use'],
+  updateDailyWorkRecord: ['ops.activity.use'],
   settleDriverDues: ['ops.activity.use'],
   settleInsuranceClaims: ['ops.activity.use'],
   settlePurchaseExpensePayable: ['pur.invoice.create'],

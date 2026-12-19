@@ -1753,6 +1753,7 @@ export interface DailyWorkRecord {
   wageMinor: Minor // أجر هذا السجل = days × اليومية (قابل للتعديل)
   settled: boolean
   settlementId: number | null
+  payments?: { entryId: number; amountMinor: Minor }[] // تخصيصات الدفعات؛ السجل القديم المسدد بلا تخصيصات يبقى مسدداً
 }
 
 /** قيد تسوية أجور يومية على مشروع: 5110 مدين ← نقدية دائن */

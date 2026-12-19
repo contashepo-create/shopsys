@@ -3448,7 +3448,8 @@ interface DataState {
   updateDailyWorker: (id: number, changes: { nameAr?: string; phone?: string; dailyWageMinor?: number; active?: boolean }) => DailyWorker
   addDailyWorkRecord: (args: { workerId: number; projectId: number | null; date: string; days: number; wageMinor?: number }) => DailyWorkRecord
   /** تسوية كل يوميات عامل غير المسددة: مشاريع→5110 وتشغيل عام→5108 ← خزينة */
-  settleDailyWorker: (workerId: number, treasury: string) => { total: number; recordCount: number }
+  updateDailyWorkRecord: (id: number, changes: { date: string; days: number; wageMinor: number }) => DailyWorkRecord
+  settleDailyWorker: (workerId: number, treasury: string, amountMinor?: number) => { total: number; recordCount: number }
   /* ─── أوامر التعديل: أذون صرف مواد + تحصيلات FIFO + دفعات باطن + EVM + موافقات ─── */
   /** إذن صرف مواد لمشروع: خصم مخزون بالمتوسط المرجح → 5110/1103 بصارف ومستلم إلزاميين */
   issueMaterials: (args: { projectId: number; issuedByEmployeeId: number; receivedByEmployeeId: number; lines: IssueLineInput[]; notes: string; date?: string }) => MaterialRequisition
@@ -21895,38 +21896,74 @@ export const useRawDataStore = create<DataState>()(
         set({ dailyWorkRecords: [...state.dailyWorkRecords, rec] })
         return rec
       },
-      settleDailyWorker: (workerId, treasury) => {
+      updateDailyWorkRecord: (id, changes) => {
         const state = get()
-        const worker = state.dailyWorkers.find((w) => w.id === workerId)
-        if (!worker) throw new Error('العامل غير مسجل')
-        const unsettled = state.dailyWorkRecords.filter((r) => r.workerId === workerId && !r.settled)
-        const total = unsettled.reduce((s, r) => s + r.wageMinor, 0)
-        // فرز تلقائي (أمر التعديل): سجل بمشروع → 5110 تكاليف مشاريع؛ بلا مشروع → 5108 تشغيل عام
-        const projectTotal = unsettled.filter((r) => r.projectId != null).reduce((s, r) => s + r.wageMinor, 0)
-        const overheadTotal = total - projectTotal
-        const lines = buildDailyWorkSettlementEntry(projectTotal, overheadTotal, treasury, worker.nameAr) // يرمي لو صفر
-        const now = localIsoTimestamp()
-        const entryId = nextId(state.journal, state.idFloors?.journal ?? 0)
+        const rec = getBranchScopedDataState(state).dailyWorkRecords.find(r => r.id === id)
+        if (state.dailyWorkRecords.filter(r => r.id === id).length !== 1 || !rec) throw new Error('سجل العمل غير موجود')
+        if (rec.settled || rec.settlementId != null || (rec.payments?.length ?? 0) > 0) throw new Error('لا يُعدّل سجل صُرفت له دفعة — يلزم تصحيح محاسبي منسق')
+        if (!isValidExpiryDate(changes.date)) throw new Error('تاريخ العمل غير صحيح')
+        if (!Number.isFinite(changes.days) || changes.days <= 0 || changes.days > 31) throw new Error('عدد الأيام غير صحيح')
+        if (!Number.isSafeInteger(changes.wageMinor) || changes.wageMinor <= 0) throw new Error('الأجر يجب أن يكون مبلغاً موجباً صحيحاً')
+        const updated = { ...rec, date: changes.date, days: changes.days, wageMinor: changes.wageMinor }
+        set({ dailyWorkRecords: state.dailyWorkRecords.map(r => r.id === id ? updated : r) })
+        return updated
+      },
+      settleDailyWorker: (workerId, treasury, amountMinor) => {
+        const state = get()
+        const scoped = getBranchScopedDataState(state)
+        const worker = scoped.dailyWorkers.find(w => w.id === workerId)
+        if (!worker || state.dailyWorkers.filter(w => w.id === workerId).length !== 1) throw new Error('العامل غير مسجل في الفرع أو غير فريد')
+        if (state.branches.length > 1 && !getEffectiveActiveBranch(state)) throw new Error('حدد الفرع قبل صرف الأجور')
+        const records = scoped.dailyWorkRecords.filter(r => r.workerId === workerId && !r.settled).sort((a, b) => a.date.localeCompare(b.date) || a.id - b.id)
+        const paidOf = (r: DailyWorkRecord) => {
+          if (!Number.isSafeInteger(r.wageMinor) || r.wageMinor <= 0 || (r.settlementId != null && !r.payments?.length)) throw new Error('بيانات سجل اليومية غير متسقة؛ راجع السجل قبل الصرف')
+          const paid = (r.payments ?? []).reduce((sum, p) => {
+            if (!Number.isSafeInteger(p.amountMinor) || p.amountMinor <= 0 || !state.journal.some(j => j.id === p.entryId && j.sourceType === 'daily_wages' && j.sourceId === workerId && !j.reversedByEntryId)) throw new Error('تخصيص دفعة غير صالح؛ راجع القيود قبل الصرف')
+            return sum + p.amountMinor
+          }, 0)
+          if (!Number.isSafeInteger(paid) || paid >= r.wageMinor) throw new Error('رصيد سجل اليومية غير متسق')
+          return paid
+        }
+        const balances = records.map(r => ({ r, paid: paidOf(r) }))
+        const due = balances.reduce((sum, row) => sum + row.r.wageMinor - row.paid, 0)
+        if (!Number.isSafeInteger(due)) throw new Error('الرصيد خارج الحدود الآمنة')
+        const total = amountMinor ?? due
+        if (!Number.isSafeInteger(total) || total <= 0 || total > due) throw new Error('مبلغ السداد يجب أن يكون موجباً ولا يتجاوز المتبقي')
+        assertTreasuryForPosting(state, treasury, 'payment', total)
+        if (records.some(r => state.dailyWorkRecords.filter(x => x.id === r.id).length !== 1)) throw new Error('سجل عمل غير فريد')
+        let remaining = total
+        const allocations = balances.flatMap(({ r, paid }) => {
+          const amount = Math.min(remaining, r.wageMinor - paid)
+          remaining -= amount
+          return amount > 0 ? [{ r, paid, amount }] : []
+        })
+        const projectTotal = allocations.reduce((sum, x) => sum + (x.r.projectId != null ? x.amount : 0), 0)
+        const lines = buildDailyWorkSettlementEntry(projectTotal, total - projectTotal, treasury, worker.nameAr)
+        const now = localIsoTimestamp(), entryId = nextId(state.journal, state.idFloors?.journal ?? 0)
         const entry: JournalEntry = {
           id: entryId, entryNumber: entryId, date: now.slice(0, 10),
-          description: `تسوية أجور يومية ${worker.nameAr} (${unsettled.length} سجل)`,
+          description: `تسوية أجور يومية ${worker.nameAr} (${allocations.length} سجل)`,
           sourceType: 'daily_wages', sourceId: workerId, lines,
-          createdBy: activeUserName(get()), createdAt: now, reversedByEntryId: null, reversesEntryId: null,
+          createdBy: activeUserName(state), createdAt: now, reversedByEntryId: null, reversesEntryId: null,
         }
-        // السجلات المشروعية فقط تدخل تكاليف مشاريعها (لدقة الربحية) — التشغيل العام مصروف عمومي
         let costId = nextId(state.projectCosts, state.idFloors?.projectCosts ?? 0)
         const byProject = new Map<number, number>()
-        for (const r of unsettled) if (r.projectId != null) byProject.set(r.projectId, (byProject.get(r.projectId) ?? 0) + r.wageMinor)
+        for (const { r, amount } of allocations) if (r.projectId != null) byProject.set(r.projectId, (byProject.get(r.projectId) ?? 0) + amount)
         const newCosts = [...byProject].map(([projectId, amountMinor]) => ({
           id: costId++, projectId, date: now.slice(0, 10), kind: 'labor' as CostKind,
           description: `أجور يومية ${worker.nameAr}`, amountMinor, payment: 'cash' as const, journalEntryId: entryId, source: 'daily_work' as const,
         }))
+        const allocated = new Map(allocations.map(x => [x.r.id, x]))
         set({
-          dailyWorkRecords: state.dailyWorkRecords.map((r) => (r.workerId === workerId && !r.settled ? { ...r, settled: true, settlementId: entryId } : r)),
-          projectCosts: [...state.projectCosts, ...newCosts],
-          journal: [...state.journal, entry],
+          dailyWorkRecords: state.dailyWorkRecords.map(r => {
+            const part = allocated.get(r.id)
+            if (!part) return r
+            const settled = part.paid + part.amount === r.wageMinor
+            return { ...r, payments: [...(r.payments ?? []), { entryId, amountMinor: part.amount }], settled, settlementId: settled ? entryId : null }
+          }),
+          projectCosts: [...state.projectCosts, ...newCosts], journal: [...state.journal, entry],
         })
-        return { total, recordCount: unsettled.length }
+        return { total, recordCount: allocations.length }
       },
 
       /* ─── أوامر التعديل: أذون صرف مواد + تحصيلات FIFO + دفعات باطن + EVM + موافقات ─── */

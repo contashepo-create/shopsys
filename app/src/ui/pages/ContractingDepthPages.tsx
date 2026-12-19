@@ -780,7 +780,7 @@ export function BondsPage() {
 
 /* ═══════════ عمال اليومية ═══════════ */
 export function DailyWorkersPage() {
-  const { projects, dailyWorkers, dailyWorkRecords, addDailyWorker, updateDailyWorker, addDailyWorkRecord, settleDailyWorker } = useDataStore()
+  const { projects, dailyWorkers, dailyWorkRecords, addDailyWorker, updateDailyWorker, addDailyWorkRecord, updateDailyWorkRecord, settleDailyWorker } = useDataStore()
   const cur = useCur()
   const toast = useToast()
   const fmt = (m: number) => formatMinor(m, cur, false)
@@ -810,6 +810,12 @@ export function DailyWorkersPage() {
   const [recWage, setRecWage] = useState('')
 
   const [settleTreasury, setSettleTreasury] = useState('1101')
+  const [settleFor, setSettleFor] = useState<number | null>(null)
+  const [settleAmount, setSettleAmount] = useState('')
+  const [editRecordId, setEditRecordId] = useState<number | null>(null)
+  const [editDate, setEditDate] = useState(''); const [editDays, setEditDays] = useState(''); const [editWage, setEditWage] = useState('')
+  const paidOf = (r: (typeof dailyWorkRecords)[number]) => r.settled ? r.wageMinor : (r.payments ?? []).reduce((sum, p) => sum + p.amountMinor, 0)
+
 
   const unsettledOf = (workerId: number) => dailyWorkRecords.filter((r) => r.workerId === workerId && !r.settled)
 
@@ -833,7 +839,8 @@ export function DailyWorkersPage() {
 
   const doSettle = (workerId: number) => {
     try {
-      const r = settleDailyWorker(workerId, settleTreasury)
+      const r = settleDailyWorker(workerId, settleTreasury, settleAmount.trim() ? toMinor(settleAmount, cur.decimals) : undefined)
+      setSettleFor(null)
       toast.show(`سُويت ${r.recordCount} سجلاً بإجمالي ${fmt(r.total)} — دخلت تكاليف مشاريعها ✅`)
     } catch (e) { toast.show((e as Error).message, 'error') }
   }
@@ -855,7 +862,7 @@ export function DailyWorkersPage() {
         <div className="grid md:grid-cols-2 gap-3">
           {dailyWorkers.map((w) => {
             const unsettled = unsettledOf(w.id)
-            const due = unsettled.reduce((s, r) => s + r.wageMinor, 0)
+            const due = unsettled.reduce((s, r) => s + r.wageMinor - paidOf(r), 0)
             return (
               <div key={w.id} className={`${card} p-4 space-y-2 anim-up`}>
                 <div className="flex items-center justify-between">
@@ -868,17 +875,22 @@ export function DailyWorkersPage() {
                     <div className={`font-black ${due > 0 ? 'text-rose-500' : 'text-emerald-600'}`}>{fmt(due)}</div>
                   </div>
                 </div>
-                {unsettled.length > 0 && (
-                  <div className="text-[11px] text-slate-500 bg-slate-50 dark:bg-slate-800/50 rounded-lg p-2">
-                    {unsettled.slice(-3).map((r) => (
-                      <div key={r.id}>• {r.date}: {r.days} يوم على {r.projectId == null ? 'تشغيل عام' : projects.find((p) => p.id === r.projectId)?.nameAr ?? '—'} = {fmt(r.wageMinor)}</div>
+                {dailyWorkRecords.some(r => r.workerId === w.id) && (
+                  <details className="text-xs text-slate-600 dark:text-slate-300"><summary className="cursor-pointer font-bold">سجلات العمل والدفعات</summary>
+                    {dailyWorkRecords.filter(r => r.workerId === w.id).map(r => (
+                      <div key={r.id} className="border-b py-2">
+                        <div>{r.date} — {r.days} يوم — {r.projectId == null ? 'تشغيل عام' : projects.find(p => p.id === r.projectId)?.nameAr ?? 'مشروع غير موجود'}</div>
+                        <div>الأجر {fmt(r.wageMinor)} — المدفوع {fmt(paidOf(r))} — المتبقي {fmt(r.wageMinor - paidOf(r))}</div>
+                        {(r.payments ?? []).map((p, i) => <div key={i}>دفعة {fmt(p.amountMinor)} — قيد #{p.entryId}</div>)}
+                        {r.settled && !r.payments?.length && <div>تسوية سابقة — قيد #{r.settlementId ?? 'غير محدد'}</div>}
+                        {!r.settled && r.settlementId == null && !r.payments?.length && <button type="button" className="text-sky-600 underline" onClick={() => { setEditRecordId(r.id); setEditDate(r.date); setEditDays(String(r.days)); setEditWage(String(r.wageMinor / 10 ** cur.decimals)) }}>تعديل سجل العمل</button>}
+                      </div>
                     ))}
-                    {unsettled.length > 3 && <div>… و{unsettled.length - 3} سجلات أخرى</div>}
-                  </div>
+                  </details>
                 )}
                 <div className="flex gap-2">
                   <Btn variant="soft" onClick={() => { setRecFor(w.id); setRecProject(''); setRecDays('1'); setRecWage(''); setRecDate(todayLocalIso()) }} className="flex-1 !text-[12px]">+ يوم عمل</Btn>
-                  <Btn onClick={() => doSettle(w.id)} disabled={due <= 0} className="flex-1 !text-[12px]">تسوية {due > 0 && fmt(due)}</Btn>
+                  <Btn onClick={() => { setSettleFor(w.id); setSettleAmount('') }} disabled={due <= 0} className="flex-1 !text-[12px]">تسوية {due > 0 && fmt(due)}</Btn>
                   <button onClick={() => openWorkerEdit(w)} data-dw-edit title="تعديل بيانات العامل وأجره — الأجر يسري على الأيام القادمة" className="p-2 rounded-lg text-slate-400 hover:text-sky-600 hover:bg-sky-500/10 transition-all"><Pencil size={15} /></button>
                 </div>
               </div>
@@ -917,6 +929,23 @@ export function DailyWorkersPage() {
           {recFor != null && !recWage.trim() && <p className="text-xs text-slate-500">الأجر المحسوب: {fmt(Number.isFinite(Number(recDays)) && Number(recDays) >= 0 && Number(recDays) <= 31 ? Math.round((dailyWorkers.find(w => w.id === recFor)?.dailyWageMinor ?? 0) * Number(recDays)) : 0)}</p>}
           <DocOutcome>الأثر: <b>لا قيد</b> لحظة تسجيل اليوم — يتراكم على العامل؛ وعند تسوية أيامه يُقيَّد <b>5110 تكلفة تنفيذ المشاريع</b> بما ارتبط بمشروع و<b>5108 مصروفات عمومية</b> بما كان تشغيلاً عاماً، مقابل <b>الخزينة</b> دائناً.</DocOutcome>
           <Btn onClick={saveRecord} shortcut="F9" className="w-full">تسجيل</Btn>
+        </div>
+      </Modal>
+
+      <Modal open={settleFor != null} onClose={() => setSettleFor(null)} title="صرف أجور العامل" subtitle="توزع الدفعة على أقدم السجلات أولاً">
+        <div className="space-y-3">
+          <p>المتبقي: {fmt(settleFor == null ? 0 : unsettledOf(settleFor).reduce((sum, r) => sum + r.wageMinor - paidOf(r), 0))}</p>
+          <Field label={`المبلغ المصروف (${cur.symbol})`} hint="اتركه فارغاً لسداد الرصيد كاملاً"><input aria-label="مبلغ الدفعة" value={settleAmount} onChange={e => setSettleAmount(e.target.value)} inputMode="decimal" className={inputCls} /></Field>
+          <DocOutcome>يُثبت المصروف وتكلفة المشروع عند الصرف فقط؛ التسجيل لا ينشئ قيد استحقاق.</DocOutcome>
+          <Btn onClick={() => { if (settleFor != null) doSettle(settleFor) }} className="w-full">تأكيد صرف الدفعة</Btn>
+        </div>
+      </Modal>
+      <Modal open={editRecordId != null} onClose={() => setEditRecordId(null)} title="تعديل سجل العمل" subtitle="متاح فقط قبل صرف أي دفعة لهذا السجل">
+        <div className="space-y-3">
+          <Field label="التاريخ"><input aria-label="تاريخ سجل العمل" type="date" value={editDate} onChange={e => setEditDate(e.target.value)} className={inputCls} /></Field>
+          <Field label="عدد الأيام"><input aria-label="أيام سجل العمل" value={editDays} onChange={e => setEditDays(e.target.value)} inputMode="decimal" className={inputCls} /></Field>
+          <Field label="أجر السجل"><input aria-label="تعديل أجر السجل" value={editWage} onChange={e => setEditWage(e.target.value)} inputMode="decimal" className={inputCls} /></Field>
+          <Btn className="w-full" onClick={() => { try { if (editRecordId == null) return; updateDailyWorkRecord(editRecordId, { date: editDate, days: Number(editDays), wageMinor: toMinor(editWage, cur.decimals) }); setEditRecordId(null); toast.show('عُدّل سجل العمل') } catch (e) { toast.show((e as Error).message, 'error') } }}>حفظ سجل العمل</Btn>
         </div>
       </Modal>
 
