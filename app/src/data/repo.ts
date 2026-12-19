@@ -19652,6 +19652,8 @@ export const useRawDataStore = create<DataState>()(
         const state = get()
         const project = state.projects.find((p) => p.id === args.projectId)
         if (!project) throw new Error('المشروع غير موجود')
+        // أسعار BOQ الشاملة لا يجوز تمريرها كصافي ثم إضافة الضريبة مجدداً.
+        if (project.contractGrossMinor != null && (project.contractVatPercent ?? 0) > 0 && (args.extractLines?.length || args.extractQtyLines?.length || state.projectExtracts.some(row => row.projectId === project.id && row.lines?.length))) throw new Error('أسعار بنود العقد شاملة للضريبة — مسار المستخلص البندي موقوف مؤقتاً لمنع إضافة الضريبة مرتين؛ راجع المستخلصات السابقة مع المحاسب')
         assertProjectCustomerBranch(state, project)
         assertQuantityChangeLinks(state.boqItems.filter(item => item.projectId === project.id), state.changeOrders.filter(order => order.projectId === project.id))
         if (project.status === 'completed') throw new Error('المشروع مقفل — لا مستخلصات جديدة')
@@ -19836,6 +19838,7 @@ export const useRawDataStore = create<DataState>()(
         if (extract.createdAt && (!Number.isFinite(Date.parse(extract.createdAt)) || extract.date.slice(0, 10) !== todayLocalIso(new Date(extract.createdAt)))) throw new Error('المستخلص مؤرخ قبل وقت تسجيله — لا يُعدّل عبر مسار يعيد تأريخه؛ راجع المحاسب')
         const project = scoped.projects.find((p) => p.id === extract.projectId)
         if (!project) throw new Error('المشروع غير موجود في هذا الفرع')
+        if (project.contractGrossMinor != null && (project.contractVatPercent ?? 0) > 0 && (args.extractLines?.length || args.extractQtyLines?.length || state.projectExtracts.some(row => row.projectId === project.id && row.lines?.length))) throw new Error('أسعار بنود العقد شاملة للضريبة — تعديل المستخلص موقوف مؤقتاً لمنع إضافة الضريبة مرتين؛ راجع المستخلصات السابقة مع المحاسب')
         if (args.isFinal !== undefined && typeof args.isFinal !== 'boolean') throw new Error('طبيعة المستخلص الختامي غير صالحة')
         if (extract.isFinal && args.isFinal === false) throw new Error('لا يمكن تحويل المستخلص الختامي إلى جزئي — الأصل لا يُمسّ؛ استخدم مستند إعادة فتح الختامي')
         // 1.0.85 (د5): الختامي المُعاد فتحه لا يُعدَّل — مستند إعادة الفتح يشير إليه وبقيده، والأعمال اللاحقة في مستخلصات جديدة بتاريخها الفعلي
