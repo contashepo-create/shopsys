@@ -489,7 +489,7 @@ export function BackupPage() {
           {storageInfo && (
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div className="rounded-xl bg-slate-50 dark:bg-slate-800/50 p-3.5">
-                <div className="text-[11px] text-slate-400 mb-1">مكان القاعدة الحالي {storageInfo.isCustom ? '(مخصص — خارج قرص الويندوز ✓)' : '(الافتراضي — على قرص الويندوز ⚠️)'}</div>
+                <div className="text-[11px] text-slate-400 mb-1">مكان القاعدة الحالي {storageInfo.isCustom ? '(مخصص)'  : '(الافتراضي — على قرص الويندوز ⚠️)'}</div>
                 <div dir="ltr" className="text-[11.5px] font-bold text-slate-700 dark:text-slate-200 break-all">{storageInfo.dbPath}</div>
               </div>
               <div className="rounded-xl bg-slate-50 dark:bg-slate-800/50 p-3.5">

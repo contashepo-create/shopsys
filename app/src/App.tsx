@@ -34,6 +34,7 @@ import { pathAllowedForSetup } from './core/coaVisibility.ts'
 import { labelFor } from './core/activityLabels.ts'
 import { useEffectiveBranchScope } from './ui/hooks/useNavSections.ts'
 import { FirstRunWizard } from './ui/setup/FirstRunWizard.tsx'
+import { useFirstRunCommit } from './data/firstRunPersistence.ts'
 import { LegalGate, LegalPage } from './ui/LegalGate.tsx'
 import { LEGAL_VERSION } from './core/legal.ts'
 import { MainLayout } from './ui/layout/MainLayout.tsx'
@@ -689,6 +690,7 @@ export default function App() {
   const legal = legalCurrent && legalCurrent.version === LEGAL_VERSION ? legalCurrent : null
   /* لا يُرسل أي شيء يحمل معرّف الجهاز قبل قبول الإصدار الحالي من الاتفاقية — وإلا
      فالمحدَّث الذي لم يوافق بعد على الإفصاح الجديد يرسل بياناته قبل موافقته. */
+  const firstRunCommitPending = useFirstRunCommit((s) => s.pending)
   const legalAccepted = legal !== null
   const seed = useDataStore((s) => s.seed)
 
@@ -1076,7 +1078,7 @@ export default function App() {
 
   /* ث1: لا حكم على الترخيص (ولا شاشة قفل) قبل انتهاء إعادة التحقق من التوقيع —
      وإلا ومضت شاشة «انتهى اشتراكك» لعميل مفعّل في نافذة الفحص. */
-  if (setup.completed && licenseAudit.status === 'checking') {
+  if (setup.completed && !firstRunCommitPending && licenseAudit.status === 'checking') {
     return (
       <>
         <div className="min-h-screen flex items-center justify-center bg-slate-50 dark:bg-slate-950">
@@ -1092,7 +1094,7 @@ export default function App() {
   }
 
   // القفل (القرار 28): بعد اكتمال الإعداد، أي حالة غير سارية ⇒ الشاشة المقفلة فقط
-  if (setup.completed && lockReason) {
+  if (setup.completed && !firstRunCommitPending && lockReason) {
     return (
       <>
         <LockScreen reason={lockReason} state={licenseState} />
@@ -1159,7 +1161,7 @@ export default function App() {
         </div>
       ) : !legal ? (
         <><LegalGate /></>
-      ) : setup.completed ? (
+      ) : setup.completed && !firstRunCommitPending ? (
         satDescriptor?.type === 'view'
           ? <SatelliteViewRoot descriptor={satDescriptor} />
           : <Shell satellite={satelliteBoot} />

@@ -37,6 +37,7 @@ import { isUnsafeDatabaseLocation, protectDatabaseAt, recoverMissingDatabaseAt, 
 import { freshStartCutoffAt, freshStartEligibleFilesAt, isCurrentFreshStartDataAt, readFreshStartMarkerAt, startFreshDatabaseAt, startFreshWithoutDatabaseAt } from './freshStart.ts'
 import { probeSnapshotKey } from './snapshotKeyProbe.ts'
 import { DESKTOP_APP_NAME, preserveCurrentUserData, selectRuntimeUserData } from './runtimeData.ts'
+import { moveDatabaseWithRecovery } from './databaseMove.ts'
 import { installSilentUpdate, withDeadline, requestSilentInstall, assertDownloadedInstaller, observeUpdateCheck, decideManualCheck, UPDATE_CHECK_INTERVAL_MS, updateCheckRetryDelay } from './updateLifecycle.ts'
 import { CHROMIUM_ERR_ABORTED, MAIN_FRAME_ABORT_RETRY_LIMIT, classifyMainFrameLoadFailure, type MainFrameLoadState } from './mainLoad.ts'
 import { readSupportMainLog } from './supportDiagnostic.ts'
@@ -1894,14 +1895,24 @@ function wireIpc(): void {
       if (confirm.response !== 1) return { ok: false as const, canceled: true as const }
     }
     try {
-      if (database) { database.close(); database = null }
-      mkdirSync(dir, { recursive: true })
-      copyFileSync(dbPath, dest)
-      for (const ext of ['-wal', '-shm']) {
-        const src = dbPath + ext
-        if (existsSync(src)) copyFileSync(src, dest + ext)
-      }
-      writeDbLocation({ ...readDbLocation(), customDbPath: dest, customDbOpenedAt: null })
+      await moveDatabaseWithRecovery({
+        flush: flushRenderer,
+        close: () => { if (!database) throw new Error('قاعدة البيانات غير مفتوحة'); database.close(); database = null },
+        copy: () => {
+          mkdirSync(dir, { recursive: true })
+          copyFileSync(dbPath, dest)
+          for (const ext of ['-wal', '-shm']) {
+            const src = dbPath + ext
+            if (existsSync(src)) copyFileSync(src, dest + ext)
+          }
+        },
+        point: () => writeDbLocation({ ...readDbLocation(), customDbPath: dest, customDbOpenedAt: null }),
+        reopenOriginal: async () => { database = await ShopsysDatabase.open(dbPath, { backupsDir: join(dirname(dbPath), 'backups') }) },
+        resume: () => {
+          mainWindow?.webContents.send('persistence:resume')
+          for (const wc of satelliteWebContents()) wc.send('persistence:resume')
+        },
+      })
       logLine('db-move', `نُقلت القاعدة إلى ${dest} — الأصل باقٍ في ${dbPath} كنسخة أمان`)
       // ردّ الجواب أولاً ثم أعد التشغيل كي يستلمه المُصيّر
       setTimeout(() => { app.relaunch(); app.exit(0) }, 600)
