@@ -2720,7 +2720,7 @@ input, textarea, select, option,
 .thermal-preview header button:hover { background: rgb(244 63 94 / .12); color: #e11d48; }
 /* الورقة كاملة بلا تمرير أفقي: عرض الإطار = عرض الورقة تماماً */
 .thermal-preview-paper {
-  flex: none; min-height: 0; overflow: visible; padding: .55rem .7rem; box-sizing: border-box; width: 100%;
+  flex: none; min-height: 0; overflow-x: clip; overflow-y: visible; padding: .55rem .7rem; box-sizing: border-box; width: 100%;
   background: repeating-linear-gradient(45deg, rgb(148 163 184 / .07) 0 6px, transparent 6px 12px);
 }
 .thermal-preview-paper iframe {
