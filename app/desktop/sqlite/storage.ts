@@ -513,19 +513,27 @@ export class ShopsysDatabase {
 /** يرفض المخطط المجهول قبل الترحيل؛ لا يحمي نسخ البرنامج القديمة المنشورة. */
 function assertCompatibleSchema(db: Database.Database, migrations: readonly { id: number }[]): void {
   const tableExists = (name: string) => Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(name))
-  const knownIds = new Set(migrations.map(migration => migration.id))
-  const maxVersion = Math.max(0, ...knownIds)
-  if (tableExists('migrations')) {
-    const applied = db.prepare('SELECT id FROM migrations').all() as { id: number }[]
-    if (applied.some(row => !Number.isSafeInteger(row.id) || !knownIds.has(row.id))) {
-      throw new Error('مخطط قاعدة البيانات غير معروف لهذا الإصدار — لم تُعدّل البيانات؛ استخدم الإصدار المناسب ولا تستعد نسخة تلقائياً')
+  const ids = migrations.map(migration => migration.id)
+  if (!ids.length || ids.some((id, i) => !Number.isSafeInteger(id) || id <= 0 || (i > 0 && id <= ids[i - 1]))) throw new Error('قائمة ترحيلات المخطط غير صالحة — لم تُعدّل البيانات')
+  const knownIds = new Set(ids), maxVersion = ids[ids.length - 1]
+  const hasMigrations = tableExists('migrations'), hasMeta = tableExists('meta')
+  if (!hasMigrations && (hasMeta || tableExists('snapshots'))) throw new Error('سجل ترحيلات القاعدة مفقود — لم تُعدّل البيانات؛ راجع النسخة الأصلية')
+  let applied = new Set<number>()
+  if (hasMigrations) {
+    const rows = db.prepare('SELECT id FROM migrations').all() as { id: number }[]
+    if (!hasMeta || !rows.length || rows.some(row => !Number.isSafeInteger(row.id) || !knownIds.has(row.id))) throw new Error('مخطط قاعدة البيانات غير معروف لهذا الإصدار — لم تُعدّل البيانات؛ استخدم الإصدار المناسب ولا تستعد نسخة تلقائياً')
+    applied = new Set(rows.map(row => row.id))
+    let missing = false
+    for (const id of ids) {
+      if (!applied.has(id)) missing = true
+      else if (missing) throw new Error('سجل ترحيلات القاعدة غير متسلسل — لم تُعدّل البيانات')
     }
   }
-  if (tableExists('meta')) {
+  if (hasMeta) {
     const version = readMeta(db, 'schema_version')
-    if (version !== null && (!/^[1-9]\d*$/.test(version) || !Number.isSafeInteger(Number(version)) || Number(version) > maxVersion)) {
-      throw new Error('إصدار مخطط قاعدة البيانات غير مدعوم — لم تُعدّل البيانات؛ استخدم الإصدار المناسب ولا تستعد نسخة تلقائياً')
-    }
+    if (version !== null && (!/^[1-9]\d*$/.test(version) || !Number.isSafeInteger(Number(version)) || Number(version) > maxVersion)) throw new Error('إصدار مخطط قاعدة البيانات غير مدعوم — لم تُعدّل البيانات؛ استخدم الإصدار المناسب ولا تستعد نسخة تلقائياً')
+    const latestApplied = ids.filter(id => applied.has(id)).at(-1)
+    if (version !== null && latestApplied !== undefined && Number(version) !== latestApplied) throw new Error('إصدار المخطط لا يطابق سجل الترحيلات — لم تُعدّل البيانات')
   }
 }
 
@@ -567,16 +575,30 @@ export async function applyMigrationsTo(db: Database.Database, backupsDir: strin
   const fresh = !hasTable
   for (const migration of migrations) {
     if (applied.has(migration.id)) continue
+    // data_version يرصد كاتباً على اتصال آخر؛ total_changes يرصد اتصالنا نفسه.
+    // schema_version هنا رقم SQLite الداخلي، وليس meta.schema_version الخاص بالتطبيق.
+    const version = db.pragma('data_version', { simple: true })
+    const schemaCookie = db.pragma('schema_version', { simple: true })
+    const changes = (db.prepare('SELECT total_changes() AS n').get() as { n: number }).n
     if (!fresh) {
-      /* قاعدة صارمة (§3.3): نسخة احتياطية قبل تنفيذ أي ترحيل — التحديث
-         التلقائي قد يصل مع ترحيل: التحديث ← نسخة ← ترحيل ← فحص ← إقلاع */
       await verifiedMigrationBackup(db, backupsDir, migration.id)
     }
     db.transaction(() => {
+      if (db.pragma('data_version', { simple: true }) !== version || db.pragma('schema_version', { simple: true }) !== schemaCookie || (db.prepare('SELECT total_changes() AS n').get() as { n: number }).n !== changes) throw new Error('تغيرت القاعدة أثناء النسخ قبل الترحيل — أُوقف الترحيل دون استبدال البيانات')
+      // لا نمنع قاعدة قديمة بها مخالفات سابقة، لكن الترحيل لا يجوز أن يضيف مخالفة.
+      const beforeForeignKeys = new Map<string, number>()
+      for (const row of db.pragma('foreign_key_check') as unknown[]) { const key = JSON.stringify(row); beforeForeignKeys.set(key, (beforeForeignKeys.get(key) ?? 0) + 1) }
       db.exec(migration.sql)
       db.prepare('INSERT INTO migrations (id, name, at) VALUES (?, ?, ?)').run(migration.id, migration.name, nowIso())
       db.prepare('INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run('schema_version', String(migration.id))
-    })()
+      const integrity = db.pragma('integrity_check', { simple: true }) as unknown
+      if (integrity !== 'ok') throw new Error(`فحص سلامة القاعدة فشل داخل الترحيل: ${String(integrity)}`)
+      for (const row of db.pragma('foreign_key_check') as unknown[]) {
+        const key = JSON.stringify(row), remaining = beforeForeignKeys.get(key) ?? 0
+        if (!remaining) throw new Error('الترحيل يضيف مخالفة علاقات — أُلغي دون استبدال البيانات')
+        beforeForeignKeys.set(key, remaining - 1)
+      }
+    }).immediate()
   }
   const integrity = db.pragma('integrity_check', { simple: true }) as unknown
   if (integrity !== 'ok') throw new Error(`فحص سلامة القاعدة فشل بعد الترحيل: ${String(integrity)}`)
