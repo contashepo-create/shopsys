@@ -504,7 +504,7 @@ export function FirstRunWizard() {
                   >
                     <FolderOpen size={16} /> اختر مكاناً آخر لقاعدة البيانات (يُعاد تشغيل التطبيق)
                   </button>
-                  <div className="text-[11px] text-slate-400 leading-relaxed">يمكنك المتابعة بالمكان الافتراضي وتغييره لاحقاً من «النسخ الاحتياطي» — لكن دون مسؤولية المطوّر عن فقدان بيانات لم تُنسخ احتياطياً.</div>
+                  <div className="text-[11px] text-slate-400 leading-relaxed">اختر مجلداً لا يحتوي قاعدة shopsys.db أو ملفاتها المرافقة؛ لا تُستبدل قاعدة موجودة. يمكنك أيضاً المتابعة بالمكان الافتراضي وتغييره لاحقاً من «النسخ الاحتياطي».</div>
                 </>
               ) : (
                 <div className="rounded-2xl bg-slate-50 dark:bg-slate-800/50 p-4 text-[12.5px] text-slate-600 dark:text-slate-300 leading-relaxed space-y-2">

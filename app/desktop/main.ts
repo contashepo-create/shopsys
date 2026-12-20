@@ -1885,30 +1885,17 @@ function wireIpc(): void {
       return { ok: false as const, error }
     }
     const { dbPath } = resolveDbPath()
+    if (!database || !activeDatabasePath || activeDatabasePath !== dbPath) return { ok: false as const, error: 'تغير مسار قاعدة التشغيل أو أُغلق الاتصال — أعد تشغيل التطبيق قبل النقل' }
     const dest = join(dir, 'shopsys.db')
     if (dest === dbPath) return { ok: false as const, canceled: true as const }
-    if (existsSync(dest)) {
-      const confirm = await dialog.showMessageBox(mainWindow!, {
-        type: 'warning',
-        title: 'يوجد ملف قاعدة بهذا الاسم',
-        message: `يوجد ملف shopsys.db في المجلد المختار. سيُستبدل بنسخة قاعدتك الحالية — واصل؟`,
-        buttons: ['إلغاء', 'استبدال ونقل'],
-        defaultId: 0, cancelId: 0,
-      })
-      if (confirm.response !== 1) return { ok: false as const, canceled: true as const }
-    }
+    // لا نستبدل أي قاعدة موجودة، حتى إن وافق المستخدم على اختيار المجلد نفسه.
+    // copyDatabaseSafely يفحص أيضاً الملفات المرافقة وسباق إنشاء الوجهة.
+    if (existsSync(dest)) return { ok: false as const, error: 'يوجد ملف shopsys.db في المجلد — اختر مجلداً فارغاً، لم يُستبدل أي ملف' }
     try {
       await moveDatabaseWithRecovery({
         flush: flushRenderer,
         close: () => { if (!database) throw new Error('قاعدة البيانات غير مفتوحة'); database.close(); database = null },
-        copy: () => {
-          mkdirSync(dir, { recursive: true })
-          copyFileSync(dbPath, dest)
-          for (const ext of ['-wal', '-shm']) {
-            const src = dbPath + ext
-            if (existsSync(src)) copyFileSync(src, dest + ext)
-          }
-        },
+        copy: () => copyDatabaseSafely(dbPath, dest),
         point: () => writeDbLocation({ ...readDbLocation(), customDbPath: dest, customDbOpenedAt: null }),
         reopenOriginal: async () => { database = await ShopsysDatabase.open(dbPath, { backupsDir: join(dirname(dbPath), 'backups') }) },
         resume: () => {

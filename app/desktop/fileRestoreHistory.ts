@@ -11,6 +11,7 @@ import { assertMaterialIssueHistoryPreserved } from '../src/core/materialIssueHi
 import { assertContactHistoriesPreserved } from '../src/core/customerProfile.ts'
 import { assertLetterCountersPreserved } from '../src/core/letterCounterHistoryGuard.ts'
 import { decryptSnapshot } from './snapshotKeyProbe.ts'
+import { assertRestoreRecordsPreserved } from '../src/core/restoreRecordsGuard.ts'
 
 function state(payload: string | null, label: string, key: Buffer, required: boolean): Record<string, unknown> {
   if (payload === null) {
@@ -90,6 +91,7 @@ export function assertFileRestoreHistory(current: Database.Database, stagedPath:
       assertContactHistoriesPreserved(oldData, nextData)
       assertLetterCountersPreserved(oldData, nextData)
       assertSqlEvidence(current, incoming)
+      assertRestoreRecordsPreserved(oldData, nextData)
     })())()
   } finally { incoming.close() }
 }

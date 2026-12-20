@@ -297,3 +297,16 @@ it('يرفض نسخة قديمة تخفض عداد الخطابات حتى بع�
   await waitFor(() => expect(useToast.getState().msg).toContain('عداد الخطابات'))
   expect(write).not.toHaveBeenCalled(); expect(useRawDataStore.getState().letterNumberCounters['branch-2:2026']).toBe(7)
 })
+
+it('يرفض JSON يُسقط عميلاً محلياً قبل كتابة الإعدادات أو البيانات', async () => {
+  const customer = { id: 91, nameAr: 'عميل محلي' }
+  useRawDataStore.setState({ customers: [customer], journal: [] } as never)
+  const write = vi.fn()
+  vi.spyOn(persistence, 'settingsAppStorage').mockReturnValue({ getItem: vi.fn(), setItem: write, removeItem: vi.fn() })
+  vi.spyOn(persistence, 'appStorage').mockReturnValue({ getItem: vi.fn(), setItem: write, removeItem: vi.fn() })
+  const button = await selectBackup(backup({ journal: [], treasuries: [], customers: [] }, { state: { fiscalYears: years } }))
+  fireEvent.click(button)
+  await waitFor(() => expect(useToast.getState().msg).toContain('تسقط سجلاً محلياً من customers'))
+  expect(write).not.toHaveBeenCalled()
+  expect(useRawDataStore.getState().customers).toEqual([customer])
+})

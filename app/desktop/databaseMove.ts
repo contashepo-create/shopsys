@@ -2,7 +2,7 @@
 export async function moveDatabaseWithRecovery(steps: {
   flush: () => Promise<void>
   close: () => void
-  copy: () => void
+  copy: () => void | Promise<void>
   point: () => void
   reopenOriginal: () => Promise<void>
   resume: () => void
@@ -12,16 +12,16 @@ export async function moveDatabaseWithRecovery(steps: {
     await steps.flush()
     steps.close()
     closed = true
-    steps.copy()
+    await steps.copy()
     steps.point()
   } catch (error) {
     try {
       if (closed) await steps.reopenOriginal()
     } catch (reopenError) {
       throw new Error(`فشل النقل وتعذّرت إعادة فتح القاعدة الأصلية: ${String(reopenError)}. لا تواصل العمل؛ أعد تشغيل البرنامج وتواصل مع الدعم. سبب النقل: ${String(error)}`)
-    } finally {
-      steps.resume()
     }
+    // لا تستأنف طوابير الكتابة إذا فشلت إعادة فتح الاتصال.
+    steps.resume()
     throw error
   }
 }

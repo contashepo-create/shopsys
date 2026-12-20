@@ -19,6 +19,7 @@ import { assertPayrollProjectHistoryPreserved } from '../../core/payrollProjectH
 import { assertFiscalYearsPreserved, assertJournalHistoryPreserved } from '../../core/ledgerHistoryGuard.ts'
 import { wipedBranchIds, withoutWipedBranchRows } from '../../core/branchWipe.ts'
 import { assertProjectDeletionSnapshotSafe } from '../../core/projectDeletionSnapshotGuard.ts'
+import { assertRestoreRecordsPreserved } from '../../core/restoreRecordsGuard.ts'
 import { appStorage, settingsAppStorage, flushPendingDesktopSnapshots } from '../../data/persistentStorage.ts'
 import { readBackupSnapshot } from '../../data/backupSnapshot.ts'
 import { listPreWipeBackups, readPreWipeBackup, type PreWipeBackupMeta } from '../../data/preWipeBackup.ts'
@@ -232,6 +233,7 @@ export function BackupPage() {
       assertProjectDocumentHistoryPreserved(localForGuards, restoredForGuards)
       assertProjectFinancialHistoryPreserved(localForGuards, restoredForGuards)
       assertPayrollProjectHistoryPreserved(localForGuards, restoredForGuards)
+      assertRestoreRecordsPreserved(localForGuards, restoredForGuards)
       const storeEnvelope = backup.data.store as Record<string, unknown>
       const restoredPersistedStore = 'state' in storeEnvelope ? { ...storeEnvelope, state: restoredStore } : restoredStore
       /* v1.0.6: الكتابة عبر نفس طبقة التخزين التي يقرأ منها التطبيق عند الإقلاع —
@@ -302,6 +304,8 @@ export function BackupPage() {
     if (!storage) return
     setRestoringPath(path)
     try {
+      // قبل الفحص الملفي، أرسل كتابات النافذة الحالية إلى SQLite؛ لا يقفل هذا النوافذ الأخرى.
+      await flushPendingDesktopSnapshots()
       const result = await storage.restoreFileBackup(path)
       if (result.ok) toast.show('استُبدلت القاعدة بالنسخة المحددة — سيُعاد تشغيل التطبيق الآن ✓')
     } catch (err) {
@@ -540,7 +544,7 @@ export function BackupPage() {
             )}
           </div>
           <div className="text-[11px] text-slate-400 leading-relaxed">
-            تغيير مكان القاعدة: يُغلق الاتصال بأمان، تُنسخ القاعدة كاملة للمكان الجديد (الأصل يبقى نسخة أمان)، ثم يُعاد تشغيل التطبيق تلقائياً.
+            تغيير مكان القاعدة: اختر مجلداً لا يحتوي ملف shopsys.db أو ملفاته المرافقة. يُغلق الاتصال وتُفحص نسخة SQLite قبل تغيير المسار؛ يبقى الأصل، ثم يُعاد تشغيل التطبيق.
           </div>
         </div>
       )}

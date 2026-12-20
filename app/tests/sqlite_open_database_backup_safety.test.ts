@@ -23,3 +23,12 @@ describe('نسخة موثوقة من قاعدة SQLite المفتوحة',()=>{
   try{await expect(copyOpenDatabaseSafely(db.raw,dest)).rejects.toThrow();expect(readFileSync(dest,'utf8')).toBe('keep');expect(db.raw.pragma('integrity_check',{simple:true})).toBe('ok')}finally{spy.mockRestore();db.close();rmSync(dir,{recursive:true,force:true})}
  })
 })
+
+it.each(['-wal', '-shm', '-journal'])('يرفض النشر بجوار ملف مرافق سابق %s دون لمسه', async suffix => {
+  const dir=mkdtempSync(join(tmpdir(),'backup-sidecar-')),path=join(dir,'source.db'),dest=join(dir,'copy.db'),db=await ShopsysDatabase.open(path)
+  try {
+    writeFileSync(dest+suffix,'keep')
+    await expect(copyOpenDatabaseSafely(db.raw,dest)).rejects.toThrow(/المرافقة/)
+    expect(readFileSync(dest+suffix,'utf8')).toBe('keep'); expect(existsSync(dest)).toBe(false)
+  } finally { db.close(); rmSync(dir,{recursive:true,force:true}) }
+})

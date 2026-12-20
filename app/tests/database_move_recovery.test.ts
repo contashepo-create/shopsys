@@ -29,6 +29,12 @@ describe('تغيير مكان القاعدة', () => {
       flush: async () => {}, close: () => {}, copy: () => { throw new Error('disk full') }, point: () => {},
       reopenOriginal: async () => { throw new Error('access denied') }, resume,
     })).rejects.toThrow(/access denied.*disk full/)
-    expect(resume).toHaveBeenCalledOnce()
+    expect(resume).not.toHaveBeenCalled()
   })
+})
+
+it('ينتظر انتهاء النسخة غير المتزامنة قبل تغيير مؤشر القاعدة', async () => {
+  const calls: string[] = []
+  await moveDatabaseWithRecovery({ flush: async () => {}, close: () => {}, copy: async () => { await Promise.resolve(); calls.push('copied') }, point: () => { calls.push('point') }, reopenOriginal: async () => {}, resume: () => {} })
+  expect(calls).toEqual(['copied', 'point'])
 })

@@ -1,5 +1,5 @@
 /** حماية قاعدة البيانات من مجلد التثبيت واسترداد ملف مفقود — بلا Electron. */
-import { existsSync, mkdirSync, readdirSync, realpathSync, readFileSync, writeFileSync, renameSync, unlinkSync, linkSync, statSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, realpathSync, readFileSync, writeFileSync, renameSync, unlinkSync, linkSync, statSync, lstatSync, rmSync } from 'node:fs'
 import { dirname, join, resolve, relative, isAbsolute, win32 } from 'node:path'
 import { createDecipheriv, randomUUID } from 'node:crypto'
 import Database from 'better-sqlite3'
@@ -37,9 +37,20 @@ export function isUnsafeDatabaseLocation(file: string, installDir: string, userD
   return isInsideInstallation(file, installDir) || isInsideInstallation(file, join(userData, 'databases'))
 }
 
+/** لا ننشر قاعدة بجوار بقايا WAL/SHM قد تُقرأ كأنها تخصها، ولا فوق رابط معطوب. */
+function assertEmptyDestination(destination: string): void {
+  for (const suffix of ['', '-wal', '-shm', '-journal']) {
+    try { lstatSync(destination + suffix) } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue
+      throw error
+    }
+    throw new Error('لن تُستبدل قاعدة أو نسخة موجودة أو ملفاتها المرافقة — اختر اسماً جديداً')
+  }
+}
+
 /** نسخة من الاتصال الحي إلى ملف جديد فقط؛ لا يُنشر الملف قبل تثبيته وفحصه. */
 export async function copyOpenDatabaseSafely(db: Database.Database, destination: string): Promise<void> {
-  if (existsSync(destination)) throw new Error('لن تُستبدل قاعدة أو نسخة موجودة — اختر اسماً جديداً')
+  assertEmptyDestination(destination)
   mkdirSync(dirname(destination), { recursive: true })
   const temporary = `${destination}.${randomUUID()}.tmp`
   writeFileSync(temporary, Buffer.alloc(0), { flag: 'wx', mode: 0o600 })
@@ -52,6 +63,7 @@ export async function copyOpenDatabaseSafely(db: Database.Database, destination:
       if (copy.pragma('integrity_check', { simple: true }) !== 'ok' || !copy.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='snapshots'").get()) throw new Error('فشل فحص سلامة النسخة الاحتياطية')
     } finally { copy.close() }
     // الربط على نفس القرص حصري؛ إذا أنشأ أحد الوجهة أثناء النسخ لا تُستبدل.
+    assertEmptyDestination(destination)
     linkSync(temporary, destination)
   } finally {
     for (const suffix of ['', '-wal', '-shm']) { try { unlinkSync(temporary + suffix) } catch { /* ملفات النسخة المؤقتة فقط */ } }
@@ -61,17 +73,20 @@ export async function copyOpenDatabaseSafely(db: Database.Database, destination:
 /** نسخة SQLite متسقة تشمل WAL. لا استبدال لملف موجود، ولا حذف للأصل. */
 export async function copyDatabaseSafely(source: string, destination: string): Promise<void> {
   if (existsSync(destination)) throw new Error('لن تُستبدل قاعدة موجودة أثناء الحماية أو الاسترداد')
+  assertEmptyDestination(destination)
   if (probeShopsysDatabase(source) !== 'ok') throw new Error('ملف قاعدة البيانات غير سليم أو غير قابل للقراءة')
   mkdirSync(dirname(destination), { recursive: true })
   const temporary = `${destination}.${randomUUID()}.tmp`
   const db = new Database(source, { readonly: true, fileMustExist: true })
   let operation = 'validate source connection'
+  let ownsTemporary = false
   try {
     // الفحص على الاتصال الذي سينسخ نفسه؛ يفتح قارئ WAL قبل backup، لا اتصال منفصل فقط.
     if (db.pragma('quick_check', { simple: true }) !== 'ok' || !db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='snapshots'").get()) throw new Error('ملف قاعدة البيانات غير سليم')
     operation = 'exclusive temporary creation'
     // امتلاك ملف الوجهة حصرياً عبر fs قبل فتح SQLite له؛ لا overwrite حتى للمؤقت.
     writeFileSync(temporary, Buffer.alloc(0), { flag: 'wx', mode: 0o600 })
+    ownsTemporary = true
     operation = 'SQLite backup'
     // Windows قد يحتفظ مؤقتاً بقفل WAL/ملف بعد غلق آخر قارئ أو فحصه.
     // مهلة محدودة لأخطاء الفتح/القفل فقط؛ أي فساد/إذن دائم يوقف النسخ.
@@ -82,7 +97,9 @@ export async function copyDatabaseSafely(source: string, destination: string): P
         await new Promise(resolveDelay => setTimeout(resolveDelay, 200 * (attempt + 1)))
         // Backup API قد يزيل وجهته الفاشلة بنفسه؛ ENOENT هنا ليس فشل إعادة المحاولة.
         rmSync(temporary, { force: true })
+        ownsTemporary = false
         writeFileSync(temporary, Buffer.alloc(0), { flag: 'wx', mode: 0o600 })
+        ownsTemporary = true
       }
     }
     operation = 'checkpoint private snapshot'
@@ -97,12 +114,13 @@ export async function copyDatabaseSafely(source: string, destination: string): P
     if (probeShopsysDatabase(temporary) !== 'ok') throw new Error('فشل التحقق من نسخة قاعدة البيانات')
     // نشر ذري دون overwrite؛ الملف المؤقت على نفس القرص.
     operation = 'atomic publish'
+    assertEmptyDestination(destination)
     linkSync(temporary, destination)
   } catch (error) {
     throw new Error(`${operation}: ${(error as Error).message}; source=${source}; destination=${destination}; temporary=${temporary}`, { cause: error })
   } finally {
     db.close()
-    try { unlinkSync(temporary) } catch { /* قد لم تُنشأ النسخة */ }
+    if (ownsTemporary) for (const suffix of ['', '-wal', '-shm']) { try { unlinkSync(temporary + suffix) } catch { /* ملفات النسخة المؤقتة فقط */ } }
   }
 }
 

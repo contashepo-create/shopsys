@@ -327,3 +327,13 @@ it('يرفض تغير اليومية بعد فحصها الأول بفضل فح�
     try { expect(JSON.parse(saved.getSnapshot('shopsys-data').payloadJson!).state.journal).toEqual([entry]) } finally { saved.close() }
   } finally { if (current.raw.open) current.close(); discardStagedBackup(stage) }
 })
+
+it.each(['branches', 'customers', 'suppliers', 'projects', 'items', 'warehouses', 'sales', 'purchases', 'saleReturns', 'purchaseReturns', 'stockMoves'])('الاستعادة الملفية ترفض إسقاط سجل %s قبل إغلاق القاعدة', async group => {
+  const old = { ...baseData, [group]: [{ id: 41 }] }, incoming = { ...baseData, [group]: [] }
+  const { current, next } = await setup(old, incoming)
+  try {
+    expect(() => assertFileRestoreHistory(current.raw, next, key)).toThrow(/تسقط سجلاً/)
+    expect(current.raw.open).toBe(true)
+    expect(current.getSnapshot('shopsys-data').payloadJson).toBe(wrap(old))
+  } finally { current.close() }
+})

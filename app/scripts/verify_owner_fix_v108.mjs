@@ -31,7 +31,7 @@ check('① IPC نقل القاعدة: حوار اختيار + إغلاق آمن 
 /* ─── ② النسخ المزدوجة ─── */
 check('② النسخة الملفية تُكتب في مكانين (بجوار القاعدة + المكان الثاني)', main.includes("join(dirname(dbPath), 'backups', tag)") && main.includes('resolveSecondaryBackupDir().dir'))
 check('② نسخة تلقائية يومية عند الإقلاع', main.includes("backupDatabaseFile('auto'") && main.includes('24 * 60 * 60 * 1000'))
-check('② تنظيف تلقائي: أحدث 20 نسخة لكل مكان', main.includes('files.length - 20'))
+check('② تنظيف تلقائي: النسخة الجديدة و19 سابقة لكل مكان', main.includes('files.length - 19') && main.includes("file !== name") && main.includes('written.push(dest)'))
 check('② المكان الثاني الافتراضي: مجلد المستندات Tahakom-Backups', main.includes("app.getPath('documents'), 'Tahakom-Backups'"))
 
 /* ─── ③ واجهة المستخدم والتحذيرات ─── */
