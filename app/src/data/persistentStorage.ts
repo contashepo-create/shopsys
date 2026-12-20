@@ -1,5 +1,5 @@
 import type { StateStorage } from 'zustand/middleware'
-import { desktopBridge, type DesktopAuditEvent, type DesktopDatabaseBridge, type DesktopJournalEntry } from './desktopBridge.ts'
+import { desktopBridge, type DesktopAuditEvent, type DesktopDatabaseBridge, type DesktopJournalEntry, type DesktopJournalLine } from './desktopBridge.ts'
 import { secureStorage } from './secureStorage.ts'
 import { assertQuantityChangeLinks } from '../core/projectExtractQuantity.ts'
 import { assertFinancialEntityProfiles, type FinancialEntityProfile } from '../core/financialEntities.ts'
@@ -630,7 +630,7 @@ export function newJournalEntries(nextPayloadJson: string, previousPayloadJson: 
       description: typeof entry.description === 'string' ? entry.description : '',
       sourceType: typeof entry.sourceType === 'string' ? entry.sourceType : '',
       sourceId: typeof entry.sourceId === 'number' ? entry.sourceId : null,
-      lines: Array.isArray(entry.lines) ? entry.lines.map((line) => {
+      lines: Array.isArray(entry.lines) ? entry.lines.map((line): DesktopJournalLine => {
         const row = line && typeof line === 'object' ? line as Record<string, unknown> : {}
         return {
           accountCode: typeof row.accountCode === 'string' ? row.accountCode : '',
@@ -638,6 +638,9 @@ export function newJournalEntries(nextPayloadJson: string, previousPayloadJson: 
           credit: typeof row.credit === 'number' ? row.credit : 0,
           ...(typeof row.note === 'string' ? { note: row.note } : {}),
           ...(typeof row.costCenterId === 'number' || row.costCenterId === null ? { costCenterId: row.costCenterId } : {}),
+          ...(row.partyKind === 'customer' || row.partyKind === 'supplier' || row.partyKind === null ? { partyKind: row.partyKind } : {}),
+          ...(typeof row.partyId === 'number' || row.partyId === null ? { partyId: row.partyId } : {}),
+          ...(typeof row.relatedBranchId === 'number' || row.relatedBranchId === null ? { relatedBranchId: row.relatedBranchId } : {}),
         }
       }) : [],
       createdBy: typeof entry.createdBy === 'string' ? entry.createdBy : '',

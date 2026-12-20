@@ -41,6 +41,9 @@ export interface DesktopJournalLine {
   credit: number
   note?: string
   costCenterId?: number | null
+  partyKind?: 'customer' | 'supplier' | null
+  partyId?: number | null
+  relatedBranchId?: number | null
 }
 
 export interface DesktopJournalEntry {

@@ -45,6 +45,9 @@ export interface JournalLineDto {
   credit: number
   note?: string
   costCenterId?: number | null
+  partyKind?: 'customer' | 'supplier' | null
+  partyId?: number | null
+  relatedBranchId?: number | null
 }
 
 export interface JournalEntryDto {
@@ -229,11 +232,42 @@ export class ShopsysDatabase {
         ).run(event.id, event.at, event.user, event.kind, event.title, event.refKey ?? null, this.deviceId, this.branchCode, updated)
       }
 
+      // القيود المحفوظة قبل إضافة حقول الطرف والفرع المقابل قد تكون بلا هذه
+      // الحقول في SQL رغم وجودها في اللقطة. نسمح بعلامة العكس فقط بعد إثبات
+      // أن التفاصيل الجديدة تطابق اللقطة القديمة، دون تعديل الأسطر التاريخية.
+      const priorLinesMatch = (entry: JournalEntryDto): boolean => {
+        const state = persistedState(row?.payload_json ?? null)
+        const entries = Array.isArray(state?.journal) ? state.journal : []
+        const matches = entries.filter((value: unknown) => value && typeof value === 'object' && (value as { id?: unknown }).id === entry.id)
+        if (matches.length !== 1) return false
+        const previous = matches[0] as { lines?: unknown }
+        if (!Array.isArray(previous.lines)) return false
+        const projected = previous.lines.map((line: unknown) => {
+          const value = line && typeof line === 'object' ? line as Record<string, unknown> : {}
+          return {
+            accountCode: typeof value.accountCode === 'string' ? value.accountCode : '',
+            debit: typeof value.debit === 'number' ? value.debit : 0,
+            credit: typeof value.credit === 'number' ? value.credit : 0,
+            ...(typeof value.note === 'string' ? { note: value.note } : {}),
+            ...(typeof value.costCenterId === 'number' || value.costCenterId === null ? { costCenterId: value.costCenterId } : {}),
+            ...(value.partyKind === 'customer' || value.partyKind === 'supplier' || value.partyKind === null ? { partyKind: value.partyKind } : {}),
+            ...(typeof value.partyId === 'number' || value.partyId === null ? { partyId: value.partyId } : {}),
+            ...(typeof value.relatedBranchId === 'number' || value.relatedBranchId === null ? { relatedBranchId: value.relatedBranchId } : {}),
+          }
+        })
+        return JSON.stringify(projected) === JSON.stringify(entry.lines)
+      }
+      const journalLinesMatch = (stored: string, entry: JournalEntryDto): boolean => {
+        if (stored === JSON.stringify(entry.lines)) return true
+        if (!priorLinesMatch(entry)) return false
+        const legacy = entry.lines.map(({ partyKind: _partyKind, partyId: _partyId, relatedBranchId: _relatedBranchId, ...line }) => line)
+        return stored === JSON.stringify(legacy)
+      }
       for (const entry of input.journalEntries ?? []) {
         const existing = this.db.prepare('SELECT entry_number, date, description, source_type, source_id, lines_json, created_by, created_at, reversed_by_entry_id, reverses_entry_id FROM journal WHERE id = ?').get(entry.id) as
           | { entry_number: number; date: string; description: string; source_type: string; source_id: number | null; lines_json: string; created_by: string; created_at: string; reversed_by_entry_id: number | null; reverses_entry_id: number | null }
           | undefined
-        if (existing && (existing.entry_number !== entry.entryNumber || existing.date !== entry.date || existing.description !== entry.description || existing.source_type !== entry.sourceType || existing.source_id !== entry.sourceId || existing.lines_json !== JSON.stringify(entry.lines) || existing.created_by !== entry.createdBy || existing.created_at !== entry.createdAt || existing.reverses_entry_id !== entry.reversesEntryId || (existing.reversed_by_entry_id != null && existing.reversed_by_entry_id !== entry.reversedByEntryId))) {
+        if (existing && (existing.entry_number !== entry.entryNumber || existing.date !== entry.date || existing.description !== entry.description || existing.source_type !== entry.sourceType || existing.source_id !== entry.sourceId || !journalLinesMatch(existing.lines_json, entry) || existing.created_by !== entry.createdBy || existing.created_at !== entry.createdAt || existing.reverses_entry_id !== entry.reversesEntryId || (existing.reversed_by_entry_id != null && existing.reversed_by_entry_id !== entry.reversedByEntryId))) {
           throw new Error(`القيد #${entry.id} في جدول SQLite لا يطابق هوية القيد أو علامة عكسه — راجع الدفتر`)
         }
         this.db.prepare(
