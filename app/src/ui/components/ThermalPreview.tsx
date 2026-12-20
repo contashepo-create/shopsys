@@ -10,7 +10,7 @@
  * المكون يقرأ حالته من متجر المعاينة العام — يُرندر مرة واحدة في App فوق
  * كل المسارات، وأي صفحة تفتح المعاينة عبر openPrintPreview().
  */
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { Printer, Settings2, SlidersHorizontal, Maximize2, PanelBottomOpen, X, GripVertical } from 'lucide-react'
 import { OverlayPortal } from './ui.tsx'
@@ -30,8 +30,13 @@ const PAPER_58_PX = 220 // رول 58mm
 const A4_PX = 560 // عرض معاينة مريح للفاتورة الكبيرة
 
 export function ThermalPreview() {
+  const sessionId = usePrintPreview(state => state.sessionId)
+  return <ThermalPreviewContent key={sessionId} />
+}
+
+function ThermalPreviewContent() {
   const nav = useNavigate()
-  const { open, handle, mini, closePreview, setMini, refresh, scale, setScale, rebuildError, sessionId } = usePrintPreview()
+  const { open, handle, mini, closePreview, setMini, refresh, scale, setScale, rebuildError } = usePrintPreview()
   const receipt = useAppStore((s) => s.receipt)
   const reportPrint = useAppStore((s) => s.reportPrint)
   const warehouseReceipt = useAppStore((s) => s.warehouseReceipt)
@@ -45,11 +50,10 @@ export function ThermalPreview() {
   const [stampX, setStampX] = useState(60)
   const [stampY, setStampY] = useState(180)
   const signature = useDataStore(s => s.loggedOut || (s.currentUserId != null && !s.appUsers.some(user => user.id === s.currentUserId && user.active)) ? '' : s.userPrefs[userPrefsKey(s.currentUserId)]?.signatureImageDataUrl ?? '')
-  useLayoutEffect(() => { stampRequest.current++; setShowSignature(false); setStamp(''); setMarkError(''); setSignatureX(10); setSignatureY(180); setStampX(60); setStampY(180) }, [sessionId])
-  const marks: PreviewMark[] = [
+  const marks = useMemo<PreviewMark[]>(() => [
     ...(showSignature && validUserSignature(signature) ? [{ dataUrl: signature, x: signatureX, y: signatureY, width: 35 }] : []),
     ...(stamp ? [{ dataUrl: stamp, x: stampX, y: stampY, width: 30 }] : []),
-  ]
+  ], [showSignature, signature, signatureX, signatureY, stamp, stampX, stampY])
   const marksSupported = !marks.length || /<\/body\s*>/i.test(handle?.html ?? '')
   const html = applyPreviewScale(applyPreviewMarks(handle?.html ?? '', marks), scale)
   const wide = handle?.wide ?? false
@@ -142,7 +146,7 @@ export function ThermalPreview() {
     /* fromPreview: هذا هو زر الطباعة داخل نافذة المعاينة نفسها — لا تفتح معاينة ثانية */
     printHtml(applyPreviewScale(applyPreviewMarks(current.html, marks), scale), { silent: current.settingsKind === 'report' ? false : useAppStore.getState().receipt.silentPrint ?? false, fromPreview: true })
     closePreview()
-  }, [closePreview, scale, showSignature, signature, signatureX, signatureY, stamp, stampX, stampY])
+  }, [closePreview, scale, marks])
 
   /* اختصارات النافذة (Escape=إغلاق · Enter=طباعة) **في النافذة الكاملة فقط**:
      في الوضع المصغّر لا نلمس لوحة المفاتيح إطلاقاً — المستخدم يعمل في قسم
