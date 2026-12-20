@@ -116,6 +116,8 @@ const DOCUMENTED_DEAD_FILES = new Map([
   ['desktop/sqlite/journalMigrationTrial.ts', 'تجربة اليومية المعزولة — مختبرة وغير موصلة بالإنتاج'],
   ['desktop/sqlite/migrationInventory.ts', 'جرد ترحيل للقراءة فقط — أداة اختبار غير موصلة بالإنتاج'],
   ['desktop/sqlite/mirrorReconciliation.ts', 'مقارنة مرايا للقراءة فقط — أداة اختبار غير موصلة بالإنتاج'],
+  ['desktop/sqlite/ledgerReconciliation.ts', 'مطابقة اليومية والتدقيق للقراءة فقط — أداة اختبار غير موصلة بالإنتاج'],
+  ['desktop/sqlite/ledgerRepairTrial.ts', 'تجربة تصحيح أدلة على نسخة معزولة — غير موصلة بالإنتاج'],
   ['desktop/sqlite/shadowProjection.ts', 'إسقاط لقطات معزول — مختبر وغير موصل بالإنتاج'],
   ['desktop/sqlite/snapshotBundleTrial.ts', 'حزمة قاعدة ومرفقات تجريبية معزولة — مختبرة وغير موصلة بالإنتاج'],
   ['src/vite-env.d.ts', 'بيان أنواع لـVite لا يُستورد وقت التشغيل'],
