@@ -16,6 +16,7 @@ import { Printer, Settings2, SlidersHorizontal, Maximize2, PanelBottomOpen, X, G
 import { OverlayPortal } from './ui.tsx'
 import { usePrintPreview } from './printPreviewStore.ts'
 import { useAppStore } from '../../stores/app.store.ts'
+import { resolveThermalPrintSettings } from '../../core/receipt.ts'
 import { printHtml } from '../print/printReceipt.ts'
 import { applyPreviewScale, estimateA4Scale } from '../print/previewScale.ts'
 import { QuickPrintSettings } from './QuickPrintSettings.tsx'
@@ -36,7 +37,8 @@ export function ThermalPreview() {
   const html = applyPreviewScale(handle?.html ?? '', scale)
   const wide = handle?.wide ?? false
   const title = handle?.title ?? (wide ? 'معاينة المستند قبل الطباعة' : 'معاينة الإيصال الحراري')
-  const paper = wide ? A4_PX : receipt.paperWidth === '58' ? PAPER_58_PX : PAPER_PX
+  const thermalWidth = resolveThermalPrintSettings(receipt).paperWidth
+  const paper = wide ? A4_PX : thermalWidth === '58' ? PAPER_58_PX : PAPER_PX
   const frameRef = useRef<HTMLIFrameElement>(null)
   const [pos, setPos] = useState<{ x: number; y: number } | null>(null)
   const dragRef = useRef<{ dx: number; dy: number } | null>(null)
@@ -220,7 +222,7 @@ export function ThermalPreview() {
         <header onPointerDown={startDrag} data-thermal-drag>
           <span className="thermal-grip" aria-hidden="true"><GripVertical size={13} /></span>
           <b><Printer size={13} /> {title}</b>
-          <small>{handle?.settingsKind === 'report' ? 'تقرير — اسحب النافذة بحرية' : wide ? 'فاتورة كبيرة — اسحب النافذة بحرية' : `رول ${receipt.paperWidth}mm — اسحب النافذة بحرية`}</small>
+          <small>{handle?.settingsKind === 'report' ? 'تقرير — اسحب النافذة بحرية' : wide ? 'فاتورة كبيرة — اسحب النافذة بحرية' : `رول ${thermalWidth}mm — اسحب النافذة بحرية`}</small>
           <button type="button" onClick={closePreview} aria-label="إغلاق المعاينة"><X size={13} /></button>
         </header>
 

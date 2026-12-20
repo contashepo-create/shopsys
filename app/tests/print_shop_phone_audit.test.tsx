@@ -1,5 +1,5 @@
 import { afterEach, expect, it } from 'vitest'
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act as actBranch, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { A4_STYLES, DEFAULT_RECEIPT_SETTINGS, buildSimpleDocModel } from '../src/core/receipt.ts'
 import { renderInvoiceA4Html } from '../src/ui/print/printInvoiceA4.ts'
 import { renderReceiptHtml } from '../src/ui/print/printReceipt.ts'
@@ -49,4 +49,40 @@ it('حل هوية المنشأة يحفظ الهاتف في النموذج وي�
  expect(resolved.receipt.headerLines).toContain('الهاتف: 01012345678')
  const legacy = { ...settings, showShopPhone: undefined } as unknown as typeof settings
  expect(renderReceiptHtml(model, cur, legacy)).toContain('010 1234 5678')
+})
+it('تغيير إعدادات الرول يفصل تصميمه عن A4 ويحافظ على هوية الفرع والسلوك القديم', () => {
+ useAppStore.setState({ receipt: settings, baseReceipt: settings })
+ render(<QuickPrintSettings />)
+ fireEvent.change(document.querySelector('[data-quick-paper]')!, { target: { value: '58' } })
+ fireEvent.click(screen.getByLabelText('هاتف المنشأة'))
+ const current = useAppStore.getState().receipt
+ expect(current.paperWidth).toBe('80')
+ expect(current.showShopPhone).toBe(true)
+ expect(current.thermalPrint).toMatchObject({ paperWidth: '58', showShopPhone: false })
+ expect(renderReceiptHtml(model, cur, current)).toContain('size: 48mm auto')
+ expect(renderReceiptHtml(model, cur, current)).not.toContain('010 1234 5678')
+ expect(renderReceiptHtml(model, cur, current)).toContain('99912345')
+ expect(renderInvoiceA4Html(model, cur, current)).toContain('010 1234 5678')
+ useAppStore.getState().updateReceipt({ showShopPhone: false, accentColor: '#aabbcc' })
+ fireEvent.click(screen.getByLabelText('هاتف المنشأة'))
+ const changed = useAppStore.getState().receipt
+ expect(changed.showShopPhone).toBe(false)
+ expect(changed.thermalPrint?.showShopPhone).toBe(true)
+ expect(changed.thermalPrint?.accentColor).toBe(settings.accentColor)
+ expect(renderReceiptHtml(model, cur, changed)).toContain('010 1234 5678')
+ expect(renderInvoiceA4Html(model, cur, changed)).not.toContain('010 1234 5678')
+ expect(renderReceiptHtml(model, cur, settings)).toContain('size: 72mm auto')
+})
+it('إعدادات الرول تحفظ لكل فرع دون تعديل إعداد الفرع الرئيسي', () => {
+ useAppStore.getState().setActiveBranchContext(null)
+ useAppStore.getState().updateReceipt({ ...settings, thermalPrint: undefined })
+ render(<QuickPrintSettings />)
+ fireEvent.change(document.querySelector('[data-quick-paper]')!, { target: { value: '58' } })
+ expect(useAppStore.getState().receipt.thermalPrint?.paperWidth).toBe('58')
+ actBranch(() => useAppStore.getState().setActiveBranchContext({ id: 82, nameAr: 'فرع اختبار', isMain: false, warehouseId: 2 }))
+ fireEvent.change(document.querySelector('[data-quick-paper]')!, { target: { value: '80' } })
+ expect(useAppStore.getState().receipt.thermalPrint?.paperWidth).toBe('80')
+ actBranch(() => useAppStore.getState().setActiveBranchContext(null))
+ expect(useAppStore.getState().receipt.thermalPrint?.paperWidth).toBe('58')
+ useAppStore.getState().removeBranchBusinessProfile(82)
 })

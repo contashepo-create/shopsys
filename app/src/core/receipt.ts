@@ -173,6 +173,9 @@ export function resolvePrintBackground(settings: {
 }
 
 export interface ReceiptSettings {
+  /** إعدادات الرول المستقلة؛ غيابها يحافظ على إعدادات الطباعة القديمة. */
+  thermalPrint?: ThermalPrintSettings
+
   paperWidth: PaperWidth
   defaultTemplate: InvoiceTemplate
   a4Style: A4Style
@@ -267,6 +270,29 @@ export interface ReceiptSettings {
   cashierPrint: boolean
   /** طباعة تلقائية فور حفظ الفاتورة (بالنمط الذي يحدده الزران الآخران) */
   printAfterSave: boolean
+}
+
+/** عناصر التصميم التي يمكن ضبطها للرول دون تغيير فاتورة الورق الثابت. */
+export type ThermalPrintSettings = Pick<ReceiptSettings, 'paperWidth' | 'accentColor' | 'showLogo' | 'showCompanyName' | 'showShopPhone' | 'showDate' | 'showOperator' | 'showFooter' | 'fontScale'>
+
+/** لا تنسخ الهوية أو إعدادات الحساب إلى ملف القالب؛ هوية الفرع تبقى مرجعها الأصلي. */
+export function thermalPrintSnapshot(settings: ReceiptSettings): ThermalPrintSettings {
+  const current = settings.thermalPrint
+  return {
+    paperWidth: current?.paperWidth ?? settings.paperWidth,
+    accentColor: current?.accentColor ?? settings.accentColor,
+    showLogo: current?.showLogo ?? settings.showLogo,
+    showCompanyName: current?.showCompanyName ?? (settings.showCompanyName !== false),
+    showShopPhone: current?.showShopPhone ?? settings.showShopPhone,
+    showDate: current?.showDate ?? settings.showDate,
+    showOperator: current?.showOperator ?? settings.showOperator,
+    showFooter: current?.showFooter ?? settings.showFooter,
+    fontScale: current?.fontScale ?? settings.fontScale ?? 'large',
+  }
+}
+
+export function resolveThermalPrintSettings(settings: ReceiptSettings): ReceiptSettings {
+  return settings.thermalPrint ? { ...settings, ...thermalPrintSnapshot(settings) } : settings
 }
 
 export const DEFAULT_RECEIPT_SETTINGS: ReceiptSettings = {

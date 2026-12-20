@@ -11,7 +11,7 @@
  * كل عنصر يحترم مفاتيح الإظهار/الإخفاء في إعدادات الطباعة — ومنها المفتاح الجديد
  * `showOperator` الذي يُظهر/يُخفي اسم من قام بالطباعة.
  */
-import { invoiceHeaderLines, resolvePrintBackground, type ReceiptModel, type ReceiptSettings } from '../../core/receipt.ts'
+import { invoiceHeaderLines, resolvePrintBackground, resolveThermalPrintSettings, type ReceiptModel, type ReceiptSettings } from '../../core/receipt.ts'
 import type { CurrencyConfig } from '../../core/money.ts'
 import { formatMinor } from '../../core/money.ts'
 import { barcodeSvg } from '../../core/code128.ts'
@@ -24,7 +24,8 @@ const esc = (s: string) =>
   s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
 
 /** HTML كامل للإيصال — دالة خالصة (تُفحص في verify) */
-export function renderReceiptHtml(model: ReceiptModel, cur: CurrencyConfig, settings: ReceiptSettings): string {
+export function renderReceiptHtml(model: ReceiptModel, cur: CurrencyConfig, sourceSettings: ReceiptSettings): string {
+  const settings = resolveThermalPrintSettings(sourceSettings)
   const paper = settings.paperWidth
   const wide = paper === '80'
   /* طلب المالك: «تكبير الخط قليلاً في الفاتورة وجعله بولد» — الوضع الكبير

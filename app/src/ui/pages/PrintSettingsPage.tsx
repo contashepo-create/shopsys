@@ -13,7 +13,7 @@ import { WAREHOUSE_RECEIPT_LABELS, type WarehouseReceiptSettings } from '../../c
 import { useAppStore } from '../../stores/app.store.ts'
 import { getCountry } from '../../core/countries.ts'
 import {
-  buildReceiptModel, A4_STYLES, headerLineItemsOf, visibleHeaderLines,
+  buildReceiptModel, A4_STYLES, headerLineItemsOf, visibleHeaderLines, thermalPrintSnapshot, resolveThermalPrintSettings,
   IDENTITY_HEADER_KEYS, IDENTITY_HEADER_LABELS, DEFAULT_IDENTITY_HEADER_VISIBILITY, CUSTOMER_FIELD_KEYS, CUSTOMER_FIELD_LABELS, DEFAULT_CUSTOMER_FIELD_VISIBILITY,
   type PaperWidth, type InvoiceTemplate, type ReceiptSettings, type HeaderLineItem, type IdentityHeaderVisibility, type CustomerFieldVisibility,
 } from '../../core/receipt.ts'
@@ -77,6 +77,7 @@ function readLogoFile(file: File, onDone: (dataUrl: string) => void, onError: ()
 
 export function PrintSettingsPage() {
   const { setup, receipt, autoPrintAfterSale, updateReceipt, setAutoPrint, reportPrint, baseReportPrint, updateReportPrint, warehouseReceipt, updateWarehouseReceipt, resetWarehouseReceipt, printerProfiles, setPrinterProfile, activeBranchContext, branchBusinessProfiles } = useAppStore()
+  const thermalReceipt = resolveThermalPrintSettings(receipt)
   const toast = useToast()
   const fileRef = useRef<HTMLInputElement>(null)
   const cur = useMemo(
@@ -395,8 +396,8 @@ export function PrintSettingsPage() {
               {(['80', '58'] as PaperWidth[]).map((p) => (
                 <button
                   key={p}
-                  onClick={() => updateReceipt({ paperWidth: p })}
-                  className={`p-3 rounded-xl border-2 font-bold text-sm transition-all ${receipt.paperWidth === p ? 'border-brand-500/60 bg-brand-500/10 text-brand-700 dark:text-brand-300' : 'border-slate-200 dark:border-slate-700 text-slate-400'}`}
+                  onClick={() => updateReceipt({ thermalPrint: { ...thermalPrintSnapshot(receipt), paperWidth: p } })}
+                  className={`p-3 rounded-xl border-2 font-bold text-sm transition-all ${thermalReceipt.paperWidth === p ? 'border-brand-500/60 bg-brand-500/10 text-brand-700 dark:text-brand-300' : 'border-slate-200 dark:border-slate-700 text-slate-400'}`}
                 >
                   {p} مم {p === '80' ? '(الأشهر)' : '(صغير)'}
                 </button>
@@ -726,14 +727,14 @@ export function PrintSettingsPage() {
 
         <div className="rounded-2xl bg-slate-100 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 p-5">
           <div className="text-[12px] font-bold text-slate-400 mb-3 flex items-center gap-1.5">
-            <Printer size={13} /> معاينة الإيصال الحراري ({receipt.paperWidth} مم)
+            <Printer size={13} /> معاينة الإيصال الحراري ({thermalReceipt.paperWidth} مم)
           </div>
-          <div className="mx-auto overflow-hidden rounded-lg shadow-xl bg-white" style={{ width: receipt.paperWidth === '80' ? 290 : 200, height: 420 }}>
+          <div className="mx-auto overflow-hidden rounded-lg shadow-xl bg-white" style={{ width: thermalReceipt.paperWidth === '80' ? 290 : 200, height: 420 }}>
             <iframe
               title="معاينة الإيصال"
               srcDoc={thermalHtml}
               className="border-0 pointer-events-none"
-              style={{ width: receipt.paperWidth === '80' ? 290 : 200, height: 420 }}
+              style={{ width: thermalReceipt.paperWidth === '80' ? 290 : 200, height: 420 }}
             />
           </div>
         </div>

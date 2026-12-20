@@ -8,12 +8,14 @@
  * كل تغيير يُكتب في إعدادات الطباعة مباشرة، والمعاينة الحية تتحدث فوراً.
  */
 import { useAppStore } from '../../stores/app.store.ts'
-import { A4_STYLES, type PaperWidth } from '../../core/receipt.ts'
+import { A4_STYLES, thermalPrintSnapshot, resolveThermalPrintSettings, type PaperWidth, type ThermalPrintSettings } from '../../core/receipt.ts'
 import { usePrintBackgroundLayer } from '../hooks/usePrintBackgroundLayer.ts'
 
 export function QuickPrintSettings({ wide = false }: { wide?: boolean }) {
-  const receipt = useAppStore((s) => s.receipt)
-  const updateReceipt = useAppStore((s) => s.updateReceipt)
+  const sourceReceipt = useAppStore((s) => s.receipt)
+  const updateSourceReceipt = useAppStore((s) => s.updateReceipt)
+  const receipt = wide ? sourceReceipt : resolveThermalPrintSettings(sourceReceipt)
+  const updateReceipt = (patch: Partial<ThermalPrintSettings>) => updateSourceReceipt(wide ? patch : { thermalPrint: { ...thermalPrintSnapshot(sourceReceipt), ...patch } })
   const bg = usePrintBackgroundLayer('receipt')
   const bgSlots = [
     { key: 'background', label: 'الخلفية', set: bg.layer.backgroundDataUrl !== '', clear: { backgroundDataUrl: '' } },
@@ -22,6 +24,7 @@ export function QuickPrintSettings({ wide = false }: { wide?: boolean }) {
   ] as const
   return (
     <div className="thermal-preview-quick-body" dir="rtl">
+      {!wide && <p className="text-xs">بعض خيارات الرول مستقلة؛ التذييل والصور وملخص الضريبة وبيانات العميل ما زالت مشتركة.</p>}
       <div className="thermal-preview-quick-grid">
         <label>
           عرض الورق
@@ -42,7 +45,7 @@ export function QuickPrintSettings({ wide = false }: { wide?: boolean }) {
         </label>
         <label className="thermal-preview-quick-wide">
           تذييل الفاتورة
-          <input className="thermal-preview-quick-input" data-quick-footer value={receipt.footerText} onChange={(event) => updateReceipt({ footerText: event.target.value })} />
+          <input className="thermal-preview-quick-input" data-quick-footer value={receipt.footerText} onChange={(event) => updateSourceReceipt({ footerText: event.target.value })} />
         </label>
       </div>
       <div className="thermal-preview-quick-toggles">
@@ -62,7 +65,7 @@ export function QuickPrintSettings({ wide = false }: { wide?: boolean }) {
               type="checkbox"
               data-quick-toggle={key}
               checked={key === 'showShopPhone' || key === 'showCompanyName' ? receipt[key] !== false : receipt[key] === true}
-              onChange={(event) => updateReceipt({ [key]: event.target.checked })}
+              onChange={(event) => { if (!wide && (key === 'showTaxSummary' || key === 'showCustomerDetails')) updateSourceReceipt({ [key]: event.target.checked }); else updateReceipt({ [key]: event.target.checked }) }}
             />
             {labelAr}
           </label>
@@ -89,7 +92,7 @@ export function QuickPrintSettings({ wide = false }: { wide?: boolean }) {
             className="thermal-preview-quick-input"
             data-quick-a4style
             value={receipt.a4Style}
-            onChange={(event) => updateReceipt({ a4Style: event.target.value as typeof receipt.a4Style })}
+            onChange={(event) => updateSourceReceipt({ a4Style: event.target.value as typeof receipt.a4Style })}
           >
             {A4_STYLES.map((style) => <option key={style.id} value={style.id}>{style.nameAr}</option>)}
           </select>
