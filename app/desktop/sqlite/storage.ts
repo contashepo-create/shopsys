@@ -350,18 +350,20 @@ export class ShopsysDatabase {
       { snowflake_id: number; payload_id: number | null; payload_json: string; seq: number; deleted_at: string | null }[]
     const oldJsonByKey = new Map<string, string>()
     const snowflakeByKey = new Map<string, number>()
+    const seqByKey = new Map<string, number>()
     const deadKeys = new Set<string>()
     for (const row of existing) {
       const key = rowKey(row.payload_id, row.seq)
       oldJsonByKey.set(key, row.payload_json)
       snowflakeByKey.set(key, row.snowflake_id)
+      seqByKey.set(key, row.seq)
       if (rowIsDead(row)) deadKeys.add(key)
     }
 
     const upsert = this.db.prepare(
       `INSERT INTO "${table}" (snowflake_id, payload_id, payload_json, origin_device, origin_branch, updated_at, seq)
        VALUES (?, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT(snowflake_id) DO UPDATE SET payload_json=excluded.payload_json, updated_at=excluded.updated_at, deleted_at=NULL`,
+       ON CONFLICT(snowflake_id) DO UPDATE SET payload_json=excluded.payload_json, seq=excluded.seq, updated_at=excluded.updated_at, deleted_at=NULL`,
     )
     const tombstone = this.db.prepare(`UPDATE "${table}" SET deleted_at = ?, updated_at = ? WHERE snowflake_id = ? AND deleted_at IS NULL`)
     const docNumber = this.db.prepare('INSERT OR IGNORE INTO doc_numbers (branch, doc_type, number, origin_device, created_at) VALUES (?, ?, ?, ?, ?)')
@@ -376,7 +378,7 @@ export class ShopsysDatabase {
       const previous = oldJsonByKey.get(key)
       /* الحمولة نفسها وصف حيّ — لم يتغير شيء؛ لكنه إن كان محذوفاً ناعماً
        * فيُستأنف (إعادة إدخال نفس المفتاح ليست تغييراً بل عودة). */
-      if (previous === json && !deadKeys.has(key)) {
+      if (previous === json && !deadKeys.has(key) && seqByKey.get(key) === seq) {
         seq += 1
         continue
       }
