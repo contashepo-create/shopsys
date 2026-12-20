@@ -16,7 +16,7 @@ export function QuickPrintSettings({ wide = false }: { wide?: boolean }) {
   const updateSourceReceipt = useAppStore((s) => s.updateReceipt)
   const receipt = wide ? sourceReceipt : resolveThermalPrintSettings(sourceReceipt)
   const updateReceipt = (patch: Partial<ThermalPrintSettings>) => updateSourceReceipt(wide ? patch : { thermalPrint: { ...thermalPrintSnapshot(sourceReceipt), ...patch } })
-  const bg = usePrintBackgroundLayer('receipt')
+  const bg = usePrintBackgroundLayer(wide ? 'receipt' : 'thermal')
   const bgSlots = [
     { key: 'background', label: 'الخلفية', set: bg.layer.backgroundDataUrl !== '', clear: { backgroundDataUrl: '' } },
     { key: 'header', label: 'الترويسة', set: bg.layer.headerImageDataUrl !== '', clear: { headerImageDataUrl: '' } },
@@ -24,7 +24,7 @@ export function QuickPrintSettings({ wide = false }: { wide?: boolean }) {
   ] as const
   return (
     <div className="thermal-preview-quick-body" dir="rtl">
-      {!wide && <p className="text-xs">بعض خيارات الرول مستقلة؛ التذييل والصور وملخص الضريبة وبيانات العميل ما زالت مشتركة.</p>}
+      {!wide && <p className="text-xs">إعدادات الرول مستقلة؛ بيانات العميل التفصيلية ما زالت مشتركة مع الفاتورة الكبيرة.</p>}
       <div className="thermal-preview-quick-grid">
         <label>
           عرض الورق
@@ -45,7 +45,7 @@ export function QuickPrintSettings({ wide = false }: { wide?: boolean }) {
         </label>
         <label className="thermal-preview-quick-wide">
           تذييل الفاتورة
-          <input className="thermal-preview-quick-input" data-quick-footer value={receipt.footerText} onChange={(event) => updateSourceReceipt({ footerText: event.target.value })} />
+          <input className="thermal-preview-quick-input" data-quick-footer value={receipt.footerText} onChange={(event) => updateReceipt({ footerText: event.target.value })} />
         </label>
       </div>
       <div className="thermal-preview-quick-toggles">
@@ -65,7 +65,7 @@ export function QuickPrintSettings({ wide = false }: { wide?: boolean }) {
               type="checkbox"
               data-quick-toggle={key}
               checked={key === 'showShopPhone' || key === 'showCompanyName' ? receipt[key] !== false : receipt[key] === true}
-              onChange={(event) => { if (!wide && (key === 'showTaxSummary' || key === 'showCustomerDetails')) updateSourceReceipt({ [key]: event.target.checked }); else updateReceipt({ [key]: event.target.checked }) }}
+              onChange={(event) => { if (!wide && key === 'showCustomerDetails') updateSourceReceipt({ [key]: event.target.checked }); else updateReceipt({ [key]: event.target.checked }) }}
             />
             {labelAr}
           </label>

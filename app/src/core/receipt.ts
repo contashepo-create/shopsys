@@ -273,7 +273,7 @@ export interface ReceiptSettings {
 }
 
 /** عناصر التصميم التي يمكن ضبطها للرول دون تغيير فاتورة الورق الثابت. */
-export type ThermalPrintSettings = Pick<ReceiptSettings, 'paperWidth' | 'accentColor' | 'showLogo' | 'showCompanyName' | 'showShopPhone' | 'showDate' | 'showOperator' | 'showFooter' | 'fontScale'>
+export type ThermalPrintSettings = Pick<ReceiptSettings, 'paperWidth' | 'accentColor' | 'showLogo' | 'showCompanyName' | 'showShopPhone' | 'showDate' | 'showOperator' | 'showTaxSummary' | 'showFooter' | 'fontScale' | 'footerText' | 'headerImageDataUrl' | 'headerImageHeightMm' | 'headerImageHidesIdentity' | 'footerImageDataUrl' | 'footerImageHeightMm' | 'footerImageHidesFooterText'>
 
 /** لا تنسخ الهوية أو إعدادات الحساب إلى ملف القالب؛ هوية الفرع تبقى مرجعها الأصلي. */
 export function thermalPrintSnapshot(settings: ReceiptSettings): ThermalPrintSettings {
@@ -286,8 +286,16 @@ export function thermalPrintSnapshot(settings: ReceiptSettings): ThermalPrintSet
     showShopPhone: current?.showShopPhone ?? settings.showShopPhone,
     showDate: current?.showDate ?? settings.showDate,
     showOperator: current?.showOperator ?? settings.showOperator,
+    showTaxSummary: current?.showTaxSummary ?? settings.showTaxSummary,
     showFooter: current?.showFooter ?? settings.showFooter,
     fontScale: current?.fontScale ?? settings.fontScale ?? 'large',
+    footerText: current?.footerText ?? settings.footerText,
+    headerImageDataUrl: current?.headerImageDataUrl ?? settings.headerImageDataUrl ?? '',
+    headerImageHeightMm: current?.headerImageHeightMm ?? settings.headerImageHeightMm ?? 40,
+    headerImageHidesIdentity: current?.headerImageHidesIdentity ?? settings.headerImageHidesIdentity ?? true,
+    footerImageDataUrl: current?.footerImageDataUrl ?? settings.footerImageDataUrl ?? '',
+    footerImageHeightMm: current?.footerImageHeightMm ?? settings.footerImageHeightMm ?? 25,
+    footerImageHidesFooterText: current?.footerImageHidesFooterText ?? settings.footerImageHidesFooterText ?? true,
   }
 }
 
@@ -379,6 +387,8 @@ export interface ReceiptModel {
   taxBaseLabel?: string
   discountMinor: Minor // إجمالي الخصومات (يظهر فقط إن وجد)
   taxLabel: string | null // «ض.ق.م 14٪ (مشمولة)» أو null
+  /** تسمية محايدة عن قالب الطباعة، للسماح باستقلال خيار إظهار الضريبة. */
+  taxLabelWhenVisible?: string | null
   taxMinor: Minor
   totalMinor: Minor // المستحق النهائي
   /** المحصل وقت البيع (الدفع المجزأ) — يُطبع «المدفوع/المتبقي» عندما لا يساوي الإجمالي */
@@ -467,10 +477,11 @@ export function buildReceiptModel(args: {
   /* قرار المالك: لا تُكتب «معفى» ولا ما شابهها في الفاتورة — النسب الصفرية
      تُحذف من التسمية، وإن لم تبق نسبة موجبة فلا يُطبع سطر ضريبة أصلاً. */
   const vatLabel = vatSet.filter((p) => p > 0).map((p) => `${p}٪`).join(' / ')
-  const taxLabel =
-    settings.showTaxSummary && totals.taxMinor > 0 && vatLabel
+  const taxLabelWhenVisible =
+    totals.taxMinor > 0 && vatLabel
       ? `ض.ق.م من السطور ${vatLabel} ${args.taxInclusive ? (charges.some(charge => charge.taxable && charge.amountMinor > 0) ? '(ضريبة الأصناف مشمولة والرسوم مضافة)' : '(مشمولة في الإجمالي)') : '(مضافة)'}`
       : null
+  const taxLabel = settings.showTaxSummary ? taxLabelWhenVisible : null
   return {
     shopName: settings.shopName || 'تَحَكَّم',
     headerLines: settings.headerLines.filter((l) => l.trim()),
@@ -490,6 +501,7 @@ export function buildReceiptModel(args: {
     ...(lines.some(line => line.vatPercentOverride === 0 || (line.vatExemptPerUnitMinor ?? 0) > 0) ? { taxBaseLabel: 'صافي القيمة قبل الضريبة' } : {}),
     discountMinor: totals.discountMinor,
     taxLabel,
+    taxLabelWhenVisible,
     taxMinor: totals.taxMinor,
     totalMinor: totals.totalMinor,
     paidMinor: paid,

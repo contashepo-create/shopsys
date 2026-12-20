@@ -1,6 +1,6 @@
 import { afterEach, expect, it } from 'vitest'
 import { act as actBranch, cleanup, fireEvent, render, screen } from '@testing-library/react'
-import { A4_STYLES, DEFAULT_RECEIPT_SETTINGS, buildSimpleDocModel } from '../src/core/receipt.ts'
+import { A4_STYLES, DEFAULT_RECEIPT_SETTINGS, buildSimpleDocModel, thermalPrintSnapshot } from '../src/core/receipt.ts'
 import { renderInvoiceA4Html } from '../src/ui/print/printInvoiceA4.ts'
 import { renderReceiptHtml } from '../src/ui/print/printReceipt.ts'
 import { buildModelHtml, printModelWithTemplate } from '../src/ui/print/printDoc.ts'
@@ -85,4 +85,25 @@ it('إعدادات الرول تحفظ لكل فرع دون تعديل إعدا�
  actBranch(() => useAppStore.getState().setActiveBranchContext(null))
  expect(useAppStore.getState().receipt.thermalPrint?.paperWidth).toBe('58')
  useAppStore.getState().removeBranchBusinessProfile(82)
+})
+it('تذييل الرول مستقل عن A4 ويحافظ على مرجع المستند', () => {
+ useAppStore.setState({ receipt: settings, baseReceipt: settings })
+ render(<QuickPrintSettings />)
+ fireEvent.change(document.querySelector('[data-quick-footer]')!, { target: { value: 'تذييل حراري منفصل' } })
+ const current = useAppStore.getState().receipt
+ expect(current.footerText).toBe(settings.footerText)
+ expect(current.thermalPrint?.footerText).toBe('تذييل حراري منفصل')
+ const withRef = { ...model, footerText: `مرجع 123 — ${settings.footerText}` }
+ expect(renderReceiptHtml(withRef, cur, current)).toContain('مرجع 123 — تذييل حراري منفصل')
+ expect(renderInvoiceA4Html(withRef, cur, current)).toContain(settings.footerText)
+ expect(renderInvoiceA4Html(withRef, cur, current)).not.toContain('تذييل حراري منفصل')
+})
+it('ملخص ضريبة الرول مستقل حتى عندما تخفي فاتورة A4 ملخصها', () => {
+ const thermalOff = { ...settings, showTaxSummary: true, thermalPrint: { ...thermalPrintSnapshot(settings), showTaxSummary: false } }
+ const taxable = { ...model, taxLabel: 'ضريبة 15٪', taxLabelWhenVisible: 'ضريبة 15٪', taxMinor: 1500, taxBaseMinor: 10000 }
+ expect(renderReceiptHtml(taxable, cur, thermalOff)).not.toContain('ضريبة 15٪')
+ expect(renderInvoiceA4Html(taxable, cur, thermalOff)).toContain('ضريبة 15٪')
+ const largeOff = { ...settings, showTaxSummary: false, thermalPrint: { ...thermalPrintSnapshot(settings), showTaxSummary: true } }
+ expect(renderReceiptHtml({ ...taxable, taxLabel: null }, cur, largeOff)).toContain('ضريبة 15٪')
+ expect(renderInvoiceA4Html({ ...taxable, taxLabel: null }, cur, largeOff)).not.toContain('ضريبة 15٪')
 })

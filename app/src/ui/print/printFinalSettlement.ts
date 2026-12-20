@@ -82,6 +82,7 @@ function evidenceRef(row: ProjectFinalSettlement['deductions'][number]): string 
 export function renderFinalSettlementHtml(args: FinalSettlementPrintArgs): string {
   const record = args.settlement
   return renderReportShell({
+    settingsId: 'final-settlement',
     title: `التسوية الختامية ${record.number}`,
     subtitle: `${FINAL_SETTLEMENT_STATUS_LABELS[record.status]} · التاريخ ${record.date}`,
     companyName: args.shopName,

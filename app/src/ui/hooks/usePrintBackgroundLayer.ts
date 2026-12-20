@@ -4,9 +4,9 @@
  * أسماء الحقول الثمانية واحدة في القسمين، فتُقرأ وتُكتب بالخريطة نفسها.
  */
 import { useAppStore } from '../../stores/app.store.ts'
-import { PRINT_ASSET_LIMITS, clampPrintAssetNumber } from '../../core/receipt.ts'
+import { PRINT_ASSET_LIMITS, clampPrintAssetNumber, resolveThermalPrintSettings, thermalPrintSnapshot } from '../../core/receipt.ts'
 
-export type PrintBackgroundTarget = 'receipt' | 'report'
+export type PrintBackgroundTarget = 'receipt' | 'report' | 'thermal'
 
 /** الطبقات الثلاث كما تُقرأ من أي قسم — أسماء الحقول واحدة في receipt وreportPrint */
 export interface PrintBackgroundLayerValue {
@@ -25,16 +25,17 @@ export function usePrintBackgroundLayer(target: PrintBackgroundTarget): { layer:
   const reportPrint = useAppStore((s) => s.reportPrint)
   const updateReceipt = useAppStore((s) => s.updateReceipt)
   const updateReportPrint = useAppStore((s) => s.updateReportPrint)
-  const layer: PrintBackgroundLayerValue = target === 'receipt'
+  const selectedReceipt = target === 'thermal' ? resolveThermalPrintSettings(receipt) : receipt
+  const layer: PrintBackgroundLayerValue = target !== 'report'
     ? {
-        backgroundDataUrl: receipt.backgroundDataUrl ?? '',
-        backgroundOpacity: clampPrintAssetNumber(receipt.backgroundOpacity, PRINT_ASSET_LIMITS.backgroundOpacity),
-        headerImageDataUrl: receipt.headerImageDataUrl ?? '',
-        headerImageHeightMm: clampPrintAssetNumber(receipt.headerImageHeightMm, PRINT_ASSET_LIMITS.headerImageHeightMm),
-        headerImageHidesIdentity: receipt.headerImageHidesIdentity !== false,
-        footerImageDataUrl: receipt.footerImageDataUrl ?? '',
-        footerImageHeightMm: clampPrintAssetNumber(receipt.footerImageHeightMm, PRINT_ASSET_LIMITS.footerImageHeightMm),
-        footerImageHidesFooterText: receipt.footerImageHidesFooterText !== false,
+        backgroundDataUrl: selectedReceipt.backgroundDataUrl ?? '',
+        backgroundOpacity: clampPrintAssetNumber(selectedReceipt.backgroundOpacity, PRINT_ASSET_LIMITS.backgroundOpacity),
+        headerImageDataUrl: selectedReceipt.headerImageDataUrl ?? '',
+        headerImageHeightMm: clampPrintAssetNumber(selectedReceipt.headerImageHeightMm, PRINT_ASSET_LIMITS.headerImageHeightMm),
+        headerImageHidesIdentity: selectedReceipt.headerImageHidesIdentity !== false,
+        footerImageDataUrl: selectedReceipt.footerImageDataUrl ?? '',
+        footerImageHeightMm: clampPrintAssetNumber(selectedReceipt.footerImageHeightMm, PRINT_ASSET_LIMITS.footerImageHeightMm),
+        footerImageHidesFooterText: selectedReceipt.footerImageHidesFooterText !== false,
       }
     : {
         backgroundDataUrl: reportPrint.backgroundDataUrl ?? '',
@@ -47,7 +48,8 @@ export function usePrintBackgroundLayer(target: PrintBackgroundTarget): { layer:
         footerImageHidesFooterText: reportPrint.footerImageHidesFooterText !== false,
       }
   const set = (patch: Partial<PrintBackgroundLayerValue>) => {
-    if (target === 'receipt') updateReceipt(patch)
+    if (target === 'thermal') { const { backgroundDataUrl: _image, backgroundOpacity: _opacity, ...thermalPatch } = patch; void _image; void _opacity; updateReceipt({ thermalPrint: { ...thermalPrintSnapshot(receipt), ...thermalPatch } }) }
+    else if (target === 'receipt') updateReceipt(patch)
     else updateReportPrint(patch)
   }
   return { layer, set }

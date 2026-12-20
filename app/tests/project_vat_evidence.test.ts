@@ -55,3 +55,11 @@ it('يرفض نسبة غير صالحة ولا يخلط الضريبة غير ا
  expect(cost.amountMinor).toBe(11500)
  expect(S().journal.find(row => row.id === cost.journalEntryId)?.lines.some(line => line.accountCode === '2102')).toBe(false)
 })
+it('وجود الرقم الضريبي يتيح خصم مصروف المشروع دون مربع إقرار إضافي', () => {
+ const setup = { ...useAppStore.getState().setup, taxRegistrationStatus: 'exempt' as const }
+ useAppStore.setState({ setup, companySetup: setup, einvoice: { ...useAppStore.getState().einvoice, taxNumber: '310123456700003' } })
+ const p = project(), cost = S().addProjectCost({ ...args(p.id), confirmRecoverableVat: false })
+ expect(cost).toMatchObject({ amountMinor: 10000, vatMinor: 1500, invoiceRef: 'INV-42' })
+ expect(cost.recoverableVatConfirmed).toBeUndefined()
+ expect(S().journal.find(e => e.id === cost.journalEntryId)?.lines).toEqual(expect.arrayContaining([expect.objectContaining({ accountCode: '2102', debit: 1500 })]))
+})

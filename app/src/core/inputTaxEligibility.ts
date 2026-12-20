@@ -20,14 +20,23 @@ import { resolveBusinessTax, type BusinessTaxStatus } from './taxRegistration.ts
 export interface InputTaxSetupLike {
   taxRegistrationStatus?: BusinessTaxStatus
   vatPercent: number
+  /** رقم الفرع النشط؛ وجوده افتراض تشغيلي لا تحقق من الهيئة أو من أهلية مستند بعينه. */
+  taxNumber?: string | null
 }
 
 /** نص الرسالة الموحّد — بادئتها تطابق رسالتي حارسَي العهدة وتكلفة المشروع. */
 export const INPUT_TAX_NOT_ELIGIBLE_MESSAGE = 'المنشأة غير مؤهلة لضريبة مدخلات قابلة للخصم وفق إعداداتها'
 
-/** هل تسمح أهلية المنشأة (الصفة الضريبية) بخصم المدخلات أصلاً؟ يرمي إن كانت النسبة غير صالحة كما عند الترحيل. */
+/** افتراض عملي وفق الرقم الضريبي أو الصفة؛ لا يتحقق من أهلية كل مستند، ويرفض النسبة غير الصالحة. */
+export function inputTaxPolicy(setup: InputTaxSetupLike) {
+  const registeredByNumber = typeof setup.taxNumber === 'string' && setup.taxNumber.trim().length > 0
+  // الصفر الخاضع يظل صفراً؛ وجود الرقم لا يغير معالجة ضريبة المبيعات.
+  const status = registeredByNumber && setup.taxRegistrationStatus === 'exempt' ? 'registered' : setup.taxRegistrationStatus
+  return resolveBusinessTax(status, setup.vatPercent)
+}
+
 export function inputTaxRecoverable(setup: InputTaxSetupLike): boolean {
-  return resolveBusinessTax(setup.taxRegistrationStatus, setup.vatPercent).canRecoverInputTax
+  return inputTaxPolicy(setup).canRecoverInputTax
 }
 
 /**

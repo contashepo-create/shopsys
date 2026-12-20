@@ -233,7 +233,7 @@ export function ThermalPreview() {
               <button type="button" onClick={() => setQuickOpen(false)} aria-label="إغلاق الإعدادات السريعة"><X size={12} /></button>
             </div>
             {/* نفس لوحة الإعدادات السريعة المشتركة (نافذة الفاتورة المنبثقة تستعملها أيضاً) */}
-            {handle?.settingsKind === 'report' ? <ReportQuickPrintSettings /> : <QuickPrintSettings wide={wide} />}
+            {handle?.settingsKind === 'report' ? <ReportQuickPrintSettings reportKey={handle.reportKey} /> : <QuickPrintSettings wide={wide} />}
             <button
               type="button"
               className="thermal-preview-quick-extra"

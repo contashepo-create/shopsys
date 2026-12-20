@@ -20,6 +20,7 @@ export interface PrintPreviewHandle {
   wide: boolean
   /** غلاف تقرير موحد؛ إعداداته لا تُكتب إلى الفاتورة. */
   settingsKind?: 'report'
+  reportKey?: string
   title?: string
   /**
    * إعادة بناء المعاينة بالإعدادات الحالية — closure يلتقط نموذج المستند

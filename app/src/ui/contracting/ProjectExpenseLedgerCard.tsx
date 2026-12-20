@@ -108,6 +108,7 @@ export function ProjectExpenseLedgerCard(props: {
       totalRow: ['', '', '', '', `الإجمالي (${ledger.totals.docsCount} مستند · ${ledger.totals.linesCount} بند)`, '', '', fmt(ledger.totals.netMinor), fmt(ledger.totals.vatMinor), fmt(ledger.totals.grossMinor)],
     })
     printHtml(renderReportShell({
+      settingsId: 'project-expense-ledger',
       title: `كشف مصروفات المشروع التفصيلي — ${props.projectCode}`,
       subtitle: `${props.projectNameAr} · مستندات 5110 فقط، دون مرتجعات الشراء أو توزيع رواتب 5102 · المدفوع ${fmt(ledger.totals.paidMinor)} · الآجل ${fmt(ledger.totals.dueMinor)}`,
       companyName: companyName || 'المنشأة', logoDataUrl: receipt.logoDataUrl, bodyHtml, settings: reportPrint,

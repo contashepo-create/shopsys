@@ -18,7 +18,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { act, cleanup, fireEvent, render } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import {
-  DEFAULT_RECEIPT_SETTINGS, PRINT_ASSET_KINDS, PRINT_ASSET_LIMITS, PRINT_ASSET_MAX_BYTES, PRINT_ASSET_LIBRARY_MAX_BYTES, fitPrintAssetLibrary,
+  DEFAULT_RECEIPT_SETTINGS, thermalPrintSnapshot, PRINT_ASSET_KINDS, PRINT_ASSET_LIMITS, PRINT_ASSET_MAX_BYTES, PRINT_ASSET_LIBRARY_MAX_BYTES, fitPrintAssetLibrary,
   buildSimpleDocModel, clampPrintAssetNumber, resolvePrintBackground, validPrintAssetDataUrl, type ReceiptSettings,
 } from '../src/core/receipt.ts'
 import { printAssetNameFromFile } from '../src/ui/print/printAssetFile.ts'
@@ -228,8 +228,10 @@ describe('الواجهة — بطاقة «خلفية الطباعة» والمك
     expect(document.querySelectorAll('[data-print-assets]'), 'المكتبة يجب أن تظهر مرة واحدة').toHaveLength(1)
     expect(section!.querySelector('[data-print-background-editor="receipt"]'), 'محرر المستندات غائب').toBeTruthy()
     expect(section!.querySelector('[data-print-background-editor="report"]'), 'محرر التقارير غائب').toBeTruthy()
+    expect(section!.querySelector('[data-print-background-editor="thermal"] [data-print-slot="background"]')).toBeNull()
+    expect(section!.querySelector('[data-print-background-editor="thermal"] [data-print-slot="header"]')).toBeTruthy()
     for (const slot of PRINT_ASSET_KINDS) {
-      expect(section!.querySelectorAll(`[data-print-slot="${slot}"]`), `خانة ${slot}`).toHaveLength(2)
+      expect(section!.querySelectorAll(`[data-print-slot="${slot}"]`), `خانة ${slot}`).toHaveLength(slot === 'background' ? 2 : 3)
     }
     /* الخانات فارغة افتراضياً ⇒ التحكمات (الظهور/الارتفاع/الإخفاء) لا تظهر إلا بعد وضع صورة */
     expect(section!.querySelector('[data-print-range="backgroundOpacity"]')).toBeNull()
@@ -355,6 +357,17 @@ describe('الواجهة — بطاقة «خلفية الطباعة» والمك
     expect(rollBar.querySelector('[data-quick-printbg-slot="footer"]'), 'حالة التذييل في الرول').toBeTruthy()
     expect(rollBar.textContent).toContain('بلا خلفية صفحة')
   })
+})
+
+it('صور الرول في الفرع الجديد لا ترث ترويسة وتذييل الرئيسي', () => {
+  const receipt = { ...base(), thermalPrint: { ...thermalPrintSnapshot(base()), headerImageDataUrl: JPEG, footerImageDataUrl: WEBP, footerText: 'تذييل خاص' } }
+  useAppStore.setState({ receipt, baseReceipt: receipt })
+  useAppStore.getState().setActiveBranchContext({ id: 84, nameAr: 'فرع جديد', isMain: false, warehouseId: 2 })
+  expect(useAppStore.getState().receipt.thermalPrint?.headerImageDataUrl).toBe('')
+  expect(useAppStore.getState().receipt.thermalPrint?.footerImageDataUrl).toBe('')
+  expect(useAppStore.getState().receipt.thermalPrint?.footerText).not.toBe('تذييل خاص')
+  useAppStore.getState().setActiveBranchContext(null)
+  useAppStore.getState().removeBranchBusinessProfile(84)
 })
 
 describe('الطابعات المستقلة — «خلفية الطباعة في كل قسم»: إذن استلام المستودع وكشف الحساب وكشف الصنف', () => {

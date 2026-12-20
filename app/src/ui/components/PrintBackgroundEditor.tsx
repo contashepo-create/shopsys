@@ -172,7 +172,7 @@ export function PrintBackgroundEditor({ target, showLibrary = true }: { target: 
           <div className="text-[11px] text-slate-400 leading-snug">الخلفية الجاهزة تُطبع خلف محتوى التقرير بظهور الخلفية أدناه؛ ورفع صورة من الجهاز في خانة «خلفية الصفحة» يستبدلها.</div>
         </div>
       )}
-      {PRINT_ASSET_KINDS.map((slot) => (
+      {PRINT_ASSET_KINDS.filter(slot => target !== 'thermal' || slot !== 'background').map((slot) => (
         <PrintImageSlot key={slot} slot={slot} value={slot === 'background' ? layer.backgroundDataUrl : slot === 'header' ? layer.headerImageDataUrl : layer.footerImageDataUrl} onSet={apply(slot)}>
           {slot === 'background' && (
             <Field label={`ظهور الخلفية: ${layer.backgroundOpacity}٪`}>

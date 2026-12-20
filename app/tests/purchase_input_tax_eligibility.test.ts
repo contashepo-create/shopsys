@@ -40,6 +40,8 @@ const sides = (id: number | null | undefined) => entryOf(id).lines.map((l) => [l
 describe('inputTaxEligibility — الدالة الخالصة', () => {
   it('① الأهلية من الصفة الضريبية فقط: معفاة ⇒ لا؛ مسجلة/بنسبة صفر ⇒ نعم؛ نسبة غير صالحة تُرفض', () => {
     expect(inputTaxRecoverable({ taxRegistrationStatus: 'exempt', vatPercent: 15 })).toBe(false)
+    expect(inputTaxRecoverable({ taxRegistrationStatus: 'exempt', vatPercent: 15, taxNumber: '310123456700003' })).toBe(true)
+    expect(inputTaxRecoverable({ taxRegistrationStatus: 'exempt', vatPercent: 15, taxNumber: '   ' })).toBe(false)
     expect(inputTaxRecoverable({ taxRegistrationStatus: 'registered', vatPercent: 15 })).toBe(true)
     expect(inputTaxRecoverable({ taxRegistrationStatus: 'zero_rated', vatPercent: 0 })).toBe(true)
     expect(inputTaxRecoverable({ vatPercent: 0 })).toBe(true)
@@ -58,6 +60,13 @@ describe('postPurchase — فاتورة الشراء', () => {
   it('③ منشأة مؤهلة: 2102 مدين بالضريبة كما كان', () => {
     const inv = purchase()
     expect(sides(inv.journalEntryId)).toEqual(expect.arrayContaining([['1103', 100_000, 0], ['2102', 15_000, 0], ['1101', 0, 115_000]]))
+  })
+  it('الرقم الضريبي للفرع يتيح قيد المدخلات دون تغيير الصفة أو ضريبة المبيعات', () => {
+    asExempt()
+    useAppStore.setState({ einvoice: { ...useAppStore.getState().einvoice, taxNumber: '310123456700003' } })
+    const inv = purchase()
+    expect(sides(inv.journalEntryId)).toEqual(expect.arrayContaining([['2102', 15_000, 0]]))
+    expect(useAppStore.getState().setup.taxRegistrationStatus).toBe('exempt')
   })
   it('④ منشأة معفاة مع ضريبة بنود: تُرفض برسالة تسمّي الفاتورة — بلا أثر جزئي (لا قيد ولا فاتورة ولا مخزون)', () => {
     asExempt()

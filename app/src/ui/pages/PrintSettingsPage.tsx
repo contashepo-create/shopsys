@@ -556,9 +556,10 @@ export function PrintSettingsPage() {
         <div className="rounded-2xl bg-white dark:bg-card-dark border border-slate-200 dark:border-slate-800 p-5 space-y-4" data-print-background-section>
           <PrintBackgroundHeading sub="ثلاث طبقات مستقلة لكل قسم: خلفية الصفحة · الترويسة المصوَّرة (تحلّ بيانات المنشأة) · التذييل المصوَّر — والعلامة المائية أعلاه. تُحفظ الصورة مرة في المكتبة وتُعاد في الفواتير والتقارير والخطابات." />
           <div className="space-y-2">
-            <div className="text-[12.5px] font-extrabold text-slate-700 dark:text-slate-200">الفواتير والمستندات (حراري · A4 · A5) — عروض الأسعار وأوامر الشراء وسندات التسليم</div>
+            <div className="text-[12.5px] font-extrabold text-slate-700 dark:text-slate-200">الفواتير والمستندات الكبيرة (A4 · A5)</div>
             <PrintBackgroundEditor target="receipt" />
           </div>
+          <div className="space-y-2 pt-2 border-t border-dashed border-slate-200 dark:border-slate-700"><div className="text-[12.5px] font-extrabold">الإيصال الحراري — ترويسة وتذييل مستقلان</div><PrintBackgroundEditor target="thermal" showLibrary={false} /></div>
           <div className="space-y-2 pt-2 border-t border-dashed border-slate-200 dark:border-slate-700">
             <div className="text-[12.5px] font-extrabold text-slate-700 dark:text-slate-200">التقارير وكشوف الحساب (كل الأقسام)</div>
             <PrintBackgroundEditor target="report" showLibrary={false} />

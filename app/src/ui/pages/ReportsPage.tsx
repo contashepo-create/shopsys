@@ -356,6 +356,7 @@ export function ReportsPage() {
           ${expSummary.rows.map((r) => `<tr><td class="num">${r.accountCode}</td><td>${esc(r.accountName)}</td><td class="num">${r.txCount}</td><td class="num">${r.sharePercent}%</td><td class="num">${fmt(r.totalMinor)}</td></tr>`).join('')}
           <tr class="total"><td colspan="4">إجمالي مصروفات الفترة</td><td class="num">${fmt(expSummary.grandTotalMinor)}</td></tr></tbody></table>`
     printHtml(renderReportShell({
+      settingsId: expAccount ? 'expense-detail' : 'expense-summary',
       title: expAccount ? `تقرير مصروفات تفصيلي — ${accountName(expAccount)}` : 'تقرير المصروفات المجمّع',
       subtitle: `الفترة ${period.from} → ${period.to}${expSource ? ` · المصدر: ${EXP_SOURCE_LABELS[expSource] ?? expSource}` : ''}`,
       companyName: setup.shopName || '',
@@ -384,6 +385,7 @@ export function ReportsPage() {
     const body = `<table><thead><tr><th>الصنف</th><th>التشغيلة</th><th>تاريخ الانتهاء</th><th>الكمية</th><th>المتبقي لنهاية نافذة الإرجاع</th></tr></thead><tbody>${rows.map((r) => `<tr><td>${esc(r.nameAr)}</td><td class="num">${esc(r.lotNumber ?? '—')}</td><td class="num">${r.expiryDate}</td><td class="num">${r.qty}</td><td class="num">${r.daysLeft} يوم</td></tr>`).join('')}</tbody></table>`
     const { reportPrint, receipt } = useAppStore.getState()
     printHtml(renderReportShell({
+      settingsId: 'supplier-return-claim',
       title: `مطالبة إرجاع — ${esc(supplierName)}`,
       subtitle: `${rows.length} بند — نافذة الإرجاع ${rows[0]?.returnWindowDays ?? ''} يوماً قبل الانتهاء`,
       companyName: setup.shopName || '',

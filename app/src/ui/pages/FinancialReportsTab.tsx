@@ -23,7 +23,7 @@ import { reviewFiscalCloseJournal } from '../../core/fiscalCloseReview.ts'
 import { FinancialPositionReview } from './FinancialPositionReview.tsx'
 import { VAT_BOX_LABELS, type VatBox } from '../../core/vatClassification.ts'
 import { SA_RESTRICTED_INPUT_TAX_REVIEW, VAT_EVIDENCE_REASON_LABELS, VAT_EVIDENCE_STATUS_LABELS, vatInputEvidence } from '../../core/vatDeductionEvidence.ts'
-import { resolveBusinessTax } from '../../core/taxRegistration.ts'
+import { inputTaxRecoverable } from '../../core/inputTaxEligibility.ts'
 
 type FinReportId = 'trial_balance' | 'income' | 'balance_sheet' | 'gl' | 'cash_flow' | 'vat' | 'comparison'
 
@@ -99,7 +99,7 @@ function downloadCsv(filename: string, csv: string) {
 
 export function FinancialReportsTab({ period, cur, companyName }: { period: { from: string; to: string }; cur: CurrencyConfig; companyName: string }) {
   const { customAccounts, journal, treasuries, branches, activeBranchId, financialEntityProfiles, purchases, carPurchaseInvoices, projectCosts, custodyTxs, suppliers } = useDataStore()
-  const { setup } = useAppStore()
+  const { setup, einvoice } = useAppStore()
   const branch = activeBranchId == null ? null : branches.find(row => row.id === activeBranchId)
   const scopeLabel = branch ? `فرع ${branch.nameAr} (#${branch.id})` : activeBranchId != null ? 'نطاق الفرع غير واضح — راجع الإعدادات' : branches.length ? 'كل الفروع — عرض شامل' : 'المنشأة — دون فرع محدد'
   const unassignedCount = branch ? journal.filter(entry => entry.branchId == null).length : 0
@@ -151,9 +151,9 @@ export function FinancialReportsTab({ period, cur, companyName }: { period: { fr
   const vatEvidence = useMemo(() => {
     if (!vat) return null
     let canRecover: boolean | undefined
-    try { canRecover = resolveBusinessTax(setup.taxRegistrationStatus, setup.vatPercent).canRecoverInputTax } catch { canRecover = undefined }
+    try { canRecover = inputTaxRecoverable({ taxRegistrationStatus: setup.taxRegistrationStatus, vatPercent: setup.vatPercent, taxNumber: einvoice.taxNumber }) } catch { canRecover = undefined }
     return vatInputEvidence(journal, p, { suppliers, purchases, carPurchaseInvoices, projectCosts, custodyTxs, businessCanRecoverInputTax: canRecover })
-  }, [vat, journal, p, setup.taxRegistrationStatus, setup.vatPercent, suppliers, purchases, carPurchaseInvoices, projectCosts, custodyTxs])
+  }, [vat, journal, p, setup.taxRegistrationStatus, setup.vatPercent, einvoice.taxNumber, suppliers, purchases, carPurchaseInvoices, projectCosts, custodyTxs])
   const vatEvidenceFlagged = useMemo(() => vatEvidence ? vatEvidence.items.filter((i) => i.status !== 'documented') : [], [vatEvidence])
   const isSaudiVat = setup.countryCode === 'SA'
 

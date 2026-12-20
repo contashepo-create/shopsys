@@ -18,7 +18,7 @@ import { barcodeSvg } from '../../core/code128.ts'
 import { amountInWords } from './printInvoiceA4.ts'
 import { localDateTimeLabel, localIsoTimestamp } from '../../core/time.ts'
 import { openPrintPreview } from '../components/printPreviewStore.ts'
-import { captureReportShellRebuilder, freshReportPrintSettings, safeLogoUrl } from '../../core/reportPrint.ts'
+import { captureReportShellRebuilder, captureReportShellKey, freshReportPrintSettings, safeLogoUrl } from '../../core/reportPrint.ts'
 
 const esc = (s: string) =>
   s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
@@ -26,6 +26,13 @@ const esc = (s: string) =>
 /** HTML كامل للإيصال — دالة خالصة (تُفحص في verify) */
 export function renderReceiptHtml(model: ReceiptModel, cur: CurrencyConfig, sourceSettings: ReceiptSettings): string {
   const settings = resolveThermalPrintSettings(sourceSettings)
+  // بعض النماذج تضم مرجع المستند قبل تذييل المنشأة؛ احتفظ به واستبدل التذييل وحده.
+  const oldFooter = sourceSettings.footerText
+  const footer = !sourceSettings.thermalPrint ? model.footerText
+    : model.footerText === oldFooter ? settings.footerText
+      : oldFooter && model.footerText.endsWith(' — ' + oldFooter)
+        ? model.footerText.slice(0, -(oldFooter.length + 3)) + (settings.footerText ? ' — ' + settings.footerText : '')
+        : !oldFooter ? [model.footerText, settings.footerText].filter(Boolean).join(' — ') : model.footerText
   const paper = settings.paperWidth
   const wide = paper === '80'
   /* طلب المالك: «تكبير الخط قليلاً في الفاتورة وجعله بولد» — الوضع الكبير
@@ -96,9 +103,10 @@ export function renderReceiptHtml(model: ReceiptModel, cur: CurrencyConfig, sour
     totals.push(kv('الإجمالي قبل الخصم', fmt(model.grossMinor)))
     totals.push(kv('إجمالي الخصم', `-${fmt(model.discountMinor)}`))
   }
-  if (model.taxLabel && !hidePrices) {
+  const displayedTaxLabel = sourceSettings.thermalPrint ? (settings.showTaxSummary ? (model.taxLabelWhenVisible ?? model.taxLabel) : null) : model.taxLabel
+  if (displayedTaxLabel && !hidePrices) {
     if (model.taxBaseMinor > 0) totals.push(kv(esc(model.taxBaseLabel ?? 'الأساس الخاضع للضريبة'), fmt(model.taxBaseMinor)))
-    totals.push(kv(esc(model.taxLabel), fmt(model.taxMinor)))
+    totals.push(kv(esc(displayedTaxLabel), fmt(model.taxMinor)))
     /* نفس منطق A4: مبالغ على حساب العميل بلا ضريبة تُعرض صراحةً ليُجمع المستند */
     const nonTaxableMinor = model.totalMinor - model.taxBaseMinor - model.taxMinor
     if (nonTaxableMinor > 0) totals.push(kv('مبالغ غير خاضعة للضريبة (على حساب العميل)', fmt(nonTaxableMinor)))
@@ -202,7 +210,7 @@ ${large ? `
   ${qr}
   ${barcode}
   ${signatureBlocks}
-  ${settings.showFooter && model.footerText.trim() && !layer.footerImageHidesFooterText ? `<hr><div class="foot">${esc(model.footerText)}</div>` : ''}
+  ${settings.showFooter && footer.trim() && !layer.footerImageHidesFooterText ? `<hr><div class="foot">${esc(footer)}</div>` : ''}
   ${footerImage}
   <div class="stamp">تمت الطباعة: ${esc(printedAt)}</div>
 </body></html>`
@@ -267,7 +275,7 @@ export function printHtml(
     openPrintPreview({
       html,
       wide: true,
-      ...(html.includes('class="rp-body"') && rebuildShell ? { settingsKind: 'report' as const } : {}),
+      ...(html.includes('class="rp-body"') && rebuildShell ? { settingsKind: 'report' as const, reportKey: captureReportShellKey(html) ?? undefined } : {}),
       title: explicitPreview?.title ?? (match ? `معاينة ${match[1]} قبل الطباعة` : 'معاينة التقرير قبل الطباعة'),
       rebuild,
     })

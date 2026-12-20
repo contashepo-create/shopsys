@@ -17,7 +17,7 @@ import { computeLandedCosts } from '../../core/costing.ts'
 import { purchaseWeightDiscrepancy, moistureRiskLevel } from '../../core/purchases.ts'
 import { effectiveVatPercent, normalizeBarcode } from '../../core/items.ts'
 import { parseScaleBarcodeUniversal, matchScaleItem } from '../../core/barcode.ts'
-import { resolveBusinessTax } from '../../core/taxRegistration.ts'
+import { inputTaxPolicy } from '../../core/inputTaxEligibility.ts'
 import { evaluateLicense, hasFeature } from '../../core/license.ts'
 import { invoiceEditPolicy, electronicInvoiceLockActive } from '../../core/invoiceEdit.ts'
 import { Btn, DecimalInput, Field, inputCls, Modal, useToast, EmptyState, useUnsavedChangesGuard, guardNavigation } from '../components/ui.tsx'
@@ -95,7 +95,7 @@ export function PurchasesPage() {
   const toast = useToast()
   const country = setup.countryCode ? getCountry(setup.countryCode) : null
   const cur = useMemo(() => country?.currency || { code: 'EGP', symbol: 'ج.م', decimals: 2 as const, name: '' }, [country])
-  const taxPolicy = useMemo(() => resolveBusinessTax(setup.taxRegistrationStatus, setup.vatPercent), [setup.taxRegistrationStatus, setup.vatPercent])
+  const taxPolicy = useMemo(() => inputTaxPolicy({ ...setup, taxNumber: einvoice.taxNumber }), [setup, einvoice.taxNumber])
   const countryVatPercent = country?.vatPercent ?? setup.vatPercent
   const effectiveCountryVatPercent = taxPolicy.effectivePercent === 0 ? 0 : countryVatPercent
   const mainWarehouseId = warehouses.find((w) => w.isMain)?.id ?? warehouses[0]?.id ?? null

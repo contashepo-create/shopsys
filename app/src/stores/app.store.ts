@@ -630,6 +630,7 @@ function withBranchIdentityHeaderLines(
 function sanitizedBranchReceipt(baseReceipt: ReceiptSettings, shopName: string): ReceiptSettings {
   return {
     ...baseReceipt,
+    ...(baseReceipt.thermalPrint ? { thermalPrint: { ...baseReceipt.thermalPrint, footerText: DEFAULT_RECEIPT_SETTINGS.footerText, headerImageDataUrl: '', footerImageDataUrl: '' } } : {}),
     shopName,
     // عناصر التصميم تُنسخ كنقطة بداية، أما أي نص/شعار قد يحمل هوية الرئيسي فلا ينتقل.
     headerLines: [],
@@ -647,6 +648,7 @@ function sanitizedBranchReceipt(baseReceipt: ReceiptSettings, shopName: string):
 function sanitizedBranchReportPrint(baseReportPrint: ReportPrintSettings): ReportPrintSettings {
   return {
     ...baseReportPrint,
+    reportOverrides: {}, // لا تنتقل تذييلات التقارير أو علاماتها من الفرع الرئيسي
     headerLine: '',
     footerText: '',
     watermarkEnabled: false,

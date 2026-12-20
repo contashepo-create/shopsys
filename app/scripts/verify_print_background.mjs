@@ -232,8 +232,8 @@ const model = (settings) => buildSimpleDocModel({
   for (const marker of ['data-print-assets', 'data-print-asset-insert', 'data-print-slot=', 'data-print-slot-upload', 'data-print-slot-remove', 'data-print-range="backgroundOpacity"', 'data-print-range="headerImageHeightMm"', 'data-print-range="footerImageHeightMm"', 'data-print-toggle="headerImageHidesIdentity"', 'data-print-toggle="footerImageHidesFooterText"']) {
     assert.ok(editor.includes(marker), `PrintBackgroundEditor: ${marker}`)
   }
-  assert.ok(/useAppStore/.test(hook) && /const layer: PrintBackgroundLayerValue = target === 'receipt'/.test(hook) && /if \(target === 'receipt'\) updateReceipt\(patch\)\s*else updateReportPrint\(patch\)/.test(hook), 'hook الطبقة يقرأ/يكتب القسمين بالخريطة نفسها')
-  assert.ok(/usePrintBackgroundLayer\('receipt'\)/.test(quick), 'الإعدادات السريعة تقرأ طبقة المستندات')
+  assert.ok(/useAppStore/.test(hook) && /const layer: PrintBackgroundLayerValue = target !== 'report'/.test(hook) && /else if \(target === 'receipt'\) updateReceipt\(patch\)\s*else updateReportPrint\(patch\)/.test(hook), 'hook الطبقة يقرأ/يكتب القسمين بالخريطة نفسها')
+  assert.ok(/usePrintBackgroundLayer\(wide \? 'receipt' : 'thermal'\)/.test(quick), 'الإعدادات السريعة تقرأ طبقة المستندات')
   assert.ok(/data-quick-printbg/.test(quick) && /bgSlots\.filter\(\(slot\) => wide \|\| slot\.key !== 'background'\)\.map/.test(quick), 'شريط «صور الطباعة» في الوضعين — وعلى الرول الترويسة/التذييل فقط (بلا خلفية صفحة)')
   for (const slot of ['background', 'header', 'footer']) assert.ok(quick.includes(`data-quick-printbg-slot=${slot}`) || quick.includes('data-quick-printbg-slot={slot.key}'), `QuickPrintSettings: خانة ${slot}`)
   assert.ok(/خلفية الطباعة/.test(popup), 'نافذة إعدادات الطباعة تذكر «خلفية الطباعة»')
