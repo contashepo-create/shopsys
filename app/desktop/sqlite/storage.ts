@@ -153,17 +153,22 @@ export class ShopsysDatabase {
   /** يفتح القاعدة ويشغّل الترحيلات الناقصة (بنسخة احتياطية قبلية إلزامية) */
   static async open(dbPath: string, options: OpenOptions = {}): Promise<ShopsysDatabase> {
     const db = new Database(dbPath)
-    db.pragma('journal_mode = WAL')
-    db.pragma('synchronous = NORMAL')
-    db.pragma('busy_timeout = 5000')
-    db.pragma('foreign_keys = ON')
+    try {
+      // قبل تغيير وضع journal أو أي كتابة: قاعدة أحدث ليست تلفاً ولا يجوز تخفيضها.
+      assertCompatibleSchema(db, MIGRATIONS)
+      db.pragma('journal_mode = WAL')
+      db.pragma('synchronous = NORMAL')
+      db.pragma('busy_timeout = 5000')
+      db.pragma('foreign_keys = ON')
 
-    const backupsDir = options.backupsDir ?? join(dirname(dbPath), 'backups')
-    mkdirSync(backupsDir, { recursive: true })
-
-    /* الترحيلات أولاً (هي التي تنشئ meta وكل الجداول) ثم هوية الجهاز */
-    await applyMigrationsTo(db, backupsDir)
-    return new ShopsysDatabase(db, options.deviceId ?? readOrCreateDeviceId(db), options.branchCode ?? readMeta(db, 'branch_code') ?? '', backupsDir)
+      const backupsDir = options.backupsDir ?? join(dirname(dbPath), 'backups')
+      mkdirSync(backupsDir, { recursive: true })
+      await applyMigrationsTo(db, backupsDir)
+      return new ShopsysDatabase(db, options.deviceId ?? readOrCreateDeviceId(db), options.branchCode ?? readMeta(db, 'branch_code') ?? '', backupsDir)
+    } catch (error) {
+      db.close()
+      throw error
+    }
   }
 
   /* ── meta ── */
@@ -469,7 +474,27 @@ export class ShopsysDatabase {
 /** ترحيلات المخطط — نسخة احتياطية إلزامية قبل كل ترحيل على قاعدة قائمة.
  * قائمة الترحيلات معلمة — رحلة user_journey_exe_update تحاكي وصول تحديث
  * بترحيل v2 جديد على قاعدة v1 قائمة وتفحص الترتيب: نسخة ← ترحيل ← فحص. */
+/** يرفض المخطط المجهول قبل الترحيل؛ لا يحمي نسخ البرنامج القديمة المنشورة. */
+function assertCompatibleSchema(db: Database.Database, migrations: readonly { id: number }[]): void {
+  const tableExists = (name: string) => Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(name))
+  const knownIds = new Set(migrations.map(migration => migration.id))
+  const maxVersion = Math.max(0, ...knownIds)
+  if (tableExists('migrations')) {
+    const applied = db.prepare('SELECT id FROM migrations').all() as { id: number }[]
+    if (applied.some(row => !Number.isSafeInteger(row.id) || !knownIds.has(row.id))) {
+      throw new Error('مخطط قاعدة البيانات غير معروف لهذا الإصدار — لم تُعدّل البيانات؛ استخدم الإصدار المناسب ولا تستعد نسخة تلقائياً')
+    }
+  }
+  if (tableExists('meta')) {
+    const version = readMeta(db, 'schema_version')
+    if (version !== null && (!/^[1-9]\d*$/.test(version) || !Number.isSafeInteger(Number(version)) || Number(version) > maxVersion)) {
+      throw new Error('إصدار مخطط قاعدة البيانات غير مدعوم — لم تُعدّل البيانات؛ استخدم الإصدار المناسب ولا تستعد نسخة تلقائياً')
+    }
+  }
+}
+
 export async function applyMigrationsTo(db: Database.Database, backupsDir: string, migrations: readonly { id: number; name: string; sql: string }[] = MIGRATIONS): Promise<void> {
+  assertCompatibleSchema(db, migrations)
   const hasTable = db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='migrations'").get() as { name: string } | undefined
   const applied = hasTable
     ? new Set((db.prepare('SELECT id FROM migrations').all() as { id: number }[]).map((row) => row.id))
