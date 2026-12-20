@@ -112,6 +112,11 @@ R.ok(`${orphan.length} عملية غير موصولة — كل واحدة موث
 
 /* ——— ملفات لا يستوردها أحد: إما موت أو مدخل خلفي مقصود ——— */
 const DOCUMENTED_DEAD_FILES = new Map([
+  ['desktop/sqlite/businessMigrationTrial.ts', 'تجربة ترحيل أعمال معزولة — مختبرة وغير موصلة بالإنتاج'],
+  ['desktop/sqlite/journalMigrationTrial.ts', 'تجربة اليومية المعزولة — مختبرة وغير موصلة بالإنتاج'],
+  ['desktop/sqlite/migrationInventory.ts', 'جرد ترحيل للقراءة فقط — أداة اختبار غير موصلة بالإنتاج'],
+  ['desktop/sqlite/mirrorReconciliation.ts', 'مقارنة مرايا للقراءة فقط — أداة اختبار غير موصلة بالإنتاج'],
+  ['desktop/sqlite/shadowProjection.ts', 'إسقاط لقطات معزول — مختبر وغير موصل بالإنتاج'],
   ['src/vite-env.d.ts', 'بيان أنواع لـVite لا يُستورد وقت التشغيل'],
   ['src/core/commercialDocument.ts', 'محرك مستند تجاري موازٍ — يستورده commercialDocumentRepository وحده'],
   ['src/data/commercialDocumentRepository.ts', 'مستودع المستند التجاري الموازي — لا مستورد له (السطح ميت كاملاً)'],
