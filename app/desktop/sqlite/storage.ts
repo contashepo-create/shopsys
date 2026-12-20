@@ -16,7 +16,7 @@
  *   • نسخة احتياطية إلزامية قبل أي ترحيل مخطط.
  */
 import Database from 'better-sqlite3'
-import { mkdirSync } from 'node:fs'
+import { linkSync, mkdirSync, unlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
 import { COLLECTION_TABLE_SQL, DOC_NUMBER_FIELDS, MIGRATIONS, SCHEMA_VERSION } from './schema.ts'
@@ -495,6 +495,35 @@ function assertCompatibleSchema(db: Database.Database, migrations: readonly { id
   }
 }
 
+/** نسخة مستقلة قبل الترحيل، تُنشر فقط بعد فحص سلامتها ومطابقة أدلة اللقطات. */
+async function verifiedMigrationBackup(db: Database.Database, backupsDir: string, migrationId: number): Promise<void> {
+  mkdirSync(backupsDir, { recursive: true })
+  const base = `pre-migration-${migrationId}-${stamp()}-${randomUUID()}`
+  const temporary = join(backupsDir, `${base}.tmp`), destination = join(backupsDir, `${base}.db`)
+  // الملكية الحصرية تمنع استبدال ملف سابق حتى عند تزامن عمليتي ترحيل.
+  writeFileSync(temporary, Buffer.alloc(0), { flag: 'wx', mode: 0o600 })
+  try {
+    await db.backup(temporary)
+    const backup = new Database(temporary, { fileMustExist: true })
+    try {
+      const checkpoint = backup.pragma('wal_checkpoint(TRUNCATE)') as { busy: number }[]
+      if (checkpoint.some(row => row.busy !== 0) || backup.pragma('journal_mode = DELETE', { simple: true }) !== 'delete') throw new Error('تعذّر تثبيت نسخة ما قبل الترحيل كملف مستقل')
+      if (backup.pragma('integrity_check', { simple: true }) !== 'ok') throw new Error('فحص سلامة نسخة ما قبل الترحيل فشل')
+      const evidence = (connection: Database.Database): string => {
+        const migrations = connection.prepare('SELECT id, name, at FROM migrations ORDER BY id').all()
+        const hasSnapshots = Boolean(connection.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='snapshots'").get())
+        const snapshots = hasSnapshots ? (connection.prepare('SELECT store_name, revision, payload_json FROM snapshots ORDER BY store_name').all() as { store_name: string; revision: number; payload_json: string | null }[]).map(row => ({ name: row.store_name, revision: row.revision, payloadHash: row.payload_json === null ? null : createHash('sha256').update(row.payload_json).digest('hex') })) : null
+        return JSON.stringify({ migrations, snapshots })
+      }
+      if (evidence(db) !== evidence(backup)) throw new Error('أدلة نسخة ما قبل الترحيل لا تطابق القاعدة — لم يبدأ الترحيل')
+    } finally { backup.close() }
+    // نفس القرص ونشر حصري: لا تظهر نسخة جزئية باسم db ولا نكتب فوق نسخة أخرى.
+    linkSync(temporary, destination)
+  } finally {
+    for (const suffix of ['', '-wal', '-shm']) { try { unlinkSync(temporary + suffix) } catch { /* ملفات النسخة المؤقتة فقط */ } }
+  }
+}
+
 export async function applyMigrationsTo(db: Database.Database, backupsDir: string, migrations: readonly { id: number; name: string; sql: string }[] = MIGRATIONS): Promise<void> {
   assertCompatibleSchema(db, migrations)
   const hasTable = db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='migrations'").get() as { name: string } | undefined
@@ -507,9 +536,7 @@ export async function applyMigrationsTo(db: Database.Database, backupsDir: strin
     if (!fresh) {
       /* قاعدة صارمة (§3.3): نسخة احتياطية قبل تنفيذ أي ترحيل — التحديث
          التلقائي قد يصل مع ترحيل: التحديث ← نسخة ← ترحيل ← فحص ← إقلاع */
-      const dest = join(backupsDir, `pre-migration-${migration.id}-${stamp()}.db`)
-      mkdirSync(backupsDir, { recursive: true })
-      await db.backup(dest)
+      await verifiedMigrationBackup(db, backupsDir, migration.id)
     }
     db.transaction(() => {
       db.exec(migration.sql)

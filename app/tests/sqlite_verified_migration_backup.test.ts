@@ -1,0 +1,58 @@
+import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import Database from 'better-sqlite3'
+import { describe, expect, it, vi } from 'vitest'
+import { MIGRATIONS } from '../desktop/sqlite/schema.ts'
+import { applyMigrationsTo } from '../desktop/sqlite/storage.ts'
+
+async function oldDatabase() {
+ const dir=mkdtempSync(join(tmpdir(),'verified-migration-')), path=join(dir,'db.sqlite'), db=new Database(path), backups=join(dir,'backups')
+ await applyMigrationsTo(db,backups,[MIGRATIONS[0]])
+ db.prepare('INSERT INTO snapshots(store_name,revision,payload_json,origin_device,origin_branch,updated_at) VALUES(?,?,?,?,?,?)').run('shopsys-data',5,'{"state":{"branches":[{"id":1}]}}','device','','2026')
+ return {dir,db,backups}
+}
+describe('نسخة ما قبل الترحيل المتحقق منها', () => {
+ it('تحفظ اللقطة وتاريخ الترحيلات قبل أي كتابة جديدة', async () => {
+  const {dir,db,backups}=await oldDatabase()
+  try {
+   await applyMigrationsTo(db,backups)
+   const files=readdirSync(backups); expect(files).toHaveLength(1); expect(files[0]).toMatch(/^pre-migration-2-.*\.db$/)
+   const copy=new Database(join(backups,files[0]),{readonly:true})
+   try {expect(copy.pragma('integrity_check',{simple:true})).toBe('ok');expect(copy.prepare('SELECT revision,payload_json FROM snapshots').get()).toEqual({revision:5,payload_json:'{"state":{"branches":[{"id":1}]}}'});expect(copy.prepare('SELECT id FROM migrations').all()).toEqual([{id:1}])} finally {copy.close()}
+   expect(db.prepare('SELECT id FROM migrations ORDER BY id').all()).toEqual([{id:1},{id:2}])
+  } finally {db.close();rmSync(dir,{recursive:true,force:true})}
+ })
+ it('فشل إنشاء النسخة يمنع الترحيل ويحافظ على اللقطة', async () => {
+  const {dir,db}=await oldDatabase();const blocked=join(dir,'file');writeFileSync(blocked,'keep')
+  try {await expect(applyMigrationsTo(db,blocked)).rejects.toThrow();expect(db.prepare('SELECT id FROM migrations').all()).toEqual([{id:1}]);expect(db.prepare('SELECT revision FROM snapshots').get()).toEqual({revision:5})} finally {db.close();rmSync(dir,{recursive:true,force:true})}
+ })
+ it('يرفض نسخة تالفة قبل الترحيل وينظف المؤقت فقط', async () => {
+  const {dir,db,backups}=await oldDatabase()
+  const spy=vi.spyOn(db,'backup').mockImplementation(async (destination) => { writeFileSync(String(destination),'corrupt'); return {totalPages:1,remainingPages:0} })
+  try {
+   await expect(applyMigrationsTo(db,backups)).rejects.toThrow()
+   expect(db.prepare('SELECT id FROM migrations').all()).toEqual([{id:1}])
+   expect(db.prepare('SELECT revision FROM snapshots').get()).toEqual({revision:5})
+   expect(readdirSync(backups)).toEqual([])
+  } finally {spy.mockRestore();db.close();rmSync(dir,{recursive:true,force:true})}
+ })
+ it('يرفض نسخة سليمة فيزيائياً إذا اختلفت أدلة اللقطة', async () => {
+  const {dir,db,backups}=await oldDatabase()
+  const history=db.prepare('SELECT id,name,at FROM migrations').all() as {id:number;name:string;at:string}[]
+  const spy=vi.spyOn(db,'backup').mockImplementation(async (destination) => {
+   const fake=new Database(String(destination))
+   try {fake.exec('CREATE TABLE migrations(id INTEGER,name TEXT,at TEXT); CREATE TABLE snapshots(store_name TEXT,revision INTEGER,payload_json TEXT)');const put=fake.prepare('INSERT INTO migrations VALUES(?,?,?)');for(const row of history)put.run(row.id,row.name,row.at);fake.prepare('INSERT INTO snapshots VALUES(?,?,?)').run('shopsys-data',4,'{}')} finally {fake.close()}
+   return {totalPages:1,remainingPages:0}
+  })
+  try {
+   await expect(applyMigrationsTo(db,backups)).rejects.toThrow(/لا تطابق/)
+   expect(db.prepare('SELECT id FROM migrations').all()).toEqual([{id:1}]);expect(readdirSync(backups)).toEqual([])
+  } finally {spy.mockRestore();db.close();rmSync(dir,{recursive:true,force:true})}
+ })
+ it('فشل الترحيل بعد النسخة يبقي نسخة أصلية ولا يضيف سجل ترحيل', async () => {
+  const {dir,db,backups}=await oldDatabase()
+  const failing=[MIGRATIONS[0],{id:2,name:'intentional failure',sql:'ALTER TABLE no_such_table ADD COLUMN x INTEGER'}]
+  try {await expect(applyMigrationsTo(db,backups,failing)).rejects.toThrow();expect(db.prepare('SELECT id FROM migrations').all()).toEqual([{id:1}]);expect(readdirSync(backups).filter(x=>x.endsWith('.db'))).toHaveLength(1);expect(db.prepare('SELECT revision FROM snapshots').get()).toEqual({revision:5})} finally {db.close();rmSync(dir,{recursive:true,force:true})}
+ })
+})
