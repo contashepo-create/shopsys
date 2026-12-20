@@ -10,7 +10,7 @@
  */
 import { app, BrowserWindow, dialog, ipcMain, net, Notification, safeStorage, shell, type WebContents } from 'electron'
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
-import { randomBytes } from 'node:crypto'
+import { randomBytes, randomUUID } from 'node:crypto'
 import { join, dirname } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { ShopsysDatabase, type OutboxEventDto, type SaveSnapshotInput, type SnapshotDto } from './sqlite/storage.ts'
@@ -33,7 +33,7 @@ import { shieldDatabaseAt, type ShieldOutcome } from './dbShield.ts'
 import { cleanStagedProbeFiles, discardStagedBackup, fingerprintRestoreFile, replaceWithStagedBackup, stageFileRestore } from './fileRestoreStage.ts'
 import { assertBackupRestoreHistory, assertFileRestoreHistory } from './fileRestoreHistory.ts'
 import { gracefulShutdown } from './shutdown.ts'
-import { isUnsafeDatabaseLocation, protectDatabaseAt, recoverMissingDatabaseAt, recoveryBackupDirs, rememberDatabaseIdentity, assertSafeUpdateLocation, changedDrivePaths } from './databaseSafety.ts'
+import { isUnsafeDatabaseLocation, protectDatabaseAt, recoverMissingDatabaseAt, recoveryBackupDirs, rememberDatabaseIdentity, assertSafeUpdateLocation, changedDrivePaths, copyDatabaseSafely, copyOpenDatabaseSafely } from './databaseSafety.ts'
 import { freshStartCutoffAt, freshStartEligibleFilesAt, isCurrentFreshStartDataAt, readFreshStartMarkerAt, startFreshDatabaseAt, startFreshWithoutDatabaseAt } from './freshStart.ts'
 import { probeSnapshotKey } from './snapshotKeyProbe.ts'
 import { DESKTOP_APP_NAME, preserveCurrentUserData, selectRuntimeUserData } from './runtimeData.ts'
@@ -545,27 +545,30 @@ function resolveSecondaryBackupDir(): { dir: string; isDefault: boolean } {
 async function backupDatabaseFile(tag: 'manual' | 'auto', database: ShopsysDatabase | null, dbPath: string): Promise<string[]> {
   const stamp = new Date().toISOString().replace(/[:.]/g, '-')
   const written: string[] = []
-  const targets = [
+  const targets = [...new Set([
     join(dirname(dbPath), 'backups', tag),
     join(resolveSecondaryBackupDir().dir, tag),
-  ]
+  ])]
   for (const dir of targets) {
     try {
       mkdirSync(dir, { recursive: true })
-      const dest = join(dir, `${tag}-${stamp}.db`)
-      if (database) await database.raw.backup(dest)
-      else copyFileSync(dbPath, dest)
-      // تنظيف: أحدث 20 نسخة لكل مكان (لا امتلاء قرص بلا نهاية)
-      const files = freshStartEligibleFilesAt(userDataDir(), readdirSync(dir)
-        .filter((file) => file.endsWith('.db')).map((file) => ({ file, path: join(dir, file) })))
-        .map(({ file }) => file).sort()
-      for (const old of files.slice(0, Math.max(0, files.length - 20))) unlinkSync(join(dir, old))
+      const name = `${tag}-${stamp}-${randomUUID()}.db`, dest = join(dir, name)
+      if (database) await copyOpenDatabaseSafely(database.raw, dest)
+      else await copyDatabaseSafely(dbPath, dest)
       written.push(dest)
+      // لا يُحذف القديم قبل نجاح نشر نسخة مستقلة؛ النسخة الجديدة مستثناة حتى لو تراجعت ساعة الجهاز.
+      try {
+        const files = freshStartEligibleFilesAt(userDataDir(), readdirSync(dir)
+          .filter((file) => file.endsWith('.db') && file !== name).map((file) => ({ file, path: join(dir, file) })))
+          .map(({ file }) => file).sort()
+        for (const old of files.slice(0, Math.max(0, files.length - 19))) unlinkSync(join(dir, old))
+      } catch (error) { logLine('backup', `تعذّر تدوير النسخ في ${dir}: ${(error as Error).message}`) }
     } catch (error) {
       logLine('backup', `تعذّرت النسخة إلى ${dir}: ${(error as Error).message}`)
     }
   }
-  if (tag === 'auto') {
+  // فشل أحد المكانين لا يؤجل إعادة المحاولة يوماً كاملاً.
+  if (tag === 'auto' && written.length === targets.length) {
     const cfg = readDbLocation()
     writeDbLocation({ ...cfg, lastFileBackupAt: new Date().toISOString() })
   }
@@ -1553,7 +1556,7 @@ function wireIpc(): void {
     }
     const result = mainWindow ? await dialog.showSaveDialog(mainWindow, options) : await dialog.showSaveDialog(options)
     if (result.canceled || !result.filePath) return { ok: false as const, canceled: true as const }
-    await database.raw.backup(result.filePath)
+    await copyOpenDatabaseSafely(database.raw, result.filePath)
     logLine('export', `نسخة كاملة للتنزيل: ${result.filePath}`)
     return { ok: true as const, path: result.filePath }
   })

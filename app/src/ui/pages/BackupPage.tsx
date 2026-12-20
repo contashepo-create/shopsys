@@ -314,8 +314,11 @@ export function BackupPage() {
     if (!backup) return toast.show('النسخة الملفية متاحة في نسخة سطح المكتب فقط', 'error')
     setFileBackupBusy(true)
     try {
+      // نصرف كتابات هذه النافذة أولاً؛ لا يغلق ذلك النوافذ الأخرى أو مسوداتها.
+      await flushPendingDesktopSnapshots()
       const files = await backup()
-      toast.show(`أُخذت نسخة ملفية في ${files.length} مكان ✓ (${files.map((f) => f.split(/[\\/]/).slice(-2, -1)[0] + '/' + f.split(/[\\/]/).pop()).join(' و ')})`)
+      const locations = files.map((f) => f.split(/[\\/]/).slice(-2, -1)[0] + '/' + f.split(/[\\/]/).pop()).join(' و ')
+      toast.show(files.length < 2 ? `حُفظت نسخة في مكان واحد فقط (${locations}) — راجع المكان الآخر واحتفظ بنسخة خارج الجهاز` : `أُخذت نسختان في مكانين (${locations}) — تحقق من وجود نسخة خارج الجهاز`, files.length < 2 ? 'error' : undefined)
       await refreshStorage()
     } catch (err) { toast.show((err as Error).message, 'error') } finally { setFileBackupBusy(false) }
   }

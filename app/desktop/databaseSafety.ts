@@ -37,6 +37,27 @@ export function isUnsafeDatabaseLocation(file: string, installDir: string, userD
   return isInsideInstallation(file, installDir) || isInsideInstallation(file, join(userData, 'databases'))
 }
 
+/** نسخة من الاتصال الحي إلى ملف جديد فقط؛ لا يُنشر الملف قبل تثبيته وفحصه. */
+export async function copyOpenDatabaseSafely(db: Database.Database, destination: string): Promise<void> {
+  if (existsSync(destination)) throw new Error('لن تُستبدل قاعدة أو نسخة موجودة — اختر اسماً جديداً')
+  mkdirSync(dirname(destination), { recursive: true })
+  const temporary = `${destination}.${randomUUID()}.tmp`
+  writeFileSync(temporary, Buffer.alloc(0), { flag: 'wx', mode: 0o600 })
+  try {
+    await db.backup(temporary)
+    const copy = new Database(temporary, { fileMustExist: true })
+    try {
+      const checkpoint = copy.pragma('wal_checkpoint(TRUNCATE)') as { busy: number }[]
+      if (checkpoint.some(row => row.busy !== 0) || copy.pragma('journal_mode = DELETE', { simple: true }) !== 'delete') throw new Error('تعذّر تجهيز نسخة SQLite كملف مستقل')
+      if (copy.pragma('integrity_check', { simple: true }) !== 'ok' || !copy.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='snapshots'").get()) throw new Error('فشل فحص سلامة النسخة الاحتياطية')
+    } finally { copy.close() }
+    // الربط على نفس القرص حصري؛ إذا أنشأ أحد الوجهة أثناء النسخ لا تُستبدل.
+    linkSync(temporary, destination)
+  } finally {
+    for (const suffix of ['', '-wal', '-shm']) { try { unlinkSync(temporary + suffix) } catch { /* ملفات النسخة المؤقتة فقط */ } }
+  }
+}
+
 /** نسخة SQLite متسقة تشمل WAL. لا استبدال لملف موجود، ولا حذف للأصل. */
 export async function copyDatabaseSafely(source: string, destination: string): Promise<void> {
   if (existsSync(destination)) throw new Error('لن تُستبدل قاعدة موجودة أثناء الحماية أو الاسترداد')
