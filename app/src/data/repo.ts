@@ -35,7 +35,7 @@ import { assertPurchaseExpenseReversalsSafe, planPurchaseExpenseReversal, PURCHA
 import { computeBranchWipe, applyBranchWipe, isBranchWipeRow, type BranchWipePreview, type BranchWipeRecord } from '../core/branchWipe.ts'
 import { createPreWipeBackup } from './preWipeBackup.ts'
 import { auditFromPatch, appendAudit, sanitizeText, validateIssue, verifyPin, isModernPinHash, hashPin, DEFAULT_OWNER_PROFILE, type OwnerProfile, type AuditEvent, type AppUser, type IssueReport, type IssueStatus } from '../core/audit.ts'
-import { userPrefsKey, type UserPreferences } from '../core/userPreferences.ts'
+import { userPrefsKey, validUserSignature, type UserPreferences } from '../core/userPreferences.ts'
 import { effectivePermissionsFor, rolesWithOverrides } from '../core/permissions.ts'
 import { clearSupervisorApprovals, registerSupervisorApproval, resolveApprovalArgs, type ApprovalArgsContext } from '../core/supervisorApproval.ts'
 import { ACTION_APPROVAL_FIELDS, FINANCIAL_ACTION_PERMISSIONS, financialActionPermissionError } from '../core/actionPermissions.ts'
@@ -14550,8 +14550,16 @@ export const useRawDataStore = create<DataState>()(
       updateMyPreferences: (patch) => {
         /* تفضيلات المستخدم الحالي فقط — المفتاح خاص به فتفضيلات كل مستخدم
            منفصلة تماماً عن غيره (طلب المالك: فصل إعدادات كل مستخدم عن الآخر) */
-        const key = userPrefsKey(get().currentUserId)
-        set({ userPrefs: { ...get().userPrefs, [key]: { ...get().userPrefs[key], ...patch } } })
+        const state = get()
+        const key = userPrefsKey(state.currentUserId)
+        if (patch.signatureImageDataUrl !== undefined) {
+          if (state.loggedOut || (state.currentUserId != null && !state.appUsers.some(u => u.id === state.currentUserId && u.active))) throw new Error('سجل الدخول بحساب نشط لتغيير صورة توقيعك')
+          const signature = patch.signatureImageDataUrl
+          if (typeof signature !== 'string' || (signature !== '' && !validUserSignature(signature))) throw new Error('صورة التوقيع غير صالحة أو كبيرة جداً')
+        }
+        const updated = { ...state.userPrefs, [key]: { ...state.userPrefs[key], ...patch } }
+        const changedSignature = patch.signatureImageDataUrl !== undefined && patch.signatureImageDataUrl !== (state.userPrefs[key]?.signatureImageDataUrl ?? '')
+        set({ userPrefs: updated, ...(changedSignature ? { auditLog: appendAudit(state.auditLog, [{ at: new Date().toISOString(), user: activeUserName(state), kind: 'auth', title: patch.signatureImageDataUrl ? 'تحديث صورة توقيع المستخدم' : 'إزالة صورة توقيع المستخدم' }]) } : {}) })
       },
       updateMyProfile: (patch) => {
         const state = get()

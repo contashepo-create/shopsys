@@ -235,6 +235,24 @@ describe('دورة الحياة من الواجهة — حفظ ثم توقيع �
     act(() => { useAppStore.setState({ receipt: originalReceipt }) })
   })
 
+  it('صورة توقيع المستخدم الحالي في خانة المُسلِّم دون تعديل السند التاريخي', () => {
+    const senderPng = 'data:image/png;base64,' + 'BBBB'.repeat(30)
+    const originalPrefs = S().userPrefs
+    const before = JSON.stringify(S().deliveryNotes[0])
+    const originalReceipt = useAppStore.getState().receipt
+    act(() => { S().updateMyPreferences({ signatureImageDataUrl: senderPng }); useAppStore.setState({ receipt: { ...originalReceipt, defaultTemplate: 'a4', showSignatures: true } }) })
+    const view = renderPage()
+    fireEvent.click(document.querySelector('[data-dn-row="DN-0001"] button[title="معاينة وطباعة السند"]')!)
+    const html = usePrintPreview.getState().handle?.html ?? ''
+    expect(html).toContain(senderPng)
+    expect(html).toContain('المستخدم الحالي عند الطباعة')
+    expect(html).toContain(PNG)
+    expect(JSON.stringify(S().deliveryNotes[0])).toBe(before)
+    usePrintPreview.getState().closePreview()
+    view.unmount()
+    act(() => { useDataStore.setState({ userPrefs: originalPrefs }); useAppStore.setState({ receipt: originalReceipt }) })
+  })
+
   it('الطباعة من القائمة بالقالب الحراري الدائم: نفس المحتوى بلا أسعار وخانتا توقيع متساويتان', () => {
     const originalReceipt = useAppStore.getState().receipt
     act(() => { useAppStore.setState({ receipt: { ...originalReceipt, defaultTemplate: 'thermal', showWords: true } }) })

@@ -59,6 +59,7 @@ import { PartyQuickEditModal } from '../components/PartyQuickEditModal.tsx'
 import { SignaturePad } from '../components/SignaturePad.tsx'
 import { FillFromPicker, type FillSource } from '../components/FillFromPicker.tsx'
 import { todayLocalIso } from '../../core/time.ts'
+import { userPrefsKey, validUserSignature } from '../../core/userPreferences.ts'
 
 type DraftLine = DeliveryNoteLine & { key: string; warehouseId: number | null }
 
@@ -79,12 +80,16 @@ export function DeliveryNotesPage() {
     deliveryNotes, addDeliveryNote, updateDeliveryNote, setDeliveryNoteStatus, signDeliveryNote, deleteDeliveryNote,
     customers, items, warehouses, branches, categories, sales, quotations, projects, boqItems,
     advancedInvoiceDrafts, upsertAdvancedInvoiceDraft, deleteAdvancedInvoiceDraft,
-    appUsers, currentUserId, userPrefs, roleOverrides, customRoles, getCustomerBalance,
+    appUsers, currentUserId, loggedOut, ownerProfile, userPrefs, roleOverrides, customRoles, getCustomerBalance,
   } = useDataStore()
   const setup = useAppStore((s) => s.setup)
   const cur = (setup.countryCode && getCountry(setup.countryCode)?.currency) || { code: 'EGP', symbol: 'ج.م', decimals: 2 as const, name: '' }
   const fmt = (minor: number) => formatMinor(minor, cur, false)
   const currentUser = appUsers.find((user) => user.id === currentUserId) ?? null
+  const storedSignature = userPrefs[userPrefsKey(currentUserId)]?.signatureImageDataUrl
+  const activeSigner = !loggedOut && (currentUserId == null || currentUser?.active === true)
+  const senderSignature = activeSigner && validUserSignature(storedSignature) ? storedSignature : ''
+  const senderName = currentUser?.nameAr ?? ownerProfile.nameAr ?? setup.ownerName ?? 'المالك'
   const canViewCost = effectivePermissionsFor(currentUser, rolesWithOverrides(roleOverrides, customRoles, setup.activityId)).has('inv.cost.view')
 
   /* ════ حالة المحرر ════ */
@@ -310,7 +315,7 @@ export function DeliveryNotesPage() {
       settings,
       extraFooter: notes.trim() || undefined,
       signatureBlocks: [
-        { role: 'توقيع المُسلِّم', caption: settings.shopName || setup.shopName || 'المنشأة' },
+        { role: 'توقيع المُسلِّم', caption: senderSignature ? `${senderName} — المستخدم الحالي عند الطباعة` : settings.shopName || setup.shopName || 'المنشأة', dataUrl: senderSignature || undefined },
         { role: 'توقيع المستلم', caption: editingNote?.receiverName || undefined, dataUrl: editingNote?.receiverSignatureDataUrl ?? undefined },
       ],
     })
@@ -346,7 +351,7 @@ export function DeliveryNotesPage() {
       settings,
       extraFooter: note.notes.trim() || undefined,
       signatureBlocks: [
-        { role: 'توقيع المُسلِّم', caption: settings.shopName || setup.shopName || 'المنشأة' },
+        { role: 'توقيع المُسلِّم', caption: senderSignature ? `${senderName} — المستخدم الحالي عند الطباعة` : settings.shopName || setup.shopName || 'المنشأة', dataUrl: senderSignature || undefined },
         { role: 'توقيع المستلم', caption: [note.receiverName, note.receiverIdNumber ? `${note.receiverIdType || 'هوية'} ${note.receiverIdNumber}` : ''].filter(Boolean).join(' · ') || undefined, dataUrl: note.receiverSignatureDataUrl ?? undefined },
       ],
     })
