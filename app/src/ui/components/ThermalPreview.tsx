@@ -10,7 +10,7 @@
  * المكون يقرأ حالته من متجر المعاينة العام — يُرندر مرة واحدة في App فوق
  * كل المسارات، وأي صفحة تفتح المعاينة عبر openPrintPreview().
  */
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { Printer, Settings2, SlidersHorizontal, Maximize2, PanelBottomOpen, X, GripVertical } from 'lucide-react'
 import { OverlayPortal } from './ui.tsx'
@@ -21,6 +21,9 @@ import { printHtml } from '../print/printReceipt.ts'
 import { applyPreviewScale, estimateA4Scale } from '../print/previewScale.ts'
 import { QuickPrintSettings } from './QuickPrintSettings.tsx'
 import { ReportQuickPrintSettings } from './ReportQuickPrintSettings.tsx'
+import { applyPreviewMarks, type PreviewMark } from '../print/previewMarks.ts'
+import { useDataStore } from '../../data/repo.ts'
+import { userPrefsKey, validUserSignature } from '../../core/userPreferences.ts'
 
 const PAPER_PX = 302 // رول 80mm عند 96dpi
 const PAPER_58_PX = 220 // رول 58mm
@@ -28,13 +31,27 @@ const A4_PX = 560 // عرض معاينة مريح للفاتورة الكبير�
 
 export function ThermalPreview() {
   const nav = useNavigate()
-  const { open, handle, mini, closePreview, setMini, refresh, scale, setScale, rebuildError } = usePrintPreview()
+  const { open, handle, mini, closePreview, setMini, refresh, scale, setScale, rebuildError, sessionId } = usePrintPreview()
   const receipt = useAppStore((s) => s.receipt)
   const reportPrint = useAppStore((s) => s.reportPrint)
   const warehouseReceipt = useAppStore((s) => s.warehouseReceipt)
   const [quickOpen, setQuickOpen] = useState(false)
-
-  const html = applyPreviewScale(handle?.html ?? '', scale)
+  const [showSignature, setShowSignature] = useState(false)
+  const [stamp, setStamp] = useState('')
+  const [markError, setMarkError] = useState('')
+  const stampRequest = useRef(0)
+  const [signatureX, setSignatureX] = useState(10)
+  const [signatureY, setSignatureY] = useState(180)
+  const [stampX, setStampX] = useState(60)
+  const [stampY, setStampY] = useState(180)
+  const signature = useDataStore(s => s.loggedOut || (s.currentUserId != null && !s.appUsers.some(user => user.id === s.currentUserId && user.active)) ? '' : s.userPrefs[userPrefsKey(s.currentUserId)]?.signatureImageDataUrl ?? '')
+  useLayoutEffect(() => { stampRequest.current++; setShowSignature(false); setStamp(''); setMarkError(''); setSignatureX(10); setSignatureY(180); setStampX(60); setStampY(180) }, [sessionId])
+  const marks: PreviewMark[] = [
+    ...(showSignature && validUserSignature(signature) ? [{ dataUrl: signature, x: signatureX, y: signatureY, width: 35 }] : []),
+    ...(stamp ? [{ dataUrl: stamp, x: stampX, y: stampY, width: 30 }] : []),
+  ]
+  const marksSupported = !marks.length || /<\/body\s*>/i.test(handle?.html ?? '')
+  const html = applyPreviewScale(applyPreviewMarks(handle?.html ?? '', marks), scale)
   const wide = handle?.wide ?? false
   const title = handle?.title ?? (wide ? 'معاينة المستند قبل الطباعة' : 'معاينة الإيصال الحراري')
   const thermalWidth = resolveThermalPrintSettings(receipt).paperWidth
@@ -118,14 +135,14 @@ export function ThermalPreview() {
   const doPrint = useCallback(() => {
     usePrintPreview.getState().refresh()
     const { handle: current, rebuildError: failed } = usePrintPreview.getState()
-    if (!current || failed) return
+    if (!current || failed || (marks.length > 0 && !/<\/body\s*>/i.test(current.html))) return
     /* مفتاح الطباعة الصامتة يُقرأ لحظة الطباعة لا لحظة فتح المعاينة —
        لو بدّله المستخدم والمعاينة مفتوحة (أو من قسم الطباعة والمصغّرة معلقة)
        ننفّذ القيمة الجديدة */
     /* fromPreview: هذا هو زر الطباعة داخل نافذة المعاينة نفسها — لا تفتح معاينة ثانية */
-    printHtml(applyPreviewScale(current.html, scale), { silent: current.settingsKind === 'report' ? false : useAppStore.getState().receipt.silentPrint ?? false, fromPreview: true })
+    printHtml(applyPreviewScale(applyPreviewMarks(current.html, marks), scale), { silent: current.settingsKind === 'report' ? false : useAppStore.getState().receipt.silentPrint ?? false, fromPreview: true })
     closePreview()
-  }, [closePreview, scale])
+  }, [closePreview, scale, showSignature, signature, signatureX, signatureY, stamp, stampX, stampY])
 
   /* اختصارات النافذة (Escape=إغلاق · Enter=طباعة) **في النافذة الكاملة فقط**:
      في الوضع المصغّر لا نلمس لوحة المفاتيح إطلاقاً — المستخدم يعمل في قسم
@@ -202,7 +219,7 @@ export function ThermalPreview() {
           </div>
           {rebuildError && <p role="alert" className="text-red-600">تعذر تحديث المستند؛ الطباعة موقوفة.</p>}
           <footer>
-            <button type="button" className="is-primary" onClick={doPrint} disabled={rebuildError} data-thermal-print><Printer size={12} /> طباعة</button>
+            <button type="button" className="is-primary" onClick={doPrint} disabled={rebuildError || !marksSupported} data-thermal-print><Printer size={12} /> طباعة</button>
           </footer>
         </div>
       </OverlayPortal>
@@ -246,6 +263,7 @@ export function ThermalPreview() {
         )}
 
         <div className="px-3 py-2 text-xs" data-print-scale-controls>
+          {!marksSupported && <p role="alert" className="text-red-600">تعذر إضافة الصور إلى هذا المستند؛ أزلها قبل الطباعة.</p>}
           {rebuildError && <p role="alert" className="text-red-600 font-bold">تعذر تحديث المستند؛ الصورة المعروضة قديمة والطباعة موقوفة حتى تصحيح البيانات.</p>}
           <label className="flex items-center gap-2">مقياس المحتوى <input aria-label="مقياس الطباعة" type="range" min="40" max="120" step="5" value={scale} onChange={event => { automaticFitDone.current = true; setScale(Number(event.target.value)) }} className="flex-1" /><b>{scale}%</b></label>
           {wide && !/@page\s*\{[^}]*\bsize\s*:\s*A5\b/i.test(handle?.html ?? '') && <button type="button" className="text-sky-600 underline" onClick={() => {
@@ -255,6 +273,32 @@ export function ThermalPreview() {
           }}>تقدير الاحتواء في صفحة A4</button>}
           <p className="text-slate-500">يُقدَّر احتواء المستند القصير تلقائياً عند الفتح، ويمكنك تغيير المقياس يدوياً. التقارير الطويلة تبقى متعددة الصفحات؛ راجع معاينة الطابعة وحجم الخط.</p>
         </div>
+        <details className="px-3 py-2 text-xs" data-preview-marks>
+          <summary className="cursor-pointer font-bold">توقيع وختم لهذه الطباعة</summary>
+          <p className="text-slate-500">صور مؤقتة للصفحة الأولى فقط؛ اضبط الموضع وراجعه قبل الطباعة. الطباعة المباشرة والإرسال من خارج هذه المعاينة لا يستخدمانها. الصورة ليست توقيعاً إلكترونياً موثقاً.</p>
+          {validUserSignature(signature) ? <label className="block"><input type="checkbox" checked={showSignature} onChange={event => setShowSignature(event.target.checked)} /> إضافة صورة توقيعي</label> : <p>أضف صورة توقيعك من «حسابي» أولاً.</p>}
+          {showSignature && <div className="flex gap-2"><label>أفقياً % <input aria-label="موضع التوقيع الأفقي" type="number" min="0" max="90" value={signatureX} onChange={e => setSignatureX(Number(e.target.value))} className="w-16" /></label><label>من أعلى الصفحة مم <input aria-label="موضع التوقيع الرأسي" type="number" min="0" max="260" value={signatureY} onChange={e => setSignatureY(Number(e.target.value))} className="w-16" /></label></div>}
+          <label className="block mt-2">رفع صورة الختم لهذه الطباعة <input type="file" accept="image/png,image/jpeg,image/webp" aria-label="صورة الختم" onChange={event => {
+            const file = event.target.files?.[0]
+            event.currentTarget.value = ''
+            if (!file) return
+            if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type) || file.size > 400_000) { setMarkError('اختر صورة PNG أو JPEG أو WebP لا تزيد عن 400 كيلوبايت'); return }
+            setMarkError('')
+            const request = ++stampRequest.current
+            const instance = usePrintPreview.getState().sessionId
+            const reader = new FileReader()
+            reader.onload = () => {
+              const preview = usePrintPreview.getState()
+              if (!preview.open || preview.sessionId !== instance || request !== stampRequest.current) return
+              if (validUserSignature(reader.result)) setStamp(reader.result)
+              else setMarkError('تعذرت قراءة صورة الختم')
+            }
+            reader.onerror = () => { if (usePrintPreview.getState().sessionId === instance && request === stampRequest.current) setMarkError('تعذرت قراءة صورة الختم') }
+            reader.readAsDataURL(file)
+          }} /></label>
+          {markError && <p role="alert" className="text-red-600">{markError}</p>}
+          {stamp && <div className="flex gap-2"><label>أفقياً % <input aria-label="موضع الختم الأفقي" type="number" min="0" max="90" value={stampX} onChange={e => setStampX(Number(e.target.value))} className="w-16" /></label><label>من أعلى الصفحة مم <input aria-label="موضع الختم الرأسي" type="number" min="0" max="260" value={stampY} onChange={e => setStampY(Number(e.target.value))} className="w-16" /></label><button type="button" onClick={() => { stampRequest.current++; setStamp('') }}>إزالة الختم</button></div>}
+        </details>
         <div className="thermal-preview-paper">
           {/* العرض نسبي حتى لا يظهر أي تمرير أفقي مهما اختلفت هوامش المتصفح */}
           <iframe ref={frameRef} title="معاينة المستند" sandbox="allow-same-origin" style={{ width: '100%', maxWidth: paper }} />
@@ -263,7 +307,7 @@ export function ThermalPreview() {
           <button type="button" className="is-ghost" onClick={() => setQuickOpen((value) => !value)} data-thermal-settings><Settings2 size={12} /> إعدادات سريعة</button>
           <span className="spacer" />
           <button type="button" className="is-ghost" onClick={closePreview} data-thermal-cancel>إلغاء</button>
-          <button type="button" className="is-primary" onClick={doPrint} disabled={rebuildError} data-thermal-print><Printer size={12} /> طباعة</button>
+          <button type="button" className="is-primary" onClick={doPrint} disabled={rebuildError || !marksSupported} data-thermal-print><Printer size={12} /> طباعة</button>
         </footer>
       </div>
     </OverlayPortal>
