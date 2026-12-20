@@ -234,7 +234,7 @@ export function SalesInvoicesPage() {
       paidMinor: s.paidMinor, // الدفع المجزأ: المدفوع/المتبقي على المطبوعة (بلاغ المالك)
       operatorName: printOperatorName,
       customerName: s.customerId ? customers.find((c) => c.id === s.customerId)?.nameAr ?? null : s.partyName ?? null,
-      customerLines: invoiceCustomerLines(s.customerId ? customers.find((c) => c.id === s.customerId) : null, documentSettings.receipt),
+      customerLines: invoiceCustomerLines(s.customerId ? customers.find((c) => c.id === s.customerId) : null, documentSettings.receipt), thermalCustomerLines: invoiceCustomerLines(s.customerId ? customers.find((c) => c.id === s.customerId) : null, { ...documentSettings.receipt, showCustomerDetails: true }),
       taxPercent: tx.taxPercent,
       taxInclusive: tx.taxInclusive,
       settings: documentSettings.receipt,

@@ -273,7 +273,7 @@ export interface ReceiptSettings {
 }
 
 /** عناصر التصميم التي يمكن ضبطها للرول دون تغيير فاتورة الورق الثابت. */
-export type ThermalPrintSettings = Pick<ReceiptSettings, 'paperWidth' | 'accentColor' | 'showLogo' | 'showCompanyName' | 'showShopPhone' | 'showDate' | 'showOperator' | 'showTaxSummary' | 'showFooter' | 'fontScale' | 'footerText' | 'headerImageDataUrl' | 'headerImageHeightMm' | 'headerImageHidesIdentity' | 'footerImageDataUrl' | 'footerImageHeightMm' | 'footerImageHidesFooterText'>
+export type ThermalPrintSettings = Pick<ReceiptSettings, 'paperWidth' | 'accentColor' | 'showLogo' | 'showCompanyName' | 'showShopPhone' | 'showDate' | 'showOperator' | 'showCustomerDetails' | 'showTaxSummary' | 'showFooter' | 'fontScale' | 'footerText' | 'headerImageDataUrl' | 'headerImageHeightMm' | 'headerImageHidesIdentity' | 'footerImageDataUrl' | 'footerImageHeightMm' | 'footerImageHidesFooterText'>
 
 /** لا تنسخ الهوية أو إعدادات الحساب إلى ملف القالب؛ هوية الفرع تبقى مرجعها الأصلي. */
 export function thermalPrintSnapshot(settings: ReceiptSettings): ThermalPrintSettings {
@@ -286,6 +286,7 @@ export function thermalPrintSnapshot(settings: ReceiptSettings): ThermalPrintSet
     showShopPhone: current?.showShopPhone ?? settings.showShopPhone,
     showDate: current?.showDate ?? settings.showDate,
     showOperator: current?.showOperator ?? settings.showOperator,
+    showCustomerDetails: current?.showCustomerDetails ?? settings.showCustomerDetails ?? false,
     showTaxSummary: current?.showTaxSummary ?? settings.showTaxSummary,
     showFooter: current?.showFooter ?? settings.showFooter,
     fontScale: current?.fontScale ?? settings.fontScale ?? 'large',
@@ -373,6 +374,8 @@ export interface ReceiptModel {
    * الحقول الممتلئة فقط؛ لا تُطبع تسمية حقل فارغ أبداً (طلب المالك لعروض الأسعار).
    */
   customerLines?: string[]
+  /** سطور العميل المتاحة للرول عند تفعيلها، مستقلة عن ظهورها في A4. */
+  thermalCustomerLines?: string[]
   /**
    * صفوف بيانات خاصة بالمستند بجانب رقمه وتاريخه (مثلاً «عنوان الأعمال» و«ساري حتى» لعرض السعر) —
    * المستندات الأخرى لا تمررها فلا يتغير شيء في مطبوعاتها.
@@ -440,6 +443,8 @@ export function buildReceiptModel(args: {
   customerName: string | null
   /** بنود بيانات العميل التفصيلية تحت اسمه — تُبنى بـinvoiceCustomerLines حسب إعدادات الإظهار */
   customerLines?: string[]
+  /** سطور العميل المتاحة للرول عند تفعيلها، مستقلة عن ظهورها في A4. */
+  thermalCustomerLines?: string[]
   taxPercent: number
   taxInclusive: boolean
   /** النسخة المثبتة على فاتورة البيع؛ عدم وجودها يبقي مظهر القديم كما كان. */
@@ -492,6 +497,7 @@ export function buildReceiptModel(args: {
     dateLabel: localDateTimeLabel(args.dateIso),
     customerName: args.customerName ?? 'عميل نقدي',
     ...(args.customerLines?.length ? { customerLines: args.customerLines } : {}),
+    ...(args.thermalCustomerLines !== undefined ? { thermalCustomerLines: args.thermalCustomerLines } : {}),
     paymentLabel: remaining <= 0 ? 'نقدي' : paid > 0 ? 'مجزأ — جزء محصل والباقي آجل' : 'آجل',
     rows,
     itemCount: lines.length,

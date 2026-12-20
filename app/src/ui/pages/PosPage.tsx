@@ -725,7 +725,7 @@ export function PosPage() {
       paidMinor: sale.paidMinor, // الدفع المجزأ: يطبع المدفوع/المتبقي (بلاغ المالك)
       operatorName: activeUser?.nameAr ?? setup.ownerName ?? 'المالك',
       customerName: sale.customerId ? customers.find((c) => c.id === sale.customerId)?.nameAr ?? null : null,
-      customerLines: invoiceCustomerLines(sale.customerId ? customers.find((c) => c.id === sale.customerId) : null, documentSettings.receipt),
+      customerLines: invoiceCustomerLines(sale.customerId ? customers.find((c) => c.id === sale.customerId) : null, documentSettings.receipt), thermalCustomerLines: invoiceCustomerLines(sale.customerId ? customers.find((c) => c.id === sale.customerId) : null, { ...documentSettings.receipt, showCustomerDetails: true }),
       taxPercent: sale.taxPercent ?? documentSettings.setup.vatPercent,
       taxInclusive: sale.taxInclusive ?? documentSettings.setup.taxInclusive,
       settings: documentSettings.receipt,

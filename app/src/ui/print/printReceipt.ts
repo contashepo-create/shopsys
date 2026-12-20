@@ -86,7 +86,7 @@ export function renderReceiptHtml(model: ReceiptModel, cur: CurrencyConfig, sour
   info.push(kv(model.documentary ? 'رقم المستند' : 'رقم الفاتورة', `<b>${esc(model.invoiceNumber)}</b>`))
   if (model.refCode) info.push(kv('مرجع التتبع', `<b dir="ltr">${esc(model.refCode)}</b>`))
   if (settings.showDate) info.push(kv('التاريخ والوقت', esc(model.dateLabel)))
-  if (settings.showCustomer) info.push(kv('العميل', `${esc(model.customerName)}${(model.customerLines ?? []).map((line) => `<div class="cl">${esc(line)}</div>`).join('')}`))
+  if (settings.showCustomer) info.push(kv('العميل', `${esc(model.customerName)}${(model.thermalCustomerLines === undefined ? model.customerLines ?? [] : settings.showCustomerDetails ? model.thermalCustomerLines : []).map((line) => `<div class="cl">${esc(line)}</div>`).join('')}`))
   if (settings.showPayment && model.paymentLabel.trim()) info.push(kv('طريقة الدفع', esc(model.paymentLabel)))
   for (const row of model.meta ?? []) if (row.value.trim()) info.push(kv(esc(row.label), esc(row.value)))
   // اسم القائم بالطباعة — يظهر ما لم يُطفأ من إعدادات الطباعة (طلب المالك)

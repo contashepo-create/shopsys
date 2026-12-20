@@ -310,7 +310,7 @@ function ActivityInvoicesHub({ activity }: { activity: keyof typeof HUBS }) {
                       paidMinor: paid,
                       operatorName: setup.ownerName || 'المالك',
                       customerName: cust ? `${cust.nameAr}${extraContext ? ` (${extraContext})` : ''}` : `عميل نقدي${extraContext ? ` (${extraContext})` : ''}`,
-                      customerLines: invoiceCustomerLines(cust, documentSettings.receipt),
+                      customerLines: invoiceCustomerLines(cust, documentSettings.receipt), thermalCustomerLines: invoiceCustomerLines(cust, { ...documentSettings.receipt, showCustomerDetails: true }),
                       taxPercent: t.vatPercent,
                       taxInclusive: false,
                       settings: documentSettings.receipt,

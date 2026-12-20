@@ -24,7 +24,7 @@ export function QuickPrintSettings({ wide = false }: { wide?: boolean }) {
   ] as const
   return (
     <div className="thermal-preview-quick-body" dir="rtl">
-      {!wide && <p className="text-xs">إعدادات الرول مستقلة؛ بيانات العميل التفصيلية ما زالت مشتركة مع الفاتورة الكبيرة.</p>}
+      {!wide && <p className="text-xs">مفتاح تفاصيل العميل المستقل ينطبق على فواتير البيع والمرتجع المهيأة له؛ المستندات الأخرى تحتفظ بخياراتها الحالية.</p>}
       <div className="thermal-preview-quick-grid">
         <label>
           عرض الورق
@@ -65,7 +65,7 @@ export function QuickPrintSettings({ wide = false }: { wide?: boolean }) {
               type="checkbox"
               data-quick-toggle={key}
               checked={key === 'showShopPhone' || key === 'showCompanyName' ? receipt[key] !== false : receipt[key] === true}
-              onChange={(event) => { if (!wide && key === 'showCustomerDetails') updateSourceReceipt({ [key]: event.target.checked }); else updateReceipt({ [key]: event.target.checked }) }}
+              onChange={(event) => updateReceipt({ [key]: event.target.checked })}
             />
             {labelAr}
           </label>
