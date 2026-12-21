@@ -21,6 +21,7 @@ import { dirname, join } from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
 import { COLLECTION_TABLE_SQL, DOC_NUMBER_FIELDS, MIGRATIONS, SCHEMA_VERSION } from './schema.ts'
 import { SnowflakeGenerator } from './snowflake.ts'
+import { projectJournalEntryLines, assertJournalLineProjectionCurrent } from './journalLinesProjection.ts'
 
 /* ── عقد الجسر (مطابق لـ src/data/desktopBridge.ts — المصدر: المُصيّر) ── */
 export interface SnapshotDto {
@@ -270,11 +271,17 @@ export class ShopsysDatabase {
         if (existing && (existing.entry_number !== entry.entryNumber || existing.date !== entry.date || existing.description !== entry.description || existing.source_type !== entry.sourceType || existing.source_id !== entry.sourceId || !journalLinesMatch(existing.lines_json, entry) || existing.created_by !== entry.createdBy || existing.created_at !== entry.createdAt || existing.reverses_entry_id !== entry.reversesEntryId || (existing.reversed_by_entry_id != null && existing.reversed_by_entry_id !== entry.reversedByEntryId))) {
           throw new Error(`القيد #${entry.id} في جدول SQLite لا يطابق هوية القيد أو علامة عكسه — راجع الدفتر`)
         }
+        if (existing) assertJournalLineProjectionCurrent(this.db, entry.id, existing.lines_json)
         this.db.prepare(
           `INSERT INTO journal (id, entry_number, date, description, source_type, source_id, lines_json, created_by, created_at, reversed_by_entry_id, reverses_entry_id, origin_device, origin_branch, updated_at)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT(id) DO UPDATE SET reversed_by_entry_id=excluded.reversed_by_entry_id, updated_at=excluded.updated_at`,
         ).run(entry.id, entry.entryNumber, entry.date, entry.description, entry.sourceType, entry.sourceId, JSON.stringify(entry.lines), entry.createdBy, entry.createdAt, entry.reversedByEntryId, entry.reversesEntryId, this.deviceId, this.branchCode, updated)
+        if (!existing) {
+          const source = JSON.stringify(entry.lines)
+          projectJournalEntryLines(this.db, entry.id, source)
+          assertJournalLineProjectionCurrent(this.db, entry.id, source)
+        }
       }
 
       // جداول c_* مشتركة بالاسم بين المخازن، لذا لا يجوز لأحد المخازن وسم
@@ -585,7 +592,7 @@ async function verifiedMigrationBackup(db: Database.Database, backupsDir: string
   }
 }
 
-export async function applyMigrationsTo(db: Database.Database, backupsDir: string, migrations: readonly { id: number; name: string; sql: string }[] = MIGRATIONS): Promise<void> {
+export async function applyMigrationsTo(db: Database.Database, backupsDir: string, migrations: readonly { id: number; name: string; sql: string; apply?: (db: Database.Database) => void }[] = MIGRATIONS): Promise<void> {
   assertCompatibleSchema(db, migrations)
   const hasTable = db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='migrations'").get() as { name: string } | undefined
   const applied = hasTable
@@ -608,6 +615,7 @@ export async function applyMigrationsTo(db: Database.Database, backupsDir: strin
       const beforeForeignKeys = new Map<string, number>()
       for (const row of db.pragma('foreign_key_check') as unknown[]) { const key = JSON.stringify(row); beforeForeignKeys.set(key, (beforeForeignKeys.get(key) ?? 0) + 1) }
       db.exec(migration.sql)
+      migration.apply?.(db)
       db.prepare('INSERT INTO migrations (id, name, at) VALUES (?, ?, ?)').run(migration.id, migration.name, nowIso())
       db.prepare('INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run('schema_version', String(migration.id))
       const integrity = db.pragma('integrity_check', { simple: true }) as unknown

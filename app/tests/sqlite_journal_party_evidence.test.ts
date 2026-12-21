@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
 import { ShopsysDatabase } from '../desktop/sqlite/storage.ts'
+import { projectJournalEntryLines } from '../desktop/sqlite/journalLinesProjection.ts'
 import { DesktopStateStorage } from '../src/data/persistentStorage.ts'
 import type { DesktopDatabaseBridge } from '../src/data/desktopBridge.ts'
 
@@ -20,6 +21,9 @@ it('يسمح بعكس قيد قديم ناقص الحقول بعد مطابقة 
   const storage=new DesktopStateStorage(bridge(db),null);await storage.setItem('shopsys-data',snap([base]))
   const legacy=base.lines.map(({partyKind:_a,partyId:_b,relatedBranchId:_c,...line})=>line)
   db.raw.prepare('UPDATE journal SET lines_json=? WHERE id=1').run(JSON.stringify(legacy))
+  // محاكاة ترحيل v2 قديم بعد إنشاء دليل الأسطر الذي يطابق ما كان محفوظاً.
+  db.raw.exec('DELETE FROM journal_lines WHERE journal_id=1; DELETE FROM journal_line_projection_state WHERE journal_id=1')
+  projectJournalEntryLines(db.raw, 1, JSON.stringify(legacy))
   const reverse={...base,id:2,entryNumber:2,sourceType:'reversal',sourceId:1,reversesEntryId:1,lines:base.lines.map(line=>({...line,debit:line.credit,credit:line.debit}))}
   const next=[{...base,reversedByEntryId:2},reverse];await storage.setItem('shopsys-data',snap(next));db.close();db=await ShopsysDatabase.open(path)
   const rows=db.raw.prepare('SELECT id,lines_json,reversed_by_entry_id FROM journal ORDER BY id').all() as {id:number;lines_json:string;reversed_by_entry_id:number|null}[]

@@ -17,10 +17,10 @@ describe('نسخة ما قبل الترحيل المتحقق منها', () => {
   const {dir,db,backups}=await oldDatabase()
   try {
    await applyMigrationsTo(db,backups)
-   const files=readdirSync(backups); expect(files).toHaveLength(1); expect(files[0]).toMatch(/^pre-migration-2-.*\.db$/)
-   const copy=new Database(join(backups,files[0]),{readonly:true})
+   const files=readdirSync(backups); expect(files).toHaveLength(2); const first=files.find(name=>/^pre-migration-2-.*\.db$/.test(name)); const second=files.find(name=>/^pre-migration-3-.*\.db$/.test(name)); expect(first).toBeDefined(); expect(second).toBeDefined()
+   const copy=new Database(join(backups,first!),{readonly:true})
    try {expect(copy.pragma('integrity_check',{simple:true})).toBe('ok');expect(copy.prepare('SELECT revision,payload_json FROM snapshots').get()).toEqual({revision:5,payload_json:'{"state":{"branches":[{"id":1}]}}'});expect(copy.prepare('SELECT id FROM migrations').all()).toEqual([{id:1}])} finally {copy.close()}
-   expect(db.prepare('SELECT id FROM migrations ORDER BY id').all()).toEqual([{id:1},{id:2}])
+   expect(db.prepare('SELECT id FROM migrations ORDER BY id').all()).toEqual([{id:1},{id:2},{id:3}])
   } finally {db.close();rmSync(dir,{recursive:true,force:true})}
  })
  it('فشل إنشاء النسخة يمنع الترحيل ويحافظ على اللقطة', async () => {

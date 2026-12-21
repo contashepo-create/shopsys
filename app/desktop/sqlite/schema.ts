@@ -1,5 +1,8 @@
+import type Database from 'better-sqlite3'
+import { backfillJournalLines } from './journalLinesProjection.ts'
+
 /**
- * مخطط قاعدة §101 التنفيذية (وثيقة المعمارية §3.2 و§3.4) — نسخة المخطط 2:
+ * مخطط قاعدة §101 التنفيذية (وثيقة المعمارية §3.2 و§3.4) — نسخة المخطط 3:
  *   • snapshots: لقطة المتجر الحالية بعقد الجسر القائم (revision تفاؤلي)
  *   • journal: اليومية مسطّحة بأعمدة حقيقية — append-only (الوثيقة: الجداول
  *     الساخنة تُسطَّح حيث يفيد؛ اليومية هي الجدول الساخن للتدقيق)
@@ -16,9 +19,10 @@ export interface SchemaMigration {
   id: number
   name: string
   sql: string
+  apply?: (db: Database.Database) => void
 }
 
-export const SCHEMA_VERSION = 2
+export const SCHEMA_VERSION = 3
 
 export const MIGRATIONS: readonly SchemaMigration[] = [
   {
@@ -105,6 +109,35 @@ export const MIGRATIONS: readonly SchemaMigration[] = [
         request_hash TEXT NOT NULL
       );
     `,
+  },
+  {
+    id: 3,
+    name: 'أسطر اليومية العلائقية مع حفظ الدليل القديم وتوثيق الحالات غير القابلة للإسقاط',
+    sql: `
+      CREATE TABLE journal_line_projection_state (
+        journal_id INTEGER PRIMARY KEY REFERENCES journal(id),
+        source_digest TEXT NOT NULL,
+        status TEXT NOT NULL CHECK(status IN ('complete', 'invalid_json', 'invalid_array', 'invalid_line')),
+        line_count INTEGER NOT NULL CHECK(line_count >= 0)
+      );
+      CREATE TABLE journal_lines (
+        journal_id INTEGER NOT NULL REFERENCES journal(id),
+        line_index INTEGER NOT NULL CHECK(line_index >= 0),
+        account_code TEXT,
+        debit_minor INTEGER,
+        credit_minor INTEGER,
+        note TEXT,
+        cost_center_id INTEGER,
+        party_kind TEXT,
+        party_id INTEGER,
+        related_branch_id INTEGER,
+        raw_json TEXT NOT NULL,
+        PRIMARY KEY(journal_id, line_index)
+      );
+      CREATE INDEX idx_journal_lines_account ON journal_lines(account_code, journal_id);
+      CREATE INDEX idx_journal_lines_party ON journal_lines(party_kind, party_id, journal_id);
+    `,
+    apply: backfillJournalLines,
   },
 ]
 

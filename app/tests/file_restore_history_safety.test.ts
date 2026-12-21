@@ -337,3 +337,20 @@ it.each(['branches', 'customers', 'suppliers', 'projects', 'items', 'warehouses'
     expect(current.getSnapshot('shopsys-data').payloadJson).toBe(wrap(old))
   } finally { current.close() }
 })
+
+it('يرفض نسخة v3 ذات أسطر علائقية لا تطابق اليومية قبل استبدال القاعدة', async () => {
+  const { current, next } = await setup(baseData, baseData, baseApp, baseApp, entry, entry)
+  const candidate = new Database(next)
+  try { candidate.prepare('UPDATE journal_lines SET debit_minor=999 WHERE journal_id=1 AND line_index=0').run() } finally { candidate.close() }
+  try {
+    expect(() => assertFileRestoreHistory(current.raw, next, key)).toThrow(/إسقاط أسطر القيد/)
+    expect(current.raw.open).toBe(true)
+    expect(current.raw.prepare('SELECT debit_minor FROM journal_lines WHERE journal_id=1 AND line_index=0').get()).toEqual({ debit_minor: 10 })
+  } finally { current.close() }
+})
+it('لا يرفض نسخة v2 لم تعرف بعد جداول أسطر اليومية', async () => {
+  const { current, next } = await setup()
+  const candidate = new Database(next)
+  try { candidate.exec("DROP TABLE journal_lines; DROP TABLE journal_line_projection_state; DELETE FROM migrations WHERE id=3; UPDATE meta SET value='2' WHERE key='schema_version'") } finally { candidate.close() }
+  try { expect(() => assertFileRestoreHistory(current.raw, next, key)).not.toThrow() } finally { current.close() }
+})
