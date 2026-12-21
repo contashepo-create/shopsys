@@ -5,9 +5,9 @@ import { describe, expect, it } from 'vitest'
 
 const ddl = readFileSync(new URL('../desktop/sqlite/design/core-domain-draft.sql', import.meta.url), 'utf8')
 function database() { const db = new Database(':memory:'); db.pragma('foreign_keys = ON'); db.exec(ddl); return db }
-const branch = `INSERT INTO domain_branches(id,name_ar,is_main,warehouse_id,treasury_code,active,extension_json) VALUES(1,'فرع',1,5,'1101',1,'{}')`
-const customer = `INSERT INTO domain_customers(id,branch_id,name_ar,phone,credit_limit_minor,notes,tax_number,commercial_reg,email,address,city,postal_code,building_no,national_id,extension_json) VALUES(2,1,'عميل','',0,'','','','','','','','','','{"unknown":42}')`
-const project = `INSERT INTO domain_projects(id,branch_id,client_id,code,name_ar,client_name,contract_value_minor,retention_percent,start_date,status,notes,extension_json) VALUES(3,1,2,'P','مشروع','عميل',10000000,5,'2026-01-01','active','','{}')`
+const branch = `INSERT INTO domain_branches(id,position,name_ar,is_main,warehouse_id,treasury_code,active,extension_json) VALUES(1,0,'فرع',1,5,'1101',1,'{}')`
+const customer = `INSERT INTO domain_customers(id,position,branch_id,name_ar,phone,credit_limit_minor,notes,tax_number,commercial_reg,email,address,city,postal_code,building_no,national_id,extension_json) VALUES(2,0,1,'عميل','',0,'','','','','','','','','','{"unknown":42}')`
+const project = `INSERT INTO domain_projects(id,position,branch_id,client_id,code,name_ar,client_name,contract_value_minor,retention_percent,start_date,status,notes,extension_json) VALUES(3,0,1,2,'P','مشروع','عميل',10000000,5,'2026-01-01','active','','{}')`
 
 describe('عقد تصميم جداول المجالات - لا يُطبق على قواعد التشغيل', () => {
  it('يحفظ فروعاً وعملاء ومشاريع بأعمدة مترابطة وحقول إضافية غير معروفة', () => {
@@ -22,7 +22,7 @@ describe('عقد تصميم جداول المجالات - لا يُطبق على
   const db=database();try {expect(()=>db.transaction(()=>{db.exec(branch);db.exec(project)})()).toThrow();expect(db.prepare('SELECT COUNT(*) n FROM domain_branches').get()).toEqual({n:0})} finally {db.close()}
  })
  it('يسمح بالانتماء غير المحدد ولا يخمن الفرع أو العميل القديم', () => {
-  const db=database();try {db.exec(project.replace('VALUES(3,1,2,','VALUES(3,NULL,NULL,'));expect(db.prepare('SELECT branch_id,client_id FROM domain_projects').get()).toEqual({branch_id:null,client_id:null})} finally {db.close()}
+  const db=database();try {db.exec(project.replace('VALUES(3,0,1,2,','VALUES(3,0,NULL,NULL,'));expect(db.prepare('SELECT branch_id,client_id FROM domain_projects').get()).toEqual({branch_id:null,client_id:null})} finally {db.close()}
  })
  it('يرفض محتوى إضافياً غير صالح أو معرفاً مكرراً دون تعديل الصف السابق', () => {
   const db=database();try {db.exec(branch);db.exec(customer);expect(()=>db.exec(customer)).toThrow();expect(()=>db.exec("UPDATE domain_customers SET extension_json='[]'")).toThrow();expect(db.prepare('SELECT COUNT(*) n FROM domain_customers').get()).toEqual({n:1})} finally {db.close()}
@@ -30,4 +30,48 @@ describe('عقد تصميم جداول المجالات - لا يُطبق على
  it('يحمي السجلات المشار إليها من الحذف عند نهاية المعاملة', () => {
   const db=database();try {db.exec(branch);db.exec(customer);db.exec(project);expect(()=>db.exec('DELETE FROM domain_customers WHERE id=2')).toThrow();expect(db.prepare('SELECT COUNT(*) n FROM domain_customers').get()).toEqual({n:1})} finally {db.close()}
  })
+})
+
+import { importCoreDomainDraft, exportCoreDomainDraft } from '../desktop/sqlite/design/core-domain-codec.ts'
+const state = () => ({
+ branches:[{id:1,nameAr:'فرع',isMain:true,warehouseId:4,treasuryCode:'1101',active:true,enabledModules:['sales','inventory'],unknownBranch:{tag:'قديم'}},{id:9,nameAr:'فرع آخر',isMain:false,warehouseId:8,treasuryCode:'1102',active:false}],
+ customers:[{id:2,branchId:null,nameAr:'عميل',phone:'',creditLimitMinor:200,notes:'',taxNumber:'',commercialReg:'',email:'',address:'',city:'',postalCode:'',buildingNo:'',nationalId:'',active:false,unexpected:[1,{n:'x'}]}],
+ projects:[{id:3,branchId:1,clientId:2,code:'P',nameAr:'مشروع',clientName:'عميل',contractValueMinor:12345,retentionPercent:2.5,startDate:'2026-01-01',status:'active',notes:'',finalSettlementId:null,legacyHistory:[{a:1}]}],
+})
+describe('اختبار تحويل حقول المجالات الثلاثة دون ربط بالإنتاج', () => {
+ it('يحافظ على القيم والحقول المجهولة وغياب الاختياري وnull وترتيب السجلات والأقسام', () => {
+  const db=database(), original=state();try {
+   importCoreDomainDraft(db,JSON.stringify({state:original})); expect(exportCoreDomainDraft(db)).toEqual(original)
+   expect(db.prepare('SELECT contract_value_minor,client_id,branch_id FROM domain_projects').get()).toEqual({contract_value_minor:12345,client_id:2,branch_id:1})
+  } finally {db.close()}
+ })
+ it('يرفض علاقة يتيمة ويتراجع عن مجموعات الفرع والعميل والمشروع معاً',()=>{
+  const db=database(), original=state();original.projects[0].clientId=999
+  try { expect(()=>importCoreDomainDraft(db,JSON.stringify(original))).toThrow();expect(db.prepare('SELECT COUNT(*) n FROM domain_branches').get()).toEqual({n:0});expect(db.prepare('SELECT COUNT(*) n FROM domain_customers').get()).toEqual({n:0}) } finally {db.close()}
+ })
+ it('يرفض حقل مبلغ غير صحيح وبيانات قديمة مفقودة من دون إسقاط أو تخمين',()=>{
+  const db=database(), original=state();original.projects[0].contractValueMinor=2.5
+  try {expect(()=>importCoreDomainDraft(db,JSON.stringify(original))).toThrow(/نوع حقل/);expect(db.prepare('SELECT COUNT(*) n FROM domain_branches').get()).toEqual({n:0})} finally {db.close()}
+ })
+ it('يرفض معرف مكرر وهدفاً سبق شغله',()=>{
+  const db=database(),original=state();try {
+   original.branches.push({...original.branches[0]});expect(()=>importCoreDomainDraft(db,JSON.stringify(original))).toThrow()
+   original.branches.pop();importCoreDomainDraft(db,JSON.stringify(original));expect(()=>importCoreDomainDraft(db,JSON.stringify(original))).toThrow(/ليس فارغاً/)
+  } finally {db.close()}
+ })
+ it('يرفض أي قاعدة ملفية حتى لو كانت فارغة ومفاتيحها الخارجية مفعلة',()=>{
+  const db=new Database('');try {db.pragma('foreign_keys=ON');expect(()=>importCoreDomainDraft(db,JSON.stringify(state()))).toThrow(/قاعدة ذاكرة/)} finally {db.close()}
+ })
+})
+
+it('يرفض نقص دليل الحقول أو تغيير ترتيب السجلات عند استرجاع التصميم',()=>{
+ const db=database();try {
+  importCoreDomainDraft(db,JSON.stringify(state()))
+  db.exec("UPDATE domain_customers SET extension_json='{}'")
+  expect(()=>exportCoreDomainDraft(db)).toThrow(/دليل الحقول/)
+ } finally {db.close()}
+})
+it('يرفض أثناء التحويل رقماً مجهولاً لا يمكن تمثيله في JSON دون فقد',()=>{
+ const db=database(), input=JSON.stringify(state()).replace('"unexpected":[1,','"unexpected":[1e400,')
+ try {expect(()=>importCoreDomainDraft(db,input)).toThrow(/غير مطابقة/);expect(db.prepare('SELECT COUNT(*) n FROM domain_branches').get()).toEqual({n:0})} finally {db.close()}
 })

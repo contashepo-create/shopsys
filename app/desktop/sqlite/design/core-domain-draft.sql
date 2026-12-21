@@ -4,6 +4,7 @@
 -- يجب تفعيل foreign_keys على كل اتصال؛ فحص العلاقات المؤجلة يتم عند COMMIT.
 CREATE TABLE domain_branches (
   id INTEGER PRIMARY KEY,
+  position INTEGER NOT NULL UNIQUE CHECK (position >= 0),
   name_ar TEXT NOT NULL,
   is_main INTEGER NOT NULL CHECK (is_main IN (0, 1)),
   warehouse_id INTEGER NOT NULL,
@@ -24,6 +25,7 @@ CREATE TABLE domain_branch_modules (
 );
 CREATE TABLE domain_customers (
   id INTEGER PRIMARY KEY,
+  position INTEGER NOT NULL UNIQUE CHECK (position >= 0),
   branch_id INTEGER REFERENCES domain_branches(id) DEFERRABLE INITIALLY DEFERRED,
   name_ar TEXT NOT NULL, phone TEXT NOT NULL,
   credit_limit_minor INTEGER NOT NULL,
@@ -40,6 +42,7 @@ CREATE TABLE domain_customers (
 CREATE INDEX domain_customers_branch_name ON domain_customers(branch_id, name_ar);
 CREATE TABLE domain_projects (
   id INTEGER PRIMARY KEY,
+  position INTEGER NOT NULL UNIQUE CHECK (position >= 0),
   branch_id INTEGER REFERENCES domain_branches(id) DEFERRABLE INITIALLY DEFERRED,
   client_id INTEGER REFERENCES domain_customers(id) DEFERRABLE INITIALLY DEFERRED,
   code TEXT NOT NULL, name_ar TEXT NOT NULL, client_name TEXT NOT NULL,

@@ -1,0 +1,93 @@
+/**
+ * محوّل تصميم محصور في SQLite بالذاكرة لا قاعدة العميل. ليس ترحيلاً إنتاجياً.
+ * يرفض البيانات أو العلاقات التي لا يمثلها المخطط بدلاً من تصحيحها أو تخمينها.
+ */
+import type Database from 'better-sqlite3'
+import { isDeepStrictEqual } from 'node:util'
+
+type Obj = Record<string, unknown>
+type Kind = 'text' | 'int' | 'number' | 'bool'
+type Field = { key: string; column: string; kind: Kind; required?: boolean; nullable?: boolean }
+type Spec = { source: string; table: string; fields: Field[] }
+const f = (key: string, column: string, kind: Kind, required = false, nullable = false): Field => ({ key, column, kind, required, nullable })
+const commonId = f('id', 'id', 'int', true)
+const specs: Spec[] = [
+ { source:'branches', table:'domain_branches', fields:[commonId,f('nameAr','name_ar','text',true),f('isMain','is_main','bool',true),f('warehouseId','warehouse_id','int',true),f('treasuryCode','treasury_code','text',true),f('active','active','bool',true),f('address','address','text'),f('phone','phone','text'),f('managerName','manager_name','text'),f('customModulesMode','modules_mode','text'),f('activityId','activity_id','text',false,true)] },
+ { source:'customers', table:'domain_customers', fields:[commonId,f('branchId','branch_id','int',false,true),f('nameAr','name_ar','text',true),f('phone','phone','text',true),f('creditLimitMinor','credit_limit_minor','int',true),f('notes','notes','text',true),...['taxNumber:tax_number','commercialReg:commercial_reg','email:email','address:address','city:city','postalCode:postal_code','buildingNo:building_no','nationalId:national_id'].map(x=>{const [k,c]=x.split(':');return f(k,c,'text',true)}),f('active','active','bool'),f('priceListId','price_list_id','int',false,true),f('loyaltyPoints','loyalty_points','number'),...['customerType:customer_type','contactPerson:contact_person','contactRole:contact_role','contactPhone:contact_phone','contactEmail:contact_email'].map(x=>{const [k,c]=x.split(':');return f(k,c,'text')})] },
+ { source:'projects', table:'domain_projects', fields:[commonId,f('branchId','branch_id','int',false,true),f('clientId','client_id','int',true,true),f('code','code','text',true),f('nameAr','name_ar','text',true),f('clientName','client_name','text',true),f('contractValueMinor','contract_value_minor','int',true),f('retentionPercent','retention_percent','number',true),f('startDate','start_date','text',true),f('status','status','text',true),f('operationalStatus','operational_status','text'),f('completedAt','completed_at','text'),f('finalSettlementId','final_settlement_id','int',false,true),f('notes','notes','text',true),f('contractNumber','contract_number','text'),f('location','location','text'),f('expectedEndDate','expected_end_date','text'),f('managerEmployeeId','manager_employee_id','int',false,true),f('actualHandoverDate','actual_handover_date','text',false,true),f('defectsLiabilityMonths','defects_liability_months','int',false,true),f('revenueRecognition','revenue_recognition','text',false,true),f('revenueRecognitionEvidence','revenue_recognition_evidence','text')] },
+]
+const object = (value: unknown): value is Obj => !!value && typeof value === 'object' && !Array.isArray(value)
+const own = (value: Obj, key: string): boolean => Object.hasOwn(value, key)
+function encode(field: Field, row: Obj): string | number | null {
+ if (!own(row,field.key)) { if(field.required) throw new Error(`حقل مطلوب مفقود في ${field.key}`); return null }
+ const value=row[field.key]
+ if (value === null && field.nullable) return null
+ if (field.kind === 'text' && typeof value === 'string') return value
+ if (field.kind === 'bool' && typeof value === 'boolean') return value ? 1 : 0
+ if (field.kind === 'int' && typeof value === 'number' && Number.isSafeInteger(value)) return value
+ if (field.kind === 'number' && typeof value === 'number' && Number.isFinite(value)) return value
+ throw new Error(`نوع حقل غير مدعوم في ${field.key}`)
+}
+function assertIsolated(db: Database.Database): void {
+ if (db.name !== ':memory:' || db.readonly || db.pragma('foreign_keys', {simple:true}) !== 1) throw new Error('يتطلب اختبار المخطط قاعدة ذاكرة مستقلة ومفاتيح خارجية مفعلة')
+}
+/** يقبل لقطة JSON، ويكتب المجموعات الثلاث أو يتراجع عنها جميعاً، دون كتابة في المصدر. */
+export function importCoreDomainDraft(db: Database.Database, snapshot: string): void {
+ assertIsolated(db)
+ let parsed: unknown
+ try { parsed=JSON.parse(snapshot) as unknown } catch { throw new Error('لقطة غير قابلة للتحليل') }
+ if (!object(parsed)) throw new Error('لقطة غير صالحة')
+ const state=own(parsed,'state') ? parsed.state : parsed
+ if (!object(state)) throw new Error('حالة غير صالحة')
+ db.transaction(()=>{
+  for (const spec of specs) {
+   if ((db.prepare(`SELECT COUNT(*) AS n FROM ${spec.table}`).get() as {n:number}).n !== 0) throw new Error('هدف التصميم ليس فارغاً')
+   const list=state[spec.source]
+   if (!Array.isArray(list) || !list.every(object)) throw new Error(`مجموعة ${spec.source} غير صالحة`)
+   const columns=['position',...spec.fields.map(x=>x.column),'extension_json']
+   const insert=db.prepare(`INSERT INTO ${spec.table} (${columns.join(',')}) VALUES (${columns.map(()=>'?').join(',')})`)
+   for (const [position,row] of list.entries()) {
+    const keys = new Set(spec.fields.map(x=>x.key)); if(spec.source==='branches') keys.add('enabledModules')
+    const extra=Object.fromEntries(Object.entries(row).filter(([key])=>!keys.has(key)))
+    const present=spec.fields.filter(x=>own(row,x.key)).map(x=>x.key)
+    const values=spec.fields.map(field=>encode(field,row))
+    let modules: string[] | null = null
+    if(spec.source==='branches' && own(row,'enabledModules')) {
+     if(!Array.isArray(row.enabledModules) || !row.enabledModules.every(x=>typeof x==='string')) throw new Error('أقسام الفرع غير صالحة')
+     modules=row.enabledModules;present.push('enabledModules')
+    }
+    insert.run(position,...values,JSON.stringify({present,extra}))
+    if(modules) {const add=db.prepare('INSERT INTO domain_branch_modules(branch_id,position,module) VALUES(?,?,?)'); modules.forEach((module,index)=>add.run(row.id,index,module))}
+   }
+  }
+  const roundTrip = exportCoreDomainDraft(db)
+  if (specs.some(spec => !isDeepStrictEqual(roundTrip[spec.source], state[spec.source]))) throw new Error('استعادة سجلات التصميم غير مطابقة للمصدر')
+ })()
+}
+/** استرجاع تجريبي يحافظ على الترتيب وغياب الحقل مقابل null والحقول غير المعروفة. */
+export function exportCoreDomainDraft(db: Database.Database): Record<string, Obj[]> {
+ assertIsolated(db)
+ return db.transaction(()=>Object.fromEntries(specs.map(spec=>{
+  const rows=db.prepare(`SELECT * FROM ${spec.table} ORDER BY position`).all() as Obj[]
+  return [spec.source,rows.map((row,index)=>{
+   if (row.position !== index) throw new Error('ترتيب سجلات التصميم غير متصل')
+   const metadata: unknown=JSON.parse(String(row.extension_json))
+   if(!object(metadata) || !Array.isArray(metadata.present) || !metadata.present.every(x=>typeof x==='string') || !object(metadata.extra)) throw new Error('دليل الحقول غير صالح')
+   const present=new Set(metadata.present as string[])
+   const allowed=new Set(spec.fields.map(field=>field.key)); if (spec.source==='branches') allowed.add('enabledModules')
+   if (present.size!==metadata.present.length || [...present].some(key=>!allowed.has(key)) || Object.keys(metadata.extra).some(key=>allowed.has(key))) throw new Error('دليل ملكية الحقول غير صالح')
+   const result: Obj=Object.fromEntries(Object.entries(metadata.extra))
+   for(const field of spec.fields) {
+    if (present.has(field.key)) result[field.key]=field.kind==='bool' && row[field.column]!==null ? row[field.column]===1 : row[field.column]
+    else if (row[field.column]!==null) throw new Error('حقل غير معلن في دليل التصميم')
+    encode(field,result)
+   }
+   if(spec.source==='branches') {
+    const modules=db.prepare('SELECT position,module FROM domain_branch_modules WHERE branch_id=? ORDER BY position').all(row.id) as {position:number;module:string}[]
+    if (modules.some((entry,index)=>entry.position!==index) || (!present.has('enabledModules') && modules.length)) throw new Error('ترتيب أقسام الفرع غير صالح')
+    if(present.has('enabledModules')) result.enabledModules=modules.map(x=>x.module)
+   }
+   return result
+  })]
+ })))()
+}
