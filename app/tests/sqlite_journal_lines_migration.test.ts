@@ -8,7 +8,7 @@ import { MIGRATIONS } from '../desktop/sqlite/schema.ts'
 import { ShopsysDatabase, applyMigrationsTo } from '../desktop/sqlite/storage.ts'
 import { assertJournalLineProjectionCurrent } from '../desktop/sqlite/journalLinesProjection.ts'
 
-const lines = [{ accountCode: '1104', debit: 500, credit: 0, note: 'بيان', costCenterId: 3, partyKind: 'customer', partyId: 8, relatedBranchId: 2, extra: { old: true } }, { accountCode: '4101', debit: 0, credit: 500 }]
+const lines = [{ accountCode: '1104', debit: 500, credit: 0, note: 'بيان', costCenterId: 3, partyKind: 'customer' as const, partyId: 8, relatedBranchId: 2, extra: { old: true } }, { accountCode: '4101', debit: 0, credit: 500 }]
 const entry = { id: 1, entryNumber: 1, date: '2026-01-01', description: 'قيد', sourceType: 'manual', sourceId: null, lines, createdBy: 'م', createdAt: '2026-01-01', reversedByEntryId: null, reversesEntryId: null }
 async function oldDatabase() {
  const dir = mkdtempSync(join(tmpdir(), 'journal-v3-')), path = join(dir, 'old.db'), backups = join(dir, 'backups'), db = new Database(path)
