@@ -354,3 +354,91 @@ it('لا يرفض نسخة v2 لم تعرف بعد جداول أسطر اليو�
   try { candidate.exec("DROP TABLE journal_lines; DROP TABLE journal_line_projection_state; DELETE FROM migrations WHERE id=3; UPDATE meta SET value='2' WHERE key='schema_version'") } finally { candidate.close() }
   try { expect(() => assertFileRestoreHistory(current.raw, next, key)).not.toThrow() } finally { current.close() }
 })
+
+it('يرفض إضافة قيد غير متوازن عبر الاستعادة الملفية ولا يمس القاعدة الحالية', async () => {
+  const bad = { ...entry, id: 2, entryNumber: 11, lines: [{ accountCode: '1101', debit: 10, credit: 0 }, { accountCode: '4101', debit: 0, credit: 9 }] }
+  const { current, next } = await setup({ ...baseData, journal: [entry] }, { ...baseData, journal: [entry, bad] }, baseApp, baseApp, entry, entry)
+  try {
+    expect(() => assertFileRestoreHistory(current.raw, next, key)).toThrow(/غير متزن/)
+    expect(current.getSnapshot('shopsys-data').payloadJson).toBe(wrap({ ...baseData, journal: [entry] }))
+    expect(current.raw.open).toBe(true)
+  } finally { current.close() }
+})
+
+it('يرفض إضافة قيد إلى فترة مقفلة في فرعه حتى لو كان متوازناً', async () => {
+  const existing = { ...entry, branchId: 1 }
+  const added = { ...existing, id: 2, entryNumber: 11, date: '2025-02-01' }
+  const { current, next } = await setup({ ...baseData, journal: [existing] }, { ...baseData, journal: [existing, added] }, baseApp, baseApp, entry, entry)
+  try { expect(() => assertFileRestoreHistory(current.raw, next, key)).toThrow(/السنة المالية المقفلة/); expect(current.raw.open).toBe(true) } finally { current.close() }
+})
+it('يسمح بإضافة قيد متوازن في سنة مفتوحة عند تحقق بقية الأدلة', async () => {
+  const openYear = { ...year, status: 'open' }
+  const existing = { ...entry, branchId: 1 }
+  const added = { ...existing, id: 2, entryNumber: 11, date: '2025-02-01' }
+  const { current, next } = await setup({ ...baseData, journal: [existing] }, { ...baseData, journal: [existing, added] }, { fiscalYears: [openYear] }, { fiscalYears: [openYear] }, entry, entry)
+  const candidate = await ShopsysDatabase.open(next)
+  try { candidate.saveSnapshot({ storeName: 'shopsys-data', expectedRevision: 1, payloadJson: wrap({ ...baseData, journal: [existing, added] }), journalEntries: [added] }) } finally { candidate.close() }
+  try { expect(() => assertFileRestoreHistory(current.raw, next, key)).not.toThrow() } finally { current.close() }
+})
+it('يرفض إضافة قيد مستند مصدره غير موجود في ملف الاستعادة', async () => {
+  const added = { ...entry, id: 2, entryNumber: 11, date: '2026-01-01', sourceType: 'sale', sourceId: 999 }
+  const { current, next } = await setup({ ...baseData, journal: [entry] }, { ...baseData, sales: [], journal: [entry, added] }, { fiscalYears: [] }, { fiscalYears: [] }, entry, entry)
+  try { expect(() => assertFileRestoreHistory(current.raw, next, key)).toThrow(/المستند المرتبط #999 غير موجود/); expect(current.raw.open).toBe(true) } finally { current.close() }
+})
+
+it('يرفض القيد الجديد المفقود من أدلة SQL في نسخة v3 دون تغيير البيانات الحالية', async () => {
+  const added = { ...entry, id: 2, entryNumber: 11, date: '2026-01-01' }
+  const { current, next } = await setup({ ...baseData, journal: [entry] }, { ...baseData, journal: [entry, added] }, { fiscalYears: [] }, { fiscalYears: [] }, entry, entry)
+  try { expect(() => assertFileRestoreHistory(current.raw, next, key)).toThrow(/القيد الجديد #2.*لا يطابق أدلة SQLite/); expect(current.getSnapshot('shopsys-data').payloadJson).toBe(wrap({ ...baseData, journal: [entry] })) } finally { current.close() }
+})
+it('يرفض دليلاً في SQL يختلف عن القيد الجديد داخل اللقطة في نسخة v3', async () => {
+  const added = { ...entry, id: 2, entryNumber: 11, date: '2026-01-01' }
+  const { current, next } = await setup({ ...baseData, journal: [entry] }, { ...baseData, journal: [entry, added] }, { fiscalYears: [] }, { fiscalYears: [] }, entry, entry)
+  const candidate = await ShopsysDatabase.open(next)
+  try { candidate.saveSnapshot({ storeName: 'shopsys-data', expectedRevision: 1, payloadJson: wrap({ ...baseData, journal: [entry, added] }), journalEntries: [{ ...added, description: 'مختلف' }] }) } finally { candidate.close() }
+  try { expect(() => assertFileRestoreHistory(current.raw, next, key)).toThrow(/القيد الجديد #2.*لا يطابق أدلة SQLite/); expect(current.raw.open).toBe(true) } finally { current.close() }
+})
+it('يقبل نسخة v2 ذات قيد جديد سليم لم يكن لها دليل SQL مكتمل، دون اختلاق دليل', async () => {
+  const added = { ...entry, id: 2, entryNumber: 11, date: '2026-01-01' }
+  const { current, next } = await setup({ ...baseData, journal: [entry] }, { ...baseData, journal: [entry, added] }, { fiscalYears: [] }, { fiscalYears: [] }, entry, entry)
+  const candidate = new Database(next)
+  try { candidate.exec("DROP TABLE journal_lines; DROP TABLE journal_line_projection_state; DELETE FROM migrations WHERE id=3; UPDATE meta SET value='2' WHERE key='schema_version'") } finally { candidate.close() }
+  try { expect(() => assertFileRestoreHistory(current.raw, next, key)).not.toThrow() } finally { current.close() }
+})
+
+it('يرفض اختلاف سطر قيد مستجد حتى عندما يطابق إسقاط SQL مصدره الخاص', async () => {
+  const added = { ...entry, id: 2, entryNumber: 11, date: '2026-01-01' }
+  const altered = { ...added, lines: [{ accountCode: '1101', debit: 20, credit: 0 }, { accountCode: '4101', debit: 0, credit: 20 }] }
+  const { current, next } = await setup({ ...baseData, journal: [entry] }, { ...baseData, journal: [entry, added] }, { fiscalYears: [] }, { fiscalYears: [] }, entry, entry)
+  const candidate = await ShopsysDatabase.open(next)
+  try { candidate.saveSnapshot({ storeName: 'shopsys-data', expectedRevision: 1, payloadJson: wrap({ ...baseData, journal: [entry, added] }), journalEntries: [altered] }) } finally { candidate.close() }
+  try { expect(() => assertFileRestoreHistory(current.raw, next, key)).toThrow(/القيد الجديد #2.*لا يطابق أدلة SQLite/) } finally { current.close() }
+})
+
+it('يرفض مخطط نسخة أحدث قبل استبدال القاعدة حتى لو كان quick_check سليماً', async () => {
+  const { current, next } = await setup()
+  const candidate = new Database(next)
+  try { candidate.prepare("INSERT INTO migrations(id,name,at) VALUES(4,'future','2026')").run(); candidate.prepare("UPDATE meta SET value='4' WHERE key='schema_version'").run(); expect(candidate.pragma('quick_check',{simple:true})).toBe('ok') } finally { candidate.close() }
+  try { expect(() => assertFileRestoreHistory(current.raw, next, key)).toThrow(/غير معروف|غير مدعوم/); expect(current.raw.open).toBe(true); expect(current.getSnapshot('shopsys-data').payloadJson).toBe(wrap(baseData)) } finally { current.close() }
+})
+it('يرفض نسخة ذات فجوة في سجل الترحيل أو إصدار لا يطابق السجل قبل الاستبدال', async () => {
+  for (const change of ["DELETE FROM migrations WHERE id=2", "UPDATE meta SET value='2' WHERE key='schema_version'", 'DROP TABLE migrations']) {
+    const { current, next } = await setup()
+    const candidate = new Database(next)
+    try { candidate.exec(change) } finally { candidate.close() }
+    try { expect(() => assertFileRestoreHistory(current.raw, next, key)).toThrow(/غير متسلسل|لا يطابق|مفقود/); expect(current.raw.open).toBe(true) } finally { current.close() }
+  }
+})
+
+it('إعادة فحص النسخة بعد إغلاق القاعدة تمنع الاستبدال إن كان المخطط المرشح مستقبلياً', async () => {
+  const { live, next, current } = await setup()
+  const candidate = new Database(next)
+  try { candidate.prepare("INSERT INTO migrations(id,name,at) VALUES(4,'future','2026')").run(); candidate.prepare("UPDATE meta SET value='4' WHERE key='schema_version'").run() } finally { candidate.close() }
+  const stage = stageFileRestore(next, live), fingerprint = fingerprintRestoreFile(stage)
+  try {
+    current.close()
+    expect(() => replaceWithStagedBackup(live, stage, live + '.before', fingerprint, backup => { try { assertBackupRestoreHistory(backup, stage, key) } finally { cleanStagedProbeFiles(backup); cleanStagedProbeFiles(stage) } })).toThrow(/غير معروف|غير مدعوم/)
+    const original = await ShopsysDatabase.open(live)
+    try { expect(original.getSnapshot('shopsys-data').payloadJson).toBe(wrap(baseData)); expect(original.schemaVersion()).toBe(3) } finally { original.close() }
+  } finally { if (current.raw.open) current.close(); discardStagedBackup(stage) }
+})

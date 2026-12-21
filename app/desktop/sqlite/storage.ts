@@ -537,7 +537,7 @@ export class ShopsysDatabase {
  * قائمة الترحيلات معلمة — رحلة user_journey_exe_update تحاكي وصول تحديث
  * بترحيل v2 جديد على قاعدة v1 قائمة وتفحص الترتيب: نسخة ← ترحيل ← فحص. */
 /** يرفض المخطط المجهول قبل الترحيل؛ لا يحمي نسخ البرنامج القديمة المنشورة. */
-function assertCompatibleSchema(db: Database.Database, migrations: readonly { id: number }[]): void {
+export function assertCompatibleSchema(db: Database.Database, migrations: readonly { id: number }[] = MIGRATIONS): void {
   const tableExists = (name: string) => Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(name))
   const ids = migrations.map(migration => migration.id)
   if (!ids.length || ids.some((id, i) => !Number.isSafeInteger(id) || id <= 0 || (i > 0 && id <= ids[i - 1]))) throw new Error('قائمة ترحيلات المخطط غير صالحة — لم تُعدّل البيانات')
