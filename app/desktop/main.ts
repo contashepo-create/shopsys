@@ -34,6 +34,7 @@ import { cleanStagedProbeFiles, discardStagedBackup, fingerprintRestoreFile, rep
 import { assertBackupRestoreHistory, assertFileRestoreHistory } from './fileRestoreHistory.ts'
 import { gracefulShutdown } from './shutdown.ts'
 import { isUnsafeDatabaseLocation, protectDatabaseAt, recoverMissingDatabaseAt, recoveryBackupDirs, rememberDatabaseIdentity, assertSafeUpdateLocation, changedDrivePaths, copyDatabaseSafely, copyOpenDatabaseSafely } from './databaseSafety.ts'
+import { createRetentionCheckedBackup, backupsToPrune, mayPruneBackupBatch } from './backupRetentionSafety.ts'
 import { freshStartCutoffAt, freshStartEligibleFilesAt, isCurrentFreshStartDataAt, readFreshStartMarkerAt, startFreshDatabaseAt, startFreshWithoutDatabaseAt } from './freshStart.ts'
 import { probeSnapshotKey } from './snapshotKeyProbe.ts'
 import { DESKTOP_APP_NAME, preserveCurrentUserData, selectRuntimeUserData } from './runtimeData.ts'
@@ -42,7 +43,7 @@ import { installSilentUpdate, withDeadline, requestSilentInstall, assertDownload
 import { CHROMIUM_ERR_ABORTED, MAIN_FRAME_ABORT_RETRY_LIMIT, classifyMainFrameLoadFailure, type MainFrameLoadState } from './mainLoad.ts'
 import { readSupportMainLog } from './supportDiagnostic.ts'
 import {
-  ROTATION, PRE_UPDATE_KEEP, filesToPrune, newestFirst, bestExistingCandidate,
+  ROTATION, PRE_UPDATE_KEEP, newestFirst, bestExistingCandidate,
   type CustomLocationStatus, type ExistingDataCandidate,
   type RotationKind,
 } from './storagePolicy.ts'
@@ -545,6 +546,9 @@ function resolveSecondaryBackupDir(): { dir: string; isDefault: boolean } {
 async function backupDatabaseFile(tag: 'manual' | 'auto', database: ShopsysDatabase | null, dbPath: string): Promise<string[]> {
   const stamp = new Date().toISOString().replace(/[:.]/g, '-')
   const written: string[] = []
+  const completed: { dir: string; name: string }[] = []
+  const reviewPaths: string[] = []
+  let degraded = false
   const targets = [...new Set([
     join(dirname(dbPath), 'backups', tag),
     join(resolveSecondaryBackupDir().dir, tag),
@@ -553,25 +557,34 @@ async function backupDatabaseFile(tag: 'manual' | 'auto', database: ShopsysDatab
     try {
       mkdirSync(dir, { recursive: true })
       const name = `${tag}-${stamp}-${randomUUID()}.db`, dest = join(dir, name)
-      if (database) await copyOpenDatabaseSafely(database.raw, dest)
-      else await copyDatabaseSafely(dbPath, dest)
+      const result = await createRetentionCheckedBackup(dest, review => database ? copyOpenDatabaseSafely(database.raw, review) : copyDatabaseSafely(dbPath, review))
+      if (!result.ok) {
+        degraded = true
+        reviewPaths.push(result.path)
+        logLine('backup', `حُفظت نسخة خام للمراجعة ${result.path} لكن ${result.message} — حُفظت النسخ الأقدم ولم تُحذف`)
+        continue
+      }
       written.push(dest)
-      // لا يُحذف القديم قبل نجاح نشر نسخة مستقلة؛ النسخة الجديدة مستثناة حتى لو تراجعت ساعة الجهاز.
-      try {
-        const files = freshStartEligibleFilesAt(userDataDir(), readdirSync(dir)
-          .filter((file) => file.endsWith('.db') && file !== name).map((file) => ({ file, path: join(dir, file) })))
-          .map(({ file }) => file).sort()
-        for (const old of files.slice(0, Math.max(0, files.length - 19))) unlinkSync(join(dir, old))
-      } catch (error) { logLine('backup', `تعذّر تدوير النسخ في ${dir}: ${(error as Error).message}`) }
+      completed.push({ dir, name })
     } catch (error) {
       logLine('backup', `تعذّرت النسخة إلى ${dir}: ${(error as Error).message}`)
     }
   }
+  // لا ندوّر أي مكان إذا لم تنجح جميع الوجهات أو ظهر اختلاف في إحداها.
+  if (mayPruneBackupBatch(written.length, targets.length, degraded)) for (const { dir, name } of completed) {
+    try {
+      const files = freshStartEligibleFilesAt(userDataDir(), readdirSync(dir)
+        .filter((file) => file.endsWith('.db') && file !== name).map((file) => ({ file, path: join(dir, file) })))
+        .map(({ file }) => file).sort()
+      for (const old of files.slice(0, Math.max(0, files.length - 19))) unlinkSync(join(dir, old))
+    } catch (error) { logLine('backup', `تعذّر تدوير النسخ في ${dir}: ${(error as Error).message}`) }
+  }
   // فشل أحد المكانين لا يؤجل إعادة المحاولة يوماً كاملاً.
-  if (tag === 'auto' && written.length === targets.length) {
+  if (tag === 'auto' && mayPruneBackupBatch(written.length, targets.length, degraded)) {
     const cfg = readDbLocation()
     writeDbLocation({ ...cfg, lastFileBackupAt: new Date().toISOString() })
   }
+  if (degraded) throw new Error(`حُفظت نسخة خام للمراجعة في: ${reviewPaths.join('، ')}. تعذر تأكيد اتساق أدلة اليومية؛ لم تُحذف النسخ الأقدم. لا تعتمد النسخة قبل مراجعتها، فهي تحتوي بياناتك المحلية.`)
   return written
 }
 
@@ -831,6 +844,10 @@ async function openDatabase(): Promise<ShopsysDatabase> {
       if (Date.now() - lastAuto > 24 * 60 * 60 * 1000) {
         void backupDatabaseFile('auto', db, dbPath).then((files) => {
           if (files.length) logLine('backup', `نسخة تلقائية في ${files.length} مكان: ${files.join(' | ')}`)
+        }).catch((error: unknown) => {
+          const message = error instanceof Error ? error.message : String(error)
+          logLine('backup', `تنبيه النسخة التلقائية: ${message}`)
+          void dialog.showMessageBox({ type: 'warning', title: 'تنبيه النسخ الاحتياطي', message: 'يلزم مراجعة النسخة الاحتياطية', detail: message, buttons: ['حسناً'] }).catch(() => undefined)
         })
       }
       return db
@@ -1205,14 +1222,14 @@ function wireUpdater(): void {
    الدالة فتخرج فوراً بلا نسخة — الآن تُمرَّر القاعدة المغلقة للنسخ). */
 let backupTimer: NodeJS.Timeout | null = null
 
-function pruneGeneration(kind: RotationKind): void {
+function pruneGeneration(kind: RotationKind, publishedPath: string): void {
   const dir = join(app.getPath('userData'), 'backups', kind)
   if (!existsSync(dir)) return
   const files = readdirSync(dir).filter((file) => file.endsWith('.db')).map((file) => ({
     path: join(dir, file), mtimeMs: statSync(join(dir, file)).mtimeMs,
   }))
   const currentFiles = freshStartEligibleFilesAt(userDataDir(), files)
-  for (const file of filesToPrune(currentFiles, ROTATION[kind].keep)) {
+  for (const file of backupsToPrune(currentFiles, ROTATION[kind].keep, publishedPath)) {
     try {
       unlinkSync(file.path)
     } catch {
@@ -1225,7 +1242,7 @@ async function rotateBackups(target: ShopsysDatabase | null = database): Promise
   if (!target) return
   const stamp = new Date().toISOString().replace(/[:.]/g, '-')
   for (const kind of Object.keys(ROTATION) as RotationKind[]) {
-    const dest = join(app.getPath('userData'), 'backups', kind, `${kind}-${stamp}.db`)
+    const dest = join(app.getPath('userData'), 'backups', kind, `${kind}-${stamp}-${randomUUID()}.db`)
     const lastKey = `backup_last_${kind}`
     try {
       /* داخل try: فشل المجلد (قرص ممتلئ/صلاحيات) لا يُسقط الإقلاع (بلاغ: فجوات الإقلاع) */
@@ -1233,9 +1250,13 @@ async function rotateBackups(target: ShopsysDatabase | null = database): Promise
       const last = target.getMeta(lastKey)
       const lastMs = last ? Date.parse(last) : 0
       if (Date.now() - lastMs < ROTATION[kind].ms) continue
-      await target.raw.backup(dest)
+      const result = await createRetentionCheckedBackup(dest, review => copyOpenDatabaseSafely(target.raw, review))
       target.setMeta(lastKey, new Date().toISOString())
-      pruneGeneration(kind)
+      if (!result.ok) {
+        logLine('backup', `حُفظت نسخة ${kind} خام للمراجعة ${result.path} لكن ${result.message} — لم تُحذف النسخ الأقدم`)
+        continue
+      }
+      pruneGeneration(kind, dest)
     } catch (error) {
       logLine('backup', `تعذّرت النسخة ${kind}: ${(error as Error).message}`)
     }
@@ -1250,13 +1271,14 @@ async function backupBeforeUpdate(version: string): Promise<string | null> {
   const dir = join(app.getPath('userData'), 'backups', 'pre-update')
   mkdirSync(dir, { recursive: true })
   const stamp = new Date().toISOString().replace(/[:.]/g, '-')
-  const dest = join(dir, `pre-update-${version}-${stamp}.db`)
-  await database.raw.backup(dest)
+  const dest = join(dir, `pre-update-${version}-${stamp}-${randomUUID()}.db`)
+  const result = await createRetentionCheckedBackup(dest, review => copyOpenDatabaseSafely(database!.raw, review))
+  if (!result.ok) throw new Error(`حُفظت نسخة خام قبل التحديث للمراجعة في ${result.path}، لكن ${result.message}؛ لم تُحذف النسخ الأقدم ولم يبدأ التحديث`)
   const files = readdirSync(dir).filter((f) => f.endsWith('.db')).map((f) => ({
     path: join(dir, f), mtimeMs: statSync(join(dir, f)).mtimeMs,
   }))
   const currentFiles = freshStartEligibleFilesAt(userDataDir(), files)
-  for (const old of filesToPrune(currentFiles, PRE_UPDATE_KEEP)) {
+  for (const old of backupsToPrune(currentFiles, PRE_UPDATE_KEEP, dest)) {
     try { unlinkSync(old.path) } catch { /* مشغول — الجولة القادمة */ }
   }
   logLine('backup', `نسخة قبل التحديث إلى ${version}: ${dest}`)
