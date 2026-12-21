@@ -1,0 +1,58 @@
+-- تصميم أولي قابل للاختبار فقط. ليس ترحيلاً، ولا يُنفَّذ على قاعدة التشغيل.
+-- المقادير المالية بالوحدة الصغرى الصحيحة. extension_json يحتفظ بالحقول
+-- غير الممثلة حتى يُحسم تفكيكها؛ لا يجيز إسقاط حقول معروفة أو أدلة قديمة.
+-- يجب تفعيل foreign_keys على كل اتصال؛ فحص العلاقات المؤجلة يتم عند COMMIT.
+CREATE TABLE domain_branches (
+  id INTEGER PRIMARY KEY,
+  name_ar TEXT NOT NULL,
+  is_main INTEGER NOT NULL CHECK (is_main IN (0, 1)),
+  warehouse_id INTEGER NOT NULL,
+  treasury_code TEXT NOT NULL,
+  address TEXT, phone TEXT, manager_name TEXT,
+  active INTEGER NOT NULL CHECK (active IN (0, 1)),
+  modules_mode TEXT CHECK (modules_mode IN ('all', 'custom')),
+  activity_id TEXT,
+  extension_json TEXT NOT NULL CHECK (json_valid(extension_json) AND json_type(extension_json) = 'object'),
+  revision INTEGER NOT NULL DEFAULT 1 CHECK (revision > 0)
+);
+-- لا نفرض فرعاً رئيسياً وحيداً على التاريخ القديم قبل إثبات القاعدة والهجرة.
+CREATE TABLE domain_branch_modules (
+  branch_id INTEGER NOT NULL REFERENCES domain_branches(id) DEFERRABLE INITIALLY DEFERRED,
+  position INTEGER NOT NULL CHECK (position >= 0),
+  module TEXT NOT NULL,
+  PRIMARY KEY (branch_id, position)
+);
+CREATE TABLE domain_customers (
+  id INTEGER PRIMARY KEY,
+  branch_id INTEGER REFERENCES domain_branches(id) DEFERRABLE INITIALLY DEFERRED,
+  name_ar TEXT NOT NULL, phone TEXT NOT NULL,
+  credit_limit_minor INTEGER NOT NULL,
+  notes TEXT NOT NULL,
+  tax_number TEXT NOT NULL, commercial_reg TEXT NOT NULL,
+  email TEXT NOT NULL, address TEXT NOT NULL, city TEXT NOT NULL,
+  postal_code TEXT NOT NULL, building_no TEXT NOT NULL, national_id TEXT NOT NULL,
+  active INTEGER CHECK (active IN (0, 1)),
+  price_list_id INTEGER, loyalty_points REAL,
+  customer_type TEXT, contact_person TEXT, contact_role TEXT, contact_phone TEXT, contact_email TEXT,
+  extension_json TEXT NOT NULL CHECK (json_valid(extension_json) AND json_type(extension_json) = 'object'),
+  revision INTEGER NOT NULL DEFAULT 1 CHECK (revision > 0)
+);
+CREATE INDEX domain_customers_branch_name ON domain_customers(branch_id, name_ar);
+CREATE TABLE domain_projects (
+  id INTEGER PRIMARY KEY,
+  branch_id INTEGER REFERENCES domain_branches(id) DEFERRABLE INITIALLY DEFERRED,
+  client_id INTEGER REFERENCES domain_customers(id) DEFERRABLE INITIALLY DEFERRED,
+  code TEXT NOT NULL, name_ar TEXT NOT NULL, client_name TEXT NOT NULL,
+  contract_value_minor INTEGER NOT NULL,
+  retention_percent REAL NOT NULL,
+  start_date TEXT NOT NULL, status TEXT NOT NULL,
+  operational_status TEXT, completed_at TEXT, final_settlement_id INTEGER,
+  notes TEXT NOT NULL, contract_number TEXT, location TEXT, expected_end_date TEXT,
+  manager_employee_id INTEGER,
+  actual_handover_date TEXT, defects_liability_months INTEGER,
+  revenue_recognition TEXT, revenue_recognition_evidence TEXT,
+  extension_json TEXT NOT NULL CHECK (json_valid(extension_json) AND json_type(extension_json) = 'object'),
+  revision INTEGER NOT NULL DEFAULT 1 CHECK (revision > 0)
+);
+CREATE INDEX domain_projects_branch ON domain_projects(branch_id);
+CREATE INDEX domain_projects_client ON domain_projects(client_id);

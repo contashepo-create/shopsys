@@ -184,6 +184,11 @@ export class ShopsysDatabase {
     return readMeta(this.db, key)
   }
 
+  /** تحذير فقط: لا يعني أن اللقطة أو النسخ الاحتياطية تالفة. */
+  hasDeferredCollectionMirrors(): boolean {
+    return Boolean(this.db.prepare("SELECT 1 FROM meta WHERE key GLOB 'collection_mirrors_deferred:*' AND value = '1' LIMIT 1").get())
+  }
+
   /* ── عقد الجسر: اللقطات ── */
   getSnapshot(storeName: string): SnapshotDto {
     const row = this.db.prepare('SELECT revision, payload_json, updated_at FROM snapshots WHERE store_name = ?').get(storeName) as
@@ -288,7 +293,7 @@ export class ShopsysDatabase {
       // صفوف مخزن آخر أو استبدالها. نفحص القديم والجديد داخل معاملة الحفظ.
       const provenOwnership = this.assertNoCollectionOwnershipConflict(input.storeName, row?.payload_json ?? null, input.payloadJson)
       const pendingKey = `collection_mirrors_deferred:${input.storeName}`
-      const deferredMirror = this.db.prepare("SELECT 1 FROM meta WHERE key GLOB 'collection_mirrors_deferred:*' AND value = '1' LIMIT 1").get()
+      const deferredMirror = this.hasDeferredCollectionMirrors()
       if (!provenOwnership || deferredMirror) {
         // لا نخمن ملكية صفوف c_* عندما تكون لقطة قديمة أو لقطة مخزن آخر
         // غير مقروءة. اللقطة والأدلة تُحفظ، وتبقى المرايا بلا تغيير حتى

@@ -85,6 +85,8 @@ export interface DesktopDatabaseStorageBridge {
     secondaryBackupDir: string
     secondaryIsDefault: boolean
     lastFileBackupAt: string | null
+    /** اختياري للتوافق مع جسر سطح مكتب قديم. */
+    collectionMirrorsDeferred?: boolean
   }>
   chooseDbLocation(): Promise<{ ok: boolean; canceled?: boolean; newPath?: string; restarting?: boolean; error?: string }>
   chooseSecondaryBackupDir(): Promise<{ ok: boolean; canceled?: boolean; dir?: string }>

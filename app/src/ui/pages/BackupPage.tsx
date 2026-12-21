@@ -496,6 +496,12 @@ export function BackupPage() {
             </div>
           </div>
 
+          {storageInfo?.collectionMirrorsDeferred && (
+            <div role="alert" className="rounded-xl border border-amber-400 bg-amber-50 p-3 text-sm text-amber-900 dark:bg-amber-950 dark:text-amber-100">
+              تحديث جداول المرايا مؤجّل لتعذر التحقق من ملكية بيانات قديمة. يستمر حفظ بيانات التطبيق في اللقطات؛ لا تعتمد على المرايا للتقارير أو الترحيل ولا تحذف علامة التأجيل يدويًا. احتفظ بنسخك الاحتياطية واطلب مراجعة البيانات قبل إعادة بناء المرايا.
+            </div>
+          )}
+
           {storageInfo && (
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div className="rounded-xl bg-slate-50 dark:bg-slate-800/50 p-3.5">

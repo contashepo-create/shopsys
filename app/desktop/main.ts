@@ -1827,6 +1827,7 @@ function wireIpc(): void {
       secondaryBackupDir: secondary.dir,
       secondaryIsDefault: secondary.isDefault,
       lastFileBackupAt: readDbLocation().lastFileBackupAt,
+      collectionMirrorsDeferred: database?.hasDeferredCollectionMirrors() ?? false,
     }
   })
 

@@ -137,3 +137,14 @@ it('يرحّل لقطتين قديمتين مشفرتين عبر التخزين 
   expect(db.getMeta('collection_mirrors_deferred:shopsys-app')).toBe('1')
  } finally {db.close();rmSync(dir,{recursive:true,force:true})}
 })
+
+it('يكشف تحذير المرايا المؤجلة دون تغيير البيانات ويستمر بعد فتح القاعدة', async () => {
+ const dir=mkdtempSync(join(tmpdir(),'collection-warning-')),path=join(dir,'data.db');let db=await ShopsysDatabase.open(path)
+ try {
+  expect(db.hasDeferredCollectionMirrors()).toBe(false)
+  db.saveSnapshot({storeName:'shopsys-app',expectedRevision:0,payloadJson:'enc:v1:old'})
+  expect(db.hasDeferredCollectionMirrors()).toBe(true)
+  const snapshot=db.getSnapshot('shopsys-app');db.close();db=await ShopsysDatabase.open(path)
+  expect(db.hasDeferredCollectionMirrors()).toBe(true);expect(db.getSnapshot('shopsys-app')).toEqual(snapshot)
+ } finally {db.close();rmSync(dir,{recursive:true,force:true})}
+})

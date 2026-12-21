@@ -57,3 +57,13 @@ describe('درع البيانات — استعادة نسخة قاعدة ملف�
     await waitFor(() => expect(screen.getByText(/لا توجد نسخ ملفية بعد/)).toBeTruthy())
   })
 })
+
+it('يُظهر تحذير المرايا المؤجلة دون أن يصف اللقطة بالتلف', async () => {
+ const original=desktopStub.databaseStorage.getStorageInfo
+ desktopStub.databaseStorage.getStorageInfo=async()=>({...await original(),collectionMirrorsDeferred:true})
+ try {
+  render(<BackupPage />)
+  expect((await screen.findByRole('alert')).textContent).toContain('تحديث جداول المرايا مؤجّل')
+  expect(screen.getByRole('alert').textContent).toContain('يستمر حفظ بيانات التطبيق في اللقطات')
+ } finally { desktopStub.databaseStorage.getStorageInfo=original }
+})
