@@ -7,7 +7,7 @@ CREATE TABLE domain_branches (
   position INTEGER NOT NULL UNIQUE CHECK (position >= 0),
   name_ar TEXT NOT NULL,
   is_main INTEGER NOT NULL CHECK (is_main IN (0, 1)),
-  warehouse_id INTEGER NOT NULL,
+  warehouse_id INTEGER NOT NULL REFERENCES domain_warehouses(id) DEFERRABLE INITIALLY DEFERRED,
   treasury_code TEXT NOT NULL,
   address TEXT, phone TEXT, manager_name TEXT,
   active INTEGER NOT NULL CHECK (active IN (0, 1)),
@@ -59,3 +59,29 @@ CREATE TABLE domain_projects (
 );
 CREATE INDEX domain_projects_branch ON domain_projects(branch_id);
 CREATE INDEX domain_projects_client ON domain_projects(client_id);
+
+CREATE TABLE domain_warehouses (
+  id INTEGER PRIMARY KEY,
+  position INTEGER NOT NULL UNIQUE CHECK (position >= 0),
+  name_ar TEXT NOT NULL,
+  is_main INTEGER NOT NULL CHECK (is_main IN (0,1)),
+  branch_id INTEGER REFERENCES domain_branches(id) DEFERRABLE INITIALLY DEFERRED,
+  extension_json TEXT NOT NULL CHECK (json_valid(extension_json) AND json_type(extension_json) = 'object'),
+  revision INTEGER NOT NULL DEFAULT 1 CHECK (revision > 0)
+);
+CREATE INDEX domain_warehouses_branch ON domain_warehouses(branch_id);
+CREATE TABLE domain_suppliers (
+  id INTEGER PRIMARY KEY,
+  position INTEGER NOT NULL UNIQUE CHECK (position >= 0),
+  branch_id INTEGER REFERENCES domain_branches(id) DEFERRABLE INITIALLY DEFERRED,
+  name_ar TEXT NOT NULL, phone TEXT NOT NULL, notes TEXT NOT NULL,
+  tax_number TEXT NOT NULL, commercial_reg TEXT NOT NULL,
+  email TEXT NOT NULL, address TEXT NOT NULL, city TEXT NOT NULL,
+  postal_code TEXT NOT NULL, building_no TEXT NOT NULL, national_id TEXT NOT NULL,
+  contact_person TEXT, category TEXT, payment_terms_days INTEGER,
+  bank_name TEXT, iban TEXT, active INTEGER CHECK (active IN (0,1)),
+  return_window_days INTEGER,
+  extension_json TEXT NOT NULL CHECK (json_valid(extension_json) AND json_type(extension_json) = 'object'),
+  revision INTEGER NOT NULL DEFAULT 1 CHECK (revision > 0)
+);
+CREATE INDEX domain_suppliers_branch_name ON domain_suppliers(branch_id,name_ar);

@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest'
 
 const ddl = readFileSync(new URL('../desktop/sqlite/design/core-domain-draft.sql', import.meta.url), 'utf8')
 function database() { const db = new Database(':memory:'); db.pragma('foreign_keys = ON'); db.exec(ddl); return db }
-const branch = `INSERT INTO domain_branches(id,position,name_ar,is_main,warehouse_id,treasury_code,active,extension_json) VALUES(1,0,'فرع',1,5,'1101',1,'{}')`
+const branch = `INSERT INTO domain_warehouses(id,position,name_ar,is_main,branch_id,extension_json) VALUES(5,0,'مخزن',1,NULL,'{}'); INSERT INTO domain_branches(id,position,name_ar,is_main,warehouse_id,treasury_code,active,extension_json) VALUES(1,0,'فرع',1,5,'1101',1,'{}')`
 const customer = `INSERT INTO domain_customers(id,position,branch_id,name_ar,phone,credit_limit_minor,notes,tax_number,commercial_reg,email,address,city,postal_code,building_no,national_id,extension_json) VALUES(2,0,1,'عميل','',0,'','','','','','','','','','{"unknown":42}')`
 const project = `INSERT INTO domain_projects(id,position,branch_id,client_id,code,name_ar,client_name,contract_value_minor,retention_percent,start_date,status,notes,extension_json) VALUES(3,0,1,2,'P','مشروع','عميل',10000000,5,'2026-01-01','active','','{}')`
 
@@ -35,6 +35,8 @@ describe('عقد تصميم جداول المجالات - لا يُطبق على
 import { importCoreDomainDraft, exportCoreDomainDraft } from '../desktop/sqlite/design/core-domain-codec.ts'
 const state = () => ({
  branches:[{id:1,nameAr:'فرع',isMain:true,warehouseId:4,treasuryCode:'1101',active:true,enabledModules:['sales','inventory'],unknownBranch:{tag:'قديم'}},{id:9,nameAr:'فرع آخر',isMain:false,warehouseId:8,treasuryCode:'1102',active:false}],
+ warehouses:[{id:4,nameAr:'المستودع',isMain:true,branchId:1,unknown:'قديم'},{id:8,nameAr:'مخزن',isMain:false}],
+ suppliers:[{id:7,branchId:1,nameAr:'مورد',phone:'',notes:'',taxNumber:'',commercialReg:'',email:'',address:'',city:'',postalCode:'',buildingNo:'',nationalId:'',active:true,paymentTermsDays:30,unknown:{a:1}}],
  customers:[{id:2,branchId:null,nameAr:'عميل',phone:'',creditLimitMinor:200,notes:'',taxNumber:'',commercialReg:'',email:'',address:'',city:'',postalCode:'',buildingNo:'',nationalId:'',active:false,unexpected:[1,{n:'x'}]}],
  projects:[{id:3,branchId:1,clientId:2,code:'P',nameAr:'مشروع',clientName:'عميل',contractValueMinor:12345,retentionPercent:2.5,startDate:'2026-01-01',status:'active',notes:'',finalSettlementId:null,legacyHistory:[{a:1}]}],
 })
@@ -74,4 +76,21 @@ it('يرفض نقص دليل الحقول أو تغيير ترتيب السجل�
 it('يرفض أثناء التحويل رقماً مجهولاً لا يمكن تمثيله في JSON دون فقد',()=>{
  const db=database(), input=JSON.stringify(state()).replace('"unexpected":[1,','"unexpected":[1e400,')
  try {expect(()=>importCoreDomainDraft(db,input)).toThrow(/غير مطابقة/);expect(db.prepare('SELECT COUNT(*) n FROM domain_branches').get()).toEqual({n:0})} finally {db.close()}
+})
+
+it('تعارض فرع المورد أو المخزن يتراجع عن كل المجالات دون تغيير المصدر',()=>{
+ for (const kind of ['supplier','warehouse']) {
+  const db=database(), original=state()
+  if(kind==='supplier') original.suppliers[0].branchId=999
+  else original.warehouses[0].branchId=999
+  try {expect(()=>importCoreDomainDraft(db,JSON.stringify(original))).toThrow();for(const table of ['domain_branches','domain_customers','domain_projects','domain_suppliers','domain_warehouses']) expect(db.prepare(`SELECT COUNT(*) n FROM ${table}`).get()).toEqual({n:0})} finally {db.close()}
+ }
+})
+
+it('يرفض فرعاً يشير إلى مستودع مفقود ويتراجع حتى مع اكتمال بقية المجالات',()=>{
+ const db=database(),original=state();original.branches[0].warehouseId=999
+ try {expect(()=>importCoreDomainDraft(db,JSON.stringify(original))).toThrow();expect(db.prepare('SELECT COUNT(*) n FROM domain_warehouses').get()).toEqual({n:0})} finally {db.close()}
+})
+it('يمنع حذف مستودع يستخدمه فرع',()=>{
+ const db=database();try {db.exec(branch);expect(()=>db.exec('DELETE FROM domain_warehouses WHERE id=5')).toThrow();expect(db.prepare('SELECT COUNT(*) n FROM domain_warehouses').get()).toEqual({n:1})} finally {db.close()}
 })
