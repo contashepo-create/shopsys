@@ -286,8 +286,18 @@ export class ShopsysDatabase {
 
       // جداول c_* مشتركة بالاسم بين المخازن، لذا لا يجوز لأحد المخازن وسم
       // صفوف مخزن آخر أو استبدالها. نفحص القديم والجديد داخل معاملة الحفظ.
-      this.assertNoCollectionOwnershipConflict(input.storeName, row?.payload_json ?? null, input.payloadJson)
-      this.syncCollections(row?.payload_json ?? null, input.payloadJson, updated)
+      const provenOwnership = this.assertNoCollectionOwnershipConflict(input.storeName, row?.payload_json ?? null, input.payloadJson)
+      const pendingKey = `collection_mirrors_deferred:${input.storeName}`
+      const deferredMirror = this.db.prepare("SELECT 1 FROM meta WHERE key GLOB 'collection_mirrors_deferred:*' AND value = '1' LIMIT 1").get()
+      if (!provenOwnership || deferredMirror) {
+        // لا نخمن ملكية صفوف c_* عندما تكون لقطة قديمة أو لقطة مخزن آخر
+        // غير مقروءة. اللقطة والأدلة تُحفظ، وتبقى المرايا بلا تغيير حتى
+        // إعادة بناء مُراجَعة لاحقاً؛ أي تأجيل يمنع تحديث كل المرايا لأن
+        // أسماء مجموعات اللقطة المجهولة السابقة لا يمكن نسبتها لمخزن بعينه.
+        this.setMeta(pendingKey, '1')
+      } else {
+        this.syncCollections(row?.payload_json ?? null, input.payloadJson, updated)
+      }
       if (input.idempotencyKey && requestHash) {
         this.db.prepare(`INSERT INTO snapshot_save_receipts (store_name, idempotency_key, revision, request_hash)
           VALUES (?, ?, ?, ?) ON CONFLICT(store_name) DO UPDATE SET idempotency_key=excluded.idempotency_key, revision=excluded.revision, request_hash=excluded.request_hash`)
@@ -363,19 +373,27 @@ export class ShopsysDatabase {
   }
 
   /** لا يُصلح التداخل التاريخي تلقائياً؛ يوقف التغيير قبل تلف المرآة. */
-  private assertNoCollectionOwnershipConflict(storeName: string, oldPayload: string | null, newPayload: string): void {
-    const oldState = persistedState(oldPayload), newState = persistedState(newPayload)
-    if (!newState) return // توافق الحمولة القديمة غير النصية كما في المسار القائم
+  private assertNoCollectionOwnershipConflict(storeName: string, oldPayload: string | null, newPayload: string): boolean {
+    const readable = (text: string | null): Record<string, unknown> | null => {
+      if (text === null) return null
+      try { return pairSnapshotState(text) } catch { return null }
+    }
+    const oldState = readable(oldPayload), newState = readable(newPayload)
+    // لا نعرف المجموعات المحذوفة من لقطة قديمة غير قابلة للقراءة، أو ما
+    // تحتويه الحمولة الجديدة؛ تُؤجّل المرايا ولا تُحجب اللقطة نفسها.
+    if ((oldPayload !== null && !oldState) || !newState) return false
     const names = new Set([...Object.keys(oldState ?? {}).filter(name => Array.isArray(oldState?.[name])), ...Object.keys(newState).filter(name => Array.isArray(newState[name]))])
-    if (!names.size) return
+    if (!names.size) return true
     const otherRows = this.db.prepare('SELECT store_name, payload_json FROM snapshots WHERE store_name <> ? AND payload_json IS NOT NULL').all(storeName) as { store_name: string; payload_json: string }[]
+    let unknownPeer = false
     for (const other of otherRows) {
-      const state = persistedState(other.payload_json)
-      if (!state) continue // لقطات enc:v1 لا يمكن جردها قبل فكها؛ لا ندعي حمايتها هنا
+      const state = readable(other.payload_json)
+      if (!state) { unknownPeer = true; continue }
       for (const [name, value] of Object.entries(state)) {
         if (Array.isArray(value) && names.has(name)) throw new Error(`تعارض ملكية مجموعة SQLite «${name}» بين مخزنين — لم يُحفظ التغيير، راجع البيانات`)
       }
     }
+    return !unknownPeer
   }
 
   /* ── الكتابة الانتقائية: فرق المجموعات → جدول لكل مجموعة ── */
