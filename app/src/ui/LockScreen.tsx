@@ -20,7 +20,7 @@ import { FALLBACK_ABOUT, hasAboutContact, whatsappLink } from '../core/cloud.ts'
 import { buildBackup, backupFileName } from '../core/backup.ts'
 import { buildFullExportSheets, sheetsToExcelXml, downloadTextFile, exportFileName } from '../core/fullExport.ts'
 import { desktopDatabaseStorage, isElectronRuntime } from '../data/desktopBridge.ts'
-import { appStorage, settingsAppStorage, flushPendingDesktopSnapshots } from '../data/persistentStorage.ts'
+import { appStorage, settingsAppStorage, flushPendingDesktopSnapshots, readDesktopBackupPair } from '../data/persistentStorage.ts'
 import { readBackupSnapshot } from '../data/backupSnapshot.ts'
 import { flushSecureStorageWrites, isStorageSealed, storageWriteGeneration } from '../data/secureStorage.ts'
 import { Btn, inputCls, useToast } from './components/ui.tsx'
@@ -78,6 +78,7 @@ export function LockScreen({ reason, state }: { reason: LockReason; state: Licen
       const settings = settingsAppStorage(), dataStorage = appStorage()
       const { appRaw, storeRaw } = await readBackupSnapshot({
         settings, data: dataStorage,
+        readPair: isElectronRuntime() ? readDesktopBackupPair : undefined,
         flush: () => isElectronRuntime() ? flushPendingDesktopSnapshots() : flushSecureStorageWrites('shopsys-data'),
         generation: storageWriteGeneration, sealed: isStorageSealed,
         subscribe: onChange => {

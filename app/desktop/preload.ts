@@ -11,6 +11,7 @@ import { contextBridge, ipcRenderer } from 'electron'
 const database = {
   getEncryptionKey: (): Promise<Uint8Array | null> => ipcRenderer.invoke('device:getEncryptionKey'),
   getSnapshot: (storeName: string) => ipcRenderer.invoke('database:getSnapshot', storeName),
+  getSnapshotPair: () => ipcRenderer.invoke('database:getSnapshotPair'),
   saveSnapshot: (input: unknown) => ipcRenderer.invoke('database:saveSnapshot', input),
   deleteSnapshot: (input: unknown) => ipcRenderer.invoke('database:deleteSnapshot', input),
   enqueueOutbox: (input: unknown) => ipcRenderer.invoke('database:enqueueOutbox', input),

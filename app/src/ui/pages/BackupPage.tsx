@@ -20,7 +20,7 @@ import { assertFiscalYearsPreserved, assertJournalHistoryPreserved } from '../..
 import { wipedBranchIds, withoutWipedBranchRows } from '../../core/branchWipe.ts'
 import { assertProjectDeletionSnapshotSafe } from '../../core/projectDeletionSnapshotGuard.ts'
 import { assertRestoreRecordsPreserved } from '../../core/restoreRecordsGuard.ts'
-import { appStorage, settingsAppStorage, flushPendingDesktopSnapshots } from '../../data/persistentStorage.ts'
+import { appStorage, settingsAppStorage, flushPendingDesktopSnapshots, readDesktopBackupPair } from '../../data/persistentStorage.ts'
 import { readBackupSnapshot } from '../../data/backupSnapshot.ts'
 import { listPreWipeBackups, readPreWipeBackup, type PreWipeBackupMeta } from '../../data/preWipeBackup.ts'
 import { desktopDatabaseStorage, desktopBackupNow, isElectronRuntime, desktopKeyRecoveryBridge } from '../../data/desktopBridge.ts'
@@ -101,6 +101,7 @@ export function BackupPage() {
     const settings = settingsAppStorage(), data = appStorage()
     return readBackupSnapshot({
       settings, data,
+      readPair: isElectronRuntime() ? readDesktopBackupPair : undefined,
       flush: () => isElectronRuntime() ? flushPendingDesktopSnapshots() : flushSecureStorageWrites('shopsys-data'),
       generation: storageWriteGeneration, sealed: isStorageSealed,
       subscribe: onChange => {

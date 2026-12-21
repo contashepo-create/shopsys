@@ -1443,6 +1443,17 @@ function wireIpc(): void {
     })) throw new Error('مصدر قراءة لقطة قاعدة البيانات غير موثوق')
     return db().getSnapshot(storeName)
   })
+  // نفس سياسة قراءتي الترطيب؛ اللقطتان تؤخذان من معاملة SQLite واحدة.
+  ipcMain.handle('database:getSnapshotPair', (event): readonly [SnapshotDto, SnapshotDto] => {
+    const knownWindowIds = new Set([
+      ...(mainWindow && !mainWindow.isDestroyed() ? [mainWindow.webContents.id] : []),
+      ...satelliteWebContents().map((webContents) => webContents.id),
+    ])
+    for (const storeName of ['shopsys-app', 'shopsys-data']) {
+      if (!canReadDesktopSnapshot({ senderId: event.sender.id, knownWindowIds, senderUrl: event.sender.getURL(), appIndexFileUrl: APP_INDEX_FILE_URL, devOrigin, storeName })) throw new Error('مصدر قراءة لقطتي قاعدة البيانات غير موثوق')
+    }
+    return db().getSnapshotPair()
+  })
   ipcMain.handle('database:saveSnapshot', (event, input: SaveSnapshotInput) => {
     requireAuthorizedWebContents(event.sender.id)
     const result = db().saveSnapshot(input)

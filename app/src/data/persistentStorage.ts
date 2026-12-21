@@ -962,6 +962,24 @@ export async function flushPendingDesktopSnapshots(storeName?: string): Promise<
   await Promise.all([...activeDesktopStores].map((storage) => storage.drain(storeName)))
 }
 
+/** لقطة SQLite مشتركة إن دعمها الجسر؛ اللقطة القديمة المشفرة تُفك دون تعديلها. */
+export async function readDesktopBackupPair(): Promise<{ appRaw: string | null; storeRaw: string | null } | null> {
+  const database = desktopBridge()?.database
+  if (!database?.getSnapshotPair) return null // توافق الغلاف القديم
+  const pair = await database.getSnapshotPair()
+  if (!Array.isArray(pair) || pair.length !== 2 || pair[0]?.storeName !== 'shopsys-app' || pair[1]?.storeName !== 'shopsys-data') throw new Error('قراءة لقطتي SQLite غير صالحة')
+  let key: Uint8Array | null | undefined
+  const decode = async (raw: string | null): Promise<string | null> => {
+    if (raw == null) return null
+    if (typeof raw !== 'string') throw new Error('حمولة لقطة SQLite غير صالحة')
+    if (!isEncryptedSnapshot(raw)) return raw
+    if (key === undefined) key = database.getEncryptionKey ? await database.getEncryptionKey() : null
+    if (!key || key.length !== 32) throw new Error('تعذّر قراءة لقطة SQLite القديمة — مفتاح التوافق غير متاح')
+    return decryptSnapshotForDevice(raw, key)
+  }
+  return { appRaw: await decode(pair[0].payloadJson), storeRaw: await decode(pair[1].payloadJson) }
+}
+
 export async function refreshDesktopSnapshot(storeName: string): Promise<void> {
   await Promise.all([...activeDesktopStores].map((storage) => storage.refresh(storeName)))
 }

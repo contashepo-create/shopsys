@@ -277,6 +277,9 @@ export class ShopsysDatabase {
         ).run(entry.id, entry.entryNumber, entry.date, entry.description, entry.sourceType, entry.sourceId, JSON.stringify(entry.lines), entry.createdBy, entry.createdAt, entry.reversedByEntryId, entry.reversesEntryId, this.deviceId, this.branchCode, updated)
       }
 
+      // جداول c_* مشتركة بالاسم بين المخازن، لذا لا يجوز لأحد المخازن وسم
+      // صفوف مخزن آخر أو استبدالها. نفحص القديم والجديد داخل معاملة الحفظ.
+      this.assertNoCollectionOwnershipConflict(input.storeName, row?.payload_json ?? null, input.payloadJson)
       this.syncCollections(row?.payload_json ?? null, input.payloadJson, updated)
       if (input.idempotencyKey && requestHash) {
         this.db.prepare(`INSERT INTO snapshot_save_receipts (store_name, idempotency_key, revision, request_hash)
@@ -292,7 +295,7 @@ export class ShopsysDatabase {
     return result
   }
 
-  /** قراءة تجريبية متسقة للمراجعتين من اتصال SQLite نفسه؛ لا تُزامن النوافذ الحية. */
+  /** قراءة متسقة للمراجعتين من اتصال SQLite نفسه؛ لا تُزامن النوافذ الحية. */
   getSnapshotPair(): readonly [SnapshotDto, SnapshotDto] {
     const read = this.db.transaction((): [SnapshotDto, SnapshotDto] => [this.getSnapshot('shopsys-app'), this.getSnapshot('shopsys-data')])
     return read()
@@ -350,6 +353,22 @@ export class ShopsysDatabase {
       const row = this.db.prepare('SELECT revision FROM snapshots WHERE store_name = ?').get(input.storeName) as { revision: number }
       return { revision: row.revision, updatedAt: updated }
     })()
+  }
+
+  /** لا يُصلح التداخل التاريخي تلقائياً؛ يوقف التغيير قبل تلف المرآة. */
+  private assertNoCollectionOwnershipConflict(storeName: string, oldPayload: string | null, newPayload: string): void {
+    const oldState = persistedState(oldPayload), newState = persistedState(newPayload)
+    if (!newState) return // توافق الحمولة القديمة غير النصية كما في المسار القائم
+    const names = new Set([...Object.keys(oldState ?? {}).filter(name => Array.isArray(oldState?.[name])), ...Object.keys(newState).filter(name => Array.isArray(newState[name]))])
+    if (!names.size) return
+    const otherRows = this.db.prepare('SELECT store_name, payload_json FROM snapshots WHERE store_name <> ? AND payload_json IS NOT NULL').all(storeName) as { store_name: string; payload_json: string }[]
+    for (const other of otherRows) {
+      const state = persistedState(other.payload_json)
+      if (!state) continue // لقطات enc:v1 لا يمكن جردها قبل فكها؛ لا ندعي حمايتها هنا
+      for (const [name, value] of Object.entries(state)) {
+        if (Array.isArray(value) && names.has(name)) throw new Error(`تعارض ملكية مجموعة SQLite «${name}» بين مخزنين — لم يُحفظ التغيير، راجع البيانات`)
+      }
+    }
   }
 
   /* ── الكتابة الانتقائية: فرق المجموعات → جدول لكل مجموعة ── */

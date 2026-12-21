@@ -93,7 +93,8 @@ it('فشل حفظ إيصال المعاملة بعد كتابة اللقطتين
 it('يرفض تداخل مجموعة قديمة حتى بعد إزالتها من اللقطة الجديدة', async () => {
  const { dir, db } = await setup()
  try {
-  db.saveSnapshot({ storeName: 'shopsys-data', expectedRevision: 1, payloadJson: wrap({ fiscalYears: [{ id: 9 }], items: [], journal: [] }) })
+  // محاكاة تداخل تركه إصدار أقدم قبل إضافة حارس الملكية.
+  db.raw.prepare("UPDATE snapshots SET revision=2, payload_json=? WHERE store_name='shopsys-data'").run(wrap({ fiscalYears: [{ id: 9 }], items: [], journal: [] }))
   expect(() => db.saveSnapshotPair(pair(1, 2))).toThrow(/متداخلة/)
   expect(db.getSnapshot('shopsys-app').payloadJson).toBe(app0); expect(db.getSnapshot('shopsys-data').revision).toBe(2)
  } finally { db.close(); rmSync(dir, { recursive: true, force: true }) }
