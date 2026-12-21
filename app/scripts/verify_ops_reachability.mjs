@@ -112,6 +112,7 @@ R.ok(`${orphan.length} عملية غير موصولة — كل واحدة موث
 
 /* ——— ملفات لا يستوردها أحد: إما موت أو مدخل خلفي مقصود ——— */
 const DOCUMENTED_DEAD_FILES = new Map([
+  ['desktop/sqlite/design/core-domain-codec.ts', 'تصميم وتحويل في الذاكرة فقط — مختبر وغير موصل بالترحيل أو التشغيل'],
   ['desktop/sqlite/businessMigrationTrial.ts', 'تجربة ترحيل أعمال معزولة — مختبرة وغير موصلة بالإنتاج'],
   ['desktop/sqlite/inventoryMigrationTrial.ts', 'تجربة مخزون ومشتريات معزولة — مختبرة وغير موصلة بالإنتاج'],
   ['desktop/sqlite/journalMigrationTrial.ts', 'تجربة اليومية المعزولة — مختبرة وغير موصلة بالإنتاج'],
