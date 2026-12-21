@@ -442,3 +442,16 @@ it('إعادة فحص النسخة بعد إغلاق القاعدة تمنع ا�
     try { expect(original.getSnapshot('shopsys-data').payloadJson).toBe(wrap(baseData)); expect(original.schemaVersion()).toBe(3) } finally { original.close() }
   } finally { if (current.raw.open) current.close(); discardStagedBackup(stage) }
 })
+
+it('يرفض استعادة ملف يسقط مرفق فاتورة محفوظاً ويبقي الأصل والنسخة دون تغيير', async () => {
+  const file = { id: 1, documentKind: 'sale', documentId: 7, mime: 'application/pdf', name: 'سند', dataUrl: 'data:application/pdf;base64,YWJj' }
+  const old = { ...baseData, documentFiles: [file] }
+  const { current, next } = await setup(old, { ...baseData, documentFiles: [] })
+  try { expect(() => assertFileRestoreHistory(current.raw, next, key)).toThrow(/تسقط مرفقاً/); expect(current.getSnapshot('shopsys-data').payloadJson).toBe(wrap(old)); expect(current.raw.open).toBe(true) } finally { current.close() }
+})
+it('يرفض استعادة ملف يغير محتوى مرفق مريض مع الاحتفاظ بمعرفه', async () => {
+  const attachment = { id: 1, patientId: 7, mime: 'image/png', dataUrl: 'data:image/png;base64,YWJj' }
+  const old = { ...baseData, patientAttachments: [attachment] }
+  const { current, next } = await setup(old, { ...baseData, patientAttachments: [{ ...attachment, dataUrl: 'data:image/png;base64,ZGVm' }] })
+  try { expect(() => assertFileRestoreHistory(current.raw, next, key)).toThrow(/تغيّر محتوى مرفق أو مرجعه/); expect(current.raw.open).toBe(true) } finally { current.close() }
+})

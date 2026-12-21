@@ -310,3 +310,24 @@ it('يرفض JSON يُسقط عميلاً محلياً قبل كتابة الإ�
   expect(write).not.toHaveBeenCalled()
   expect(useRawDataStore.getState().customers).toEqual([customer])
 })
+
+it('يرفض JSON يسقط مرفق فاتورة محلي قبل كتابة البيانات أو الإعدادات', async () => {
+  const file = { id:1, documentKind:'sale', documentId:7, name:'ملف', mime:'application/pdf', dataUrl:'data:application/pdf;base64,YWJj', addedBy:'م', addedAt:'2026-01-01' }
+  useRawDataStore.setState({ documentFiles:[file] } as never)
+  const write=vi.fn()
+  vi.spyOn(persistence,'settingsAppStorage').mockReturnValue({getItem:vi.fn(),setItem:write,removeItem:vi.fn()})
+  vi.spyOn(persistence,'appStorage').mockReturnValue({getItem:vi.fn(),setItem:write,removeItem:vi.fn()})
+  const button=await selectBackup(backup({journal:[],treasuries:[],documentFiles:[]},{state:{fiscalYears:years}}))
+  fireEvent.click(button);await waitFor(()=>expect(useToast.getState().msg).toContain('تسقط مرفقاً'))
+  expect(write).not.toHaveBeenCalled();expect(useRawDataStore.getState().documentFiles).toEqual([file])
+})
+it('يرفض JSON يبدل محتوى مرفق مريض قبل أي كتابة', async () => {
+  const attachment={id:1,patientId:7,kind:'xray',name:'أشعة',mime:'image/png',dataUrl:'data:image/png;base64,YWJj',addedAt:'2026',notes:''}
+  useRawDataStore.setState({patientAttachments:[attachment]} as never)
+  const write=vi.fn()
+  vi.spyOn(persistence,'settingsAppStorage').mockReturnValue({getItem:vi.fn(),setItem:write,removeItem:vi.fn()})
+  vi.spyOn(persistence,'appStorage').mockReturnValue({getItem:vi.fn(),setItem:write,removeItem:vi.fn()})
+  const button=await selectBackup(backup({journal:[],treasuries:[],patientAttachments:[{...attachment,dataUrl:'data:image/png;base64,ZGVm'}]},{state:{fiscalYears:years}}))
+  fireEvent.click(button);await waitFor(()=>expect(useToast.getState().msg).toContain('تغيّر محتوى مرفق'))
+  expect(write).not.toHaveBeenCalled();expect(useRawDataStore.getState().patientAttachments).toEqual([attachment])
+})

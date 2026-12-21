@@ -12,6 +12,7 @@ import { assertContactHistoriesPreserved } from '../src/core/customerProfile.ts'
 import { assertLetterCountersPreserved } from '../src/core/letterCounterHistoryGuard.ts'
 import { decryptSnapshot } from './snapshotKeyProbe.ts'
 import { assertRestoreRecordsPreserved } from '../src/core/restoreRecordsGuard.ts'
+import { assertAttachmentRestorePreserved } from '../src/core/attachmentRestoreGuard.ts'
 import { verifyJournalLineProjections } from './sqlite/journalLinesProjection.ts'
 import { assertJournalSnapshotSafe } from '../src/core/ledgerSnapshotGuard.ts'
 import { assertCompatibleSchema } from './sqlite/storage.ts'
@@ -131,6 +132,7 @@ export function assertFileRestoreHistory(current: Database.Database, stagedPath:
       assertLetterCountersPreserved(oldData, nextData)
       assertSqlEvidence(current, incoming)
       assertRestoreRecordsPreserved(oldData, nextData)
+      assertAttachmentRestorePreserved(oldData, nextData)
       verifyJournalLineProjections(current)
       verifyJournalLineProjections(incoming)
     })())()

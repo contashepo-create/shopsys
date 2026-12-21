@@ -20,6 +20,7 @@ import { assertFiscalYearsPreserved, assertJournalHistoryPreserved } from '../..
 import { wipedBranchIds, withoutWipedBranchRows } from '../../core/branchWipe.ts'
 import { assertProjectDeletionSnapshotSafe } from '../../core/projectDeletionSnapshotGuard.ts'
 import { assertRestoreRecordsPreserved } from '../../core/restoreRecordsGuard.ts'
+import { assertAttachmentRestorePreserved } from '../../core/attachmentRestoreGuard.ts'
 import { appStorage, settingsAppStorage, flushPendingDesktopSnapshots, readDesktopBackupPair } from '../../data/persistentStorage.ts'
 import { readBackupSnapshot } from '../../data/backupSnapshot.ts'
 import { listPreWipeBackups, readPreWipeBackup, type PreWipeBackupMeta } from '../../data/preWipeBackup.ts'
@@ -235,6 +236,7 @@ export function BackupPage() {
       assertProjectFinancialHistoryPreserved(localForGuards, restoredForGuards)
       assertPayrollProjectHistoryPreserved(localForGuards, restoredForGuards)
       assertRestoreRecordsPreserved(localForGuards, restoredForGuards)
+      assertAttachmentRestorePreserved(localForGuards, restoredForGuards)
       const storeEnvelope = backup.data.store as Record<string, unknown>
       const restoredPersistedStore = 'state' in storeEnvelope ? { ...storeEnvelope, state: restoredStore } : restoredStore
       /* v1.0.6: الكتابة عبر نفس طبقة التخزين التي يقرأ منها التطبيق عند الإقلاع —

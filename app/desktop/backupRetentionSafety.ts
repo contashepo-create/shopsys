@@ -5,6 +5,8 @@ import { linkSync, lstatSync, unlinkSync } from 'node:fs'
 import { assertCompatibleSchema } from './sqlite/storage.ts'
 import { verifyJournalLineProjections } from './sqlite/journalLinesProjection.ts'
 import { filesToPrune, type FileStamp } from './storagePolicy.ts'
+import { assertBackupRestoreHistory } from './fileRestoreHistory.ts'
+import { fingerprintRestoreFile } from './fileRestoreStage.ts'
 
 /** لا يثبت اكتمال اللقطة أو سلامة المرفقات أو صحة المحاسبة. */
 export function inspectBackupForRetention(path: string): { ok: boolean; message: string } {
@@ -61,4 +63,47 @@ export async function createRetentionCheckedBackup(
 /** لا يبدأ تقليم أي وجهة في دفعة جزئية أو متدهورة. */
 export function mayPruneBackupBatch(verified: number, expected: number, degraded: boolean): boolean {
   return !degraded && Number.isSafeInteger(expected) && expected > 0 && Number.isSafeInteger(verified) && verified === expected
+}
+
+/**
+ * قبل حذف أي ملف، قارن كل المرشحين مع النسخة الجديدة؛ فشل أي مقارنة يمنع
+ * حذف الدفعة كلها. الحراسة محافظة وتشمل الأدلة المعروفة فقط، لا كل البيانات.
+ */
+export function inspectPrunableHistories(files: readonly { path: string }[], publishedPath: string, key: Buffer): { ok: boolean; message: string } {
+  try {
+    if (!files.length) return { ok: true, message: 'لا توجد نسخ مرشحة للتقليم' }
+    const stableFile = (path: string) => {
+      const info = lstatSync(path)
+      if (!info.isFile() || info.isSymbolicLink()) throw new Error('ملف غير عادي')
+      for (const ext of ['-wal', '-shm', '-journal']) {
+        try { lstatSync(path + ext) } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue
+          throw error
+        }
+        throw new Error('ملف مرافق موجود')
+      }
+    }
+    stableFile(publishedPath)
+    const newHash = fingerprintRestoreFile(publishedPath)
+    for (const file of files) {
+      if (file.path === publishedPath) throw new Error('النسخة الجديدة مرشحة للحذف')
+      stableFile(file.path)
+      const oldHash = fingerprintRestoreFile(file.path)
+      assertBackupRestoreHistory(file.path, publishedPath, key)
+      stableFile(file.path); stableFile(publishedPath)
+      if (oldHash !== fingerprintRestoreFile(file.path) || newHash !== fingerprintRestoreFile(publishedPath)) throw new Error('تغيرت نسخة أثناء المقارنة')
+    }
+    return { ok: true, message: 'اجتازت الأدلة المعروفة مقارنة النسخ القديمة' }
+  } catch {
+    return { ok: false, message: 'تعذر إثبات حفظ أدلة نسخة قديمة في النسخة الجديدة — لم تُحذف النسخ المرشحة' }
+  }
+}
+
+/** يفحص جميع الوجهات أولاً؛ لا يحذف ملفات بنفسه. */
+export function inspectPruningPlans(plans: readonly { publishedPath: string; candidates: readonly { path: string }[] }[], key: Buffer): { ok: boolean; message: string } {
+  for (const plan of plans) {
+    const result = inspectPrunableHistories(plan.candidates, plan.publishedPath, key)
+    if (!result.ok) return result
+  }
+  return { ok: true, message: 'اجتازت خطط النسخ فحص الأدلة المحدود' }
 }
