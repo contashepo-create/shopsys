@@ -185,3 +185,18 @@ it('مهلة النسخة قبل التحديث لا تنشر النسخة ال�
   expect(readdirSync(dir).some(x=>x.startsWith('update.db.')&&x.endsWith('.review'))).toBe(true)
  } finally {db.close();rmSync(dir,{recursive:true,force:true})}
 })
+
+it('لا تعتبر مسارين لنفس المجلد وجهتي نسخ مختلفتين',async()=>{
+ const {backupDestinationsDistinct}=await import('../desktop/backupRetentionSafety.ts')
+ const {mkdirSync,symlinkSync}=await import('node:fs')
+ const dir=mkdtempSync(join(tmpdir(),'backup-dirs-')),a=join(dir,'one'),b=join(dir,'two')
+ try {
+  mkdirSync(a);mkdirSync(b)
+  expect(backupDestinationsDistinct([a,b])).toBe(true)
+  expect(backupDestinationsDistinct([a,a])).toBe(false)
+  expect(backupDestinationsDistinct([a,join(a,'..','one')])).toBe(false)
+  expect(backupDestinationsDistinct([a,join(dir,'missing')])).toBe(false)
+  expect(backupDestinationsDistinct([a])).toBe(false)
+  if(process.platform!=='win32') {const alias=join(dir,'alias');symlinkSync(a,alias,'dir');expect(backupDestinationsDistinct([a,alias])).toBe(false)}
+ } finally {rmSync(dir,{recursive:true,force:true})}
+})

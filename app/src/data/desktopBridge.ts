@@ -84,6 +84,7 @@ export interface DesktopDatabaseStorageBridge {
     isCustom: boolean
     secondaryBackupDir: string
     secondaryIsDefault: boolean
+    secondaryUnavailable?: boolean
     lastFileBackupAt: string | null
     /** اختياري للتوافق مع جسر سطح مكتب قديم. */
     collectionMirrorsDeferred?: boolean

@@ -1,7 +1,7 @@
 /** فحص محدود قبل حذف نسخ سابقة؛ لا يمنع الاحتفاظ بنسخة خام للمراجعة. */
 import Database from 'better-sqlite3'
 import { randomUUID } from 'node:crypto'
-import { linkSync, lstatSync, unlinkSync } from 'node:fs'
+import { linkSync, lstatSync, realpathSync, statSync, unlinkSync } from 'node:fs'
 import { assertCompatibleSchema } from './sqlite/storage.ts'
 import { verifyJournalLineProjections } from './sqlite/journalLinesProjection.ts'
 import { filesToPrune, type FileStamp } from './storagePolicy.ts'
@@ -64,6 +64,19 @@ export async function createRetentionCheckedBackup(
   // إن تعذر حذف رابط المراجعة فاسم .db ما زال مستقلاً، ولا نمس الأصل.
   try { unlinkSync(reviewPath) } catch { /* تبقى نسخة مراجعة إضافية */ }
   return { ...health, path: destination }
+}
+
+/** يتحقق من اختلاف المجلدين فقط؛ لا يثبت استقلال الأقراص. */
+export function backupDestinationsDistinct(dirs: readonly string[]): boolean {
+  if (dirs.length !== 2) return false
+  try {
+    const [a, b] = dirs.map(path => ({ real: realpathSync(path), stat: statSync(path) }))
+    if (!a.stat.isDirectory() || !b.stat.isDirectory()) return false
+    const normalize = (path: string) => process.platform === 'win32' ? path.toLowerCase() : path
+    if (normalize(a.real) === normalize(b.real)) return false
+    if (a.stat.ino && b.stat.ino && a.stat.dev === b.stat.dev && a.stat.ino === b.stat.ino) return false
+    return true
+  } catch { return false }
 }
 
 /** لا يبدأ تقليم أي وجهة في دفعة جزئية أو متدهورة. */

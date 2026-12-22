@@ -34,7 +34,7 @@ import { cleanStagedProbeFiles, discardStagedBackup, fingerprintRestoreFile, rep
 import { assertBackupRestoreHistory, assertFileRestoreHistory } from './fileRestoreHistory.ts'
 import { gracefulShutdown } from './shutdown.ts'
 import { isUnsafeDatabaseLocation, protectDatabaseAt, recoverMissingDatabaseAt, recoveryBackupDirs, rememberDatabaseIdentity, assertSafeUpdateLocation, changedDrivePaths, copyDatabaseSafely, copyOpenDatabaseSafely } from './databaseSafety.ts'
-import { createRetentionCheckedBackup, backupsToPrune, mayPruneBackupBatch, inspectPrunableHistories, inspectPruningPlans } from './backupRetentionSafety.ts'
+import { createRetentionCheckedBackup, backupsToPrune, mayPruneBackupBatch, backupDestinationsDistinct, inspectPrunableHistories, inspectPruningPlans } from './backupRetentionSafety.ts'
 import { BackupCancellationGroup } from './backupCancellationGroup.ts'
 import { freshStartCutoffAt, freshStartEligibleFilesAt, isCurrentFreshStartDataAt, readFreshStartMarkerAt, startFreshDatabaseAt, startFreshWithoutDatabaseAt } from './freshStart.ts'
 import { probeSnapshotKey } from './snapshotKeyProbe.ts'
@@ -537,10 +537,12 @@ function resolveDbPath(): { dbPath: string; isCustom: boolean } {
 }
 
 /** المكان الثاني الافتراضي للنسخ: مجلد مستندات المستخدم (يبقى مع ملفاته عند إعادة تثبيت الويندوز إن نُقلت المستندات) */
-function resolveSecondaryBackupDir(): { dir: string; isDefault: boolean } {
+function resolveSecondaryBackupDir(): { dir: string; isDefault: boolean; configuredUnavailable: boolean } {
   const cfg = readDbLocation()
-  if (cfg.secondaryBackupDir && existsSync(cfg.secondaryBackupDir) && !isUnsafeDatabaseLocation(cfg.secondaryBackupDir, installationDir(), userDataDir())) return { dir: cfg.secondaryBackupDir, isDefault: false }
-  return { dir: join(app.getPath('documents'), 'Tahakom-Backups'), isDefault: true }
+  if (cfg.secondaryBackupDir && existsSync(cfg.secondaryBackupDir) && !isUnsafeDatabaseLocation(cfg.secondaryBackupDir, installationDir(), userDataDir())) return { dir: cfg.secondaryBackupDir, isDefault: false, configuredUnavailable: false }
+  // قد يكون القرص الذي اختاره المستخدم غير موصول؛ لا نعُد البديل الافتراضي
+  // نجاحاً للمكان المخصص ولا نُخفي التعذر عن صفحة النسخ.
+  return { dir: join(app.getPath('documents'), 'Tahakom-Backups'), isDefault: true, configuredUnavailable: !!cfg.secondaryBackupDir }
 }
 
 const backupJobs = new BackupCancellationGroup()
@@ -554,9 +556,10 @@ async function backupDatabaseFile(tag: 'manual' | 'auto', database: ShopsysDatab
     const completed: { dir: string; name: string }[] = []
     const reviewPaths: string[] = []
     let degraded = false
+    const secondary = resolveSecondaryBackupDir()
     const targets = [...new Set([
       join(dirname(dbPath), 'backups', tag),
-      join(resolveSecondaryBackupDir().dir, tag),
+      join(secondary.dir, tag),
     ])]
     for (const dir of targets) {
       signal.throwIfAborted()
@@ -579,10 +582,13 @@ async function backupDatabaseFile(tag: 'manual' | 'auto', database: ShopsysDatab
       }
     }
     signal.throwIfAborted()
+    // أسماء مختلفة أو رابط رمزي لا تثبت وجود وجهتين مختلفتين.
+    const distinctTargets = backupDestinationsDistinct(targets)
+    const completeBatch = !secondary.configuredUnavailable && distinctTargets && mayPruneBackupBatch(written.length, 2, degraded)
     // افحص خطتي الوجهتين كاملتين قبل حذف أول ملف من أي منهما.
     let historyWarning = false
     const plans: { dir: string; publishedPath: string; candidates: { path: string }[] }[] = []
-    if (mayPruneBackupBatch(written.length, targets.length, degraded)) {
+    if (completeBatch) {
       for (const { dir, name } of completed) {
         try {
           const files = freshStartEligibleFilesAt(userDataDir(), readdirSync(dir)
@@ -602,11 +608,13 @@ async function backupDatabaseFile(tag: 'manual' | 'auto', database: ShopsysDatab
       }
     }
     // فشل أحد المكانين لا يؤجل إعادة المحاولة يوماً كاملاً.
-    if (tag === 'auto' && mayPruneBackupBatch(written.length, targets.length, degraded)) {
+    if (tag === 'auto' && completeBatch && !historyWarning) {
       const cfg = readDbLocation()
       writeDbLocation({ ...cfg, lastFileBackupAt: new Date().toISOString() })
     }
     if (degraded) throw new Error(`حُفظت نسخة خام للمراجعة في: ${reviewPaths.join('، ')}. تعذر تأكيد اتساق أدلة اليومية؛ لم تُحذف النسخ الأقدم. لا تعتمد النسخة قبل مراجعتها، فهي تحتوي بياناتك المحلية.`)
+    if (secondary.configuredUnavailable) throw new Error('موقع النسخة المخصص غير متاح أو غير آمن؛ استُخدم المكان الافتراضي مؤقتاً دون احتساب الدفعة ناجحة أو حذف النسخ القديمة. أوصل الموقع المخصص وتحقق من النسخ.')
+    if (!distinctTargets && written.length) throw new Error('تعذر إثبات اختلاف مجلدي النسخ؛ حُفظت النسخة المتاحة ولم تُحذف النسخ الأقدم. اختر وجهتين مختلفتين واحتفظ بنسخة خارج الجهاز.')
     if (historyWarning) throw new Error('حُفظت النسخ الجديدة، لكن تعذر إثبات حفظ أدلة إحدى النسخ القديمة؛ لم يُحذف أي ملف قديم. راجع مساحة التخزين وسجل النسخ.')
     return written
   })
@@ -868,10 +876,13 @@ async function openDatabase(): Promise<ShopsysDatabase> {
       if (Date.now() - lastAuto > 24 * 60 * 60 * 1000) {
         void backupDatabaseFile('auto', db, dbPath).then((files) => {
           if (files.length) logLine('backup', `نسخة تلقائية في ${files.length} مكان: ${files.join(' | ')}`)
+          if (files.length < 2 && !shuttingDown) void dialog.showMessageBox({ type: 'warning', title: 'تنبيه النسخ الاحتياطي', message: 'لم تكتمل النسخ في المكانين', detail: 'راجع صلاحيات ومكانَي النسخ، واحتفظ بنسخة خارج الجهاز. ستُعاد المحاولة عند الإقلاع التالي.', buttons: ['حسناً'] }).catch(() => undefined)
         }).catch((error: unknown) => {
           const message = error instanceof Error ? error.message : String(error)
           logLine('backup', `تنبيه النسخة التلقائية: ${message}`)
-          void dialog.showMessageBox({ type: 'warning', title: 'تنبيه النسخ الاحتياطي', message: 'يلزم مراجعة النسخة الاحتياطية', detail: message, buttons: ['حسناً'] }).catch(() => undefined)
+          // لا نفتح حواراً جديداً أثناء إغلاق البرنامج أو تثبيت التحديث؛
+          // لا تُسجَّل الدفعة الملغاة ناجحة، فتُعاد المحاولة عند الإقلاع.
+          if (!shuttingDown) void dialog.showMessageBox({ type: 'warning', title: 'تنبيه النسخ الاحتياطي', message: 'يلزم مراجعة النسخة الاحتياطية', detail: message, buttons: ['حسناً'] }).catch(() => undefined)
         })
       }
       return db
@@ -1846,6 +1857,7 @@ function wireIpc(): void {
       isCustom,
       secondaryBackupDir: secondary.dir,
       secondaryIsDefault: secondary.isDefault,
+      secondaryUnavailable: secondary.configuredUnavailable,
       lastFileBackupAt: readDbLocation().lastFileBackupAt,
       collectionMirrorsDeferred: database?.hasDeferredCollectionMirrors() ?? false,
     }

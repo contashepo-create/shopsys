@@ -496,6 +496,12 @@ export function BackupPage() {
             </div>
           </div>
 
+          {storageInfo?.secondaryUnavailable && (
+            <div role="alert" className="rounded-xl border border-amber-400 bg-amber-50 p-3 text-sm text-amber-900 dark:bg-amber-950 dark:text-amber-100">
+              مكان النسخة الاحتياطية المخصص غير متاح أو غير آمن. يظهر المكان الافتراضي مؤقتاً، ولا يُعد بديلاً ناجحاً عن موقعك المخصص؛ أوصل الموقع وراجع نسخك.
+            </div>
+          )}
+
           {storageInfo?.collectionMirrorsDeferred && (
             <div role="alert" className="rounded-xl border border-amber-400 bg-amber-50 p-3 text-sm text-amber-900 dark:bg-amber-950 dark:text-amber-100">
               تحديث جداول المرايا مؤجّل لتعذر التحقق من ملكية بيانات قديمة. يستمر حفظ بيانات التطبيق في اللقطات؛ لا تعتمد على المرايا للتقارير أو الترحيل ولا تحذف علامة التأجيل يدويًا. احتفظ بنسخك الاحتياطية واطلب مراجعة البيانات قبل إعادة بناء المرايا.
