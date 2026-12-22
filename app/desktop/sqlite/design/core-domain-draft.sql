@@ -85,3 +85,68 @@ CREATE TABLE domain_suppliers (
   revision INTEGER NOT NULL DEFAULT 1 CHECK (revision > 0)
 );
 CREATE INDEX domain_suppliers_branch_name ON domain_suppliers(branch_id,name_ar);
+
+CREATE TABLE domain_items (
+  id INTEGER PRIMARY KEY,
+  position INTEGER NOT NULL UNIQUE CHECK(position >= 0),
+  branch_id INTEGER REFERENCES domain_branches(id) DEFERRABLE INITIALLY DEFERRED,
+  warehouse_id INTEGER REFERENCES domain_warehouses(id) DEFERRABLE INITIALLY DEFERRED,
+  name_ar TEXT NOT NULL, sku TEXT, category_id INTEGER,
+  base_unit TEXT, cost_minor INTEGER, stock_value_minor INTEGER,
+  stock_qty REAL, price_minor INTEGER, min_qty REAL,
+  track_expiry INTEGER CHECK(track_expiry IN (0,1)),
+  track_serial INTEGER CHECK(track_serial IN (0,1)),
+  warranty_months INTEGER, sold_by_weight INTEGER CHECK(sold_by_weight IN (0,1)),
+  is_service INTEGER CHECK(is_service IN (0,1)),
+  extension_json TEXT NOT NULL CHECK(json_valid(extension_json) AND json_type(extension_json)='object'),
+  revision INTEGER NOT NULL DEFAULT 1 CHECK(revision > 0)
+);
+CREATE INDEX domain_items_branch_name ON domain_items(branch_id,name_ar);
+CREATE INDEX domain_items_warehouse ON domain_items(warehouse_id);
+
+-- الطرف قد يكون نقدياً برمز 0 في البيانات القديمة؛ لا يُنشأ مرجع مفتاح خارجي
+-- إلا بعد تحديد عقد النقدي والمفقود لجميع الإصدارات.
+CREATE TABLE domain_sales (
+  id INTEGER PRIMARY KEY, position INTEGER NOT NULL UNIQUE CHECK(position >= 0),
+  branch_id INTEGER REFERENCES domain_branches(id) DEFERRABLE INITIALLY DEFERRED,
+  customer_id INTEGER, project_id INTEGER REFERENCES domain_projects(id) DEFERRABLE INITIALLY DEFERRED,
+  warehouse_id INTEGER REFERENCES domain_warehouses(id) DEFERRABLE INITIALLY DEFERRED,
+  invoice_number TEXT, ref_code TEXT, sale_date TEXT NOT NULL, payment TEXT,
+  paid_minor INTEGER, invoice_discount_percent REAL, journal_entry_id INTEGER,
+  tax_percent REAL, tax_inclusive INTEGER CHECK(tax_inclusive IN (0,1)),
+  extension_json TEXT NOT NULL CHECK(json_valid(extension_json) AND json_type(extension_json)='object'),
+  revision INTEGER NOT NULL DEFAULT 1 CHECK(revision > 0)
+);
+CREATE INDEX domain_sales_branch_date ON domain_sales(branch_id,sale_date);
+CREATE TABLE domain_sale_lines (
+  document_id INTEGER NOT NULL REFERENCES domain_sales(id) DEFERRABLE INITIALLY DEFERRED,
+  position INTEGER NOT NULL CHECK(position>=0),
+  item_id INTEGER REFERENCES domain_items(id) DEFERRABLE INITIALLY DEFERRED,
+  warehouse_id INTEGER REFERENCES domain_warehouses(id) DEFERRABLE INITIALLY DEFERRED,
+  name_ar TEXT, qty REAL, unit_price_minor INTEGER, unit_cost_minor INTEGER,
+  discount_percent REAL, sold_by_weight INTEGER CHECK(sold_by_weight IN (0,1)),
+  extension_json TEXT NOT NULL CHECK(json_valid(extension_json) AND json_type(extension_json)='object'),
+  PRIMARY KEY(document_id,position)
+);
+CREATE TABLE domain_purchases (
+  id INTEGER PRIMARY KEY, position INTEGER NOT NULL UNIQUE CHECK(position >= 0),
+  branch_id INTEGER REFERENCES domain_branches(id) DEFERRABLE INITIALLY DEFERRED,
+  supplier_id INTEGER, project_id INTEGER REFERENCES domain_projects(id) DEFERRABLE INITIALLY DEFERRED,
+  warehouse_id INTEGER REFERENCES domain_warehouses(id) DEFERRABLE INITIALLY DEFERRED,
+  invoice_number TEXT, ref_code TEXT, purchase_date TEXT NOT NULL,
+  goods_total_minor INTEGER, expenses_total_minor INTEGER, grand_total_minor INTEGER,
+  supplier_due_minor INTEGER, paid_minor INTEGER, journal_entry_id INTEGER,
+  extension_json TEXT NOT NULL CHECK(json_valid(extension_json) AND json_type(extension_json)='object'),
+  revision INTEGER NOT NULL DEFAULT 1 CHECK(revision > 0)
+);
+CREATE INDEX domain_purchases_branch_date ON domain_purchases(branch_id,purchase_date);
+CREATE TABLE domain_purchase_lines (
+  document_id INTEGER NOT NULL REFERENCES domain_purchases(id) DEFERRABLE INITIALLY DEFERRED,
+  position INTEGER NOT NULL CHECK(position>=0),
+  item_id INTEGER REFERENCES domain_items(id) DEFERRABLE INITIALLY DEFERRED,
+  warehouse_id INTEGER REFERENCES domain_warehouses(id) DEFERRABLE INITIALLY DEFERRED,
+  qty REAL, ordered_qty REAL, rejected_qty REAL, unit_price_minor INTEGER,
+  expense_share_minor INTEGER, landed_unit_cost_minor INTEGER,
+  extension_json TEXT NOT NULL CHECK(json_valid(extension_json) AND json_type(extension_json)='object'),
+  PRIMARY KEY(document_id,position)
+);

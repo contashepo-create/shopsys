@@ -36,8 +36,11 @@ import { importCoreDomainDraft, exportCoreDomainDraft } from '../desktop/sqlite/
 const state = () => ({
  branches:[{id:1,nameAr:'فرع',isMain:true,warehouseId:4,treasuryCode:'1101',active:true,enabledModules:['sales','inventory'],unknownBranch:{tag:'قديم'}},{id:9,nameAr:'فرع آخر',isMain:false,warehouseId:8,treasuryCode:'1102',active:false}],
  warehouses:[{id:4,nameAr:'المستودع',isMain:true,branchId:1,unknown:'قديم'},{id:8,nameAr:'مخزن',isMain:false}],
+ items:[{id:11,branchId:1,warehouseId:4,nameAr:'صنف',sku:'A',categoryId:1,baseUnit:'كجم',costMinor:123,priceMinor:456,stockQty:1.25,trackExpiry:false,trackSerial:false,soldByWeight:true,barcodes:['123'],extraUnits:[{name:'صندوق'}]}],
  suppliers:[{id:7,branchId:1,nameAr:'مورد',phone:'',notes:'',taxNumber:'',commercialReg:'',email:'',address:'',city:'',postalCode:'',buildingNo:'',nationalId:'',active:true,paymentTermsDays:30,unknown:{a:1}}],
  customers:[{id:2,branchId:null,nameAr:'عميل',phone:'',creditLimitMinor:200,notes:'',taxNumber:'',commercialReg:'',email:'',address:'',city:'',postalCode:'',buildingNo:'',nationalId:'',active:false,unexpected:[1,{n:'x'}]}],
+ sales:[{id:12,date:'2026-01-02',branchId:1,customerId:2,projectId:3,warehouseId:4,invoiceNumber:'S1',taxInclusive:true,lines:[{itemId:11,warehouseId:4,nameAr:'صنف',qty:1.25,unitPriceMinor:456,unitCostMinor:123,discountPercent:0,soldByWeight:true,oldEvidence:{x:1}}],totals:{totalMinor:570}}],
+ purchases:[{id:13,date:'2026-01-03',branchId:1,supplierId:0,warehouseId:4,invoiceNumber:'P1',journalEntryId:null,grandTotalMinor:250,lines:[{itemId:11,qty:2,unitPriceMinor:125,expenseShareMinor:0,landedUnitCostMinor:125,serials:['A']}],expenses:[]}],
  projects:[{id:3,branchId:1,clientId:2,code:'P',nameAr:'مشروع',clientName:'عميل',contractValueMinor:12345,retentionPercent:2.5,startDate:'2026-01-01',status:'active',notes:'',finalSettlementId:null,legacyHistory:[{a:1}]}],
 })
 describe('اختبار تحويل حقول المجالات الثلاثة دون ربط بالإنتاج', () => {
@@ -93,4 +96,23 @@ it('يرفض فرعاً يشير إلى مستودع مفقود ويتراجع �
 })
 it('يمنع حذف مستودع يستخدمه فرع',()=>{
  const db=database();try {db.exec(branch);expect(()=>db.exec('DELETE FROM domain_warehouses WHERE id=5')).toThrow();expect(db.prepare('SELECT COUNT(*) n FROM domain_warehouses').get()).toEqual({n:1})} finally {db.close()}
+})
+
+it('يتراجع تحويل الأصناف عن جميع المجموعات إذا كان المستودع غير موجود',()=>{
+ const db=database(),original=state();original.items[0].warehouseId=999
+ try {expect(()=>importCoreDomainDraft(db,JSON.stringify(original))).toThrow();expect(db.prepare('SELECT COUNT(*) n FROM domain_items').get()).toEqual({n:0});expect(db.prepare('SELECT COUNT(*) n FROM domain_branches').get()).toEqual({n:0})}finally{db.close()}
+})
+
+it('يرفض سطر فاتورة يتيمًا ويتراجع عن الفواتير والأصناف معاً',()=>{
+ const db=database(),original=state();original.sales[0].lines[0].itemId=999
+ try{expect(()=>importCoreDomainDraft(db,JSON.stringify(original))).toThrow();for(const t of ['domain_sales','domain_items','domain_branches']) expect(db.prepare(`SELECT COUNT(*) n FROM ${t}`).get()).toEqual({n:0})}finally{db.close()}
+})
+it('يكتشف فقد أو تلاعب ترتيب أسطر المستند بدل استعادتها بصمت',()=>{
+ const db=database();try{importCoreDomainDraft(db,JSON.stringify(state()));db.exec('UPDATE domain_sale_lines SET position=3');expect(()=>exportCoreDomainDraft(db)).toThrow(/ترتيب أسطر/)}finally{db.close()}
+})
+
+it('يكشف فقد آخر سطر أو قسم في المسودة باستخدام دليل العدد',()=>{
+ for(const sql of ['DELETE FROM domain_sale_lines WHERE document_id=12','DELETE FROM domain_branch_modules WHERE branch_id=1 AND position=1']) {
+  const db=database();try{importCoreDomainDraft(db,JSON.stringify(state()));db.exec(sql);expect(()=>exportCoreDomainDraft(db)).toThrow(/عدد/)}finally{db.close()}
+ }
 })
