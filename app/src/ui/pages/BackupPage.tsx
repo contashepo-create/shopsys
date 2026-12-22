@@ -257,6 +257,20 @@ export function BackupPage() {
         if (liveChanged) throw new Error('تغيرت البيانات أو الإعدادات أثناء الاستعادة')
       }
       assertRestoreBasis()
+      if (isElectronRuntime()) {
+        // قبل بدء الكتابتين غير الذريتين، صفِّ الطوابير المحلية وخذ نسخة
+        // ملفية متحققة. هذا لا يقفل نافذة أو عملية أخرى ولا يجعل الاستعادة ذرية.
+        // سجّل المخزنين قبل التصريف حتى لا يُغفل مخزن لم يُنشأ بعد.
+        settingsAppStorage()
+        appStorage()
+        await flushPendingDesktopSnapshots()
+        assertRestoreBasis()
+        const takeBackup = desktopBackupNow()
+        if (!takeBackup) throw new Error('جسر النسخ الاحتياطي غير متاح — لم تبدأ الاستعادة')
+        const paths = await takeBackup()
+        assertRestoreBasis()
+        if (!Array.isArray(paths) || paths.length < 2) throw new Error('لم تكتمل نسخة الأمان قبل الاستعادة في المكانين — لم تبدأ الاستعادة. راجع النسخ المتاحة ومساحة التخزين')
+      }
       restoreWriteStarted = true
       if (backup.data.app != null) {
         await settingsAppStorage().setItem('shopsys-app', JSON.stringify(backup.data.app))
