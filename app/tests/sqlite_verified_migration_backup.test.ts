@@ -47,7 +47,7 @@ describe('نسخة ما قبل الترحيل المتحقق منها', () => {
   })
   try {
    await expect(applyMigrationsTo(db,backups)).rejects.toThrow(/لا تطابق/)
-   expect(db.prepare('SELECT id FROM migrations').all()).toEqual([{id:1}]);expect(readdirSync(backups)).toEqual([])
+   expect(db.prepare('SELECT id FROM migrations').all()).toEqual([{id:1}]);expect(readdirSync(backups).filter(name=>name.endsWith('.review'))).toHaveLength(1)
   } finally {spy.mockRestore();db.close();rmSync(dir,{recursive:true,force:true})}
  })
  it('فشل الترحيل بعد النسخة يبقي نسخة أصلية ولا يضيف سجل ترحيل', async () => {
@@ -55,4 +55,33 @@ describe('نسخة ما قبل الترحيل المتحقق منها', () => {
   const failing=[MIGRATIONS[0],{id:2,name:'intentional failure',sql:'ALTER TABLE no_such_table ADD COLUMN x INTEGER'}]
   try {await expect(applyMigrationsTo(db,backups,failing)).rejects.toThrow();expect(db.prepare('SELECT id FROM migrations').all()).toEqual([{id:1}]);expect(readdirSync(backups).filter(x=>x.endsWith('.db'))).toHaveLength(1);expect(db.prepare('SELECT revision FROM snapshots').get()).toEqual({revision:5})} finally {db.close();rmSync(dir,{recursive:true,force:true})}
  })
+})
+
+it('يرفض نسخة سليمة تطابق اللقطة لكن تفقد بيانات جدول آخر أو تغير BLOB', async () => {
+ for (const mutation of ["DELETE FROM extra_data WHERE id=2", "UPDATE extra_data SET bytes=X'00FF' WHERE id=1"]) {
+  const {dir,db,backups}=await oldDatabase()
+  db.exec("CREATE TABLE extra_data(id INTEGER PRIMARY KEY, bytes BLOB, note TEXT); INSERT INTO extra_data VALUES(1,X'0001','a'),(2,X'0002','b')")
+  const realBackup=db.backup.bind(db)
+  const spy=vi.spyOn(db,'backup').mockImplementation(async destination=>{
+   const result=await realBackup(destination)
+   const copy=new Database(String(destination));try {copy.exec(mutation)}finally{copy.close()}
+   return result
+  })
+  try {
+   await expect(applyMigrationsTo(db,backups)).rejects.toThrow(/لا تطابق/)
+   expect(db.prepare('SELECT count(*) n FROM extra_data').get()).toEqual({n:2})
+   expect(db.prepare('SELECT hex(bytes) v FROM extra_data WHERE id=1').get()).toEqual({v:'0001'})
+   expect(db.prepare('SELECT id FROM migrations').all()).toEqual([{id:1}])
+   expect(readdirSync(backups).filter(name=>name.endsWith('.review'))).toHaveLength(1)
+   expect(readdirSync(backups).filter(name=>name.endsWith('.db'))).toHaveLength(0)
+  } finally {spy.mockRestore();db.close();rmSync(dir,{recursive:true,force:true})}
+ }
+})
+
+it('يقبل جدولاً ذا قيم وأنواع وترتيب غير بسيط عند تطابق النسخة', async () => {
+ const {dir,db,backups}=await oldDatabase()
+ db.exec(`CREATE TABLE "strange""name" (v, x TEXT COLLATE NOCASE, b BLOB);
+  INSERT INTO "strange""name" VALUES (1,'a',X'00'),(1.0,'A',X'01'),(NULL,'é',X'FF'),('1','a',NULL)`)
+ try {await applyMigrationsTo(db,backups);expect(db.prepare('SELECT count(*) n FROM "strange""name"').get()).toEqual({n:4})}
+ finally {db.close();rmSync(dir,{recursive:true,force:true})}
 })

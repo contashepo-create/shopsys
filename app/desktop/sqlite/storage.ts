@@ -597,7 +597,40 @@ export function assertCompatibleSchema(db: Database.Database, migrations: readon
   }
 }
 
-/** نسخة مستقلة قبل الترحيل، تُنشر فقط بعد فحص سلامتها ومطابقة أدلة اللقطات. */
+/**
+ * مقارنة منطقية لكل جداول SQLite والمخطط، لا تعتمد على رقم الصف الفيزيائي
+ * أو ترتيب النسخ. لا تُطبع القيم أو البصمات؛ فشل قراءة أي جدول يوقف الترحيل.
+ * الترتيب يميّز نوع SQLite ويستعمل BINARY حتى لا تتغير النتيجة بسبب collation.
+ */
+function migrationBackupDigest(db: Database.Database): string {
+  const hash = createHash('sha256')
+  const add = (type: string, bytes: Buffer): void => {
+    hash.update(type).update(String(bytes.length)).update(':').update(bytes)
+  }
+  const addValue = (value: unknown): void => {
+    if (value === null) { add('n', Buffer.alloc(0)); return }
+    if (typeof value === 'bigint') { add('i', Buffer.from(value.toString())); return }
+    if (typeof value === 'number') { add('r', Buffer.from(String(value))); return }
+    if (typeof value === 'string') { add('s', Buffer.from(value, 'utf8')); return }
+    if (Buffer.isBuffer(value)) { add('b', value); return }
+    throw new Error('نوع قيمة غير مدعوم عند فحص نسخة ما قبل الترحيل')
+  }
+  const objects = db.prepare("SELECT type, name, tbl_name, sql FROM sqlite_schema ORDER BY type COLLATE BINARY, name COLLATE BINARY").raw(true).all() as unknown[][]
+  for (const row of objects) { add('o', Buffer.from('schema')); for (const value of row) addValue(value) }
+  const tables = db.prepare("SELECT name FROM sqlite_schema WHERE type='table' ORDER BY name COLLATE BINARY").all() as { name: string }[]
+  const quote = (name: string) => `"${name.replace(/"/g, '""')}"`
+  for (const { name } of tables) {
+    add('t', Buffer.from(name, 'utf8'))
+    const columns = db.pragma(`table_info(${quote(name)})`) as { name: string }[]
+    if (!columns.length) throw new Error('تعذر فحص أعمدة أحد جداول النسخة قبل الترحيل')
+    const order = columns.flatMap(({ name: column }) => [`typeof(${quote(column)})`, `${quote(column)} COLLATE BINARY`]).join(', ')
+    const rows = db.prepare(`SELECT * FROM ${quote(name)} ORDER BY ${order}`).safeIntegers(true).raw(true).iterate() as Iterable<unknown[]>
+    for (const row of rows) { add('w', Buffer.from(String(row.length))); for (const value of row) addValue(value) }
+  }
+  return hash.digest('hex')
+}
+
+/** نسخة مستقلة قبل الترحيل، تُنشر فقط بعد فحص سلامتها ومطابقة كل الجداول. */
 async function verifiedMigrationBackup(db: Database.Database, backupsDir: string, migrationId: number): Promise<void> {
   mkdirSync(backupsDir, { recursive: true })
   const base = `pre-migration-${migrationId}-${stamp()}-${randomUUID()}`
@@ -607,18 +640,20 @@ async function verifiedMigrationBackup(db: Database.Database, backupsDir: string
   try {
     await db.backup(temporary)
     const backup = new Database(temporary, { fileMustExist: true })
+    let matches = false
     try {
       const checkpoint = backup.pragma('wal_checkpoint(TRUNCATE)') as { busy: number }[]
       if (checkpoint.some(row => row.busy !== 0) || backup.pragma('journal_mode = DELETE', { simple: true }) !== 'delete') throw new Error('تعذّر تثبيت نسخة ما قبل الترحيل كملف مستقل')
       if (backup.pragma('integrity_check', { simple: true }) !== 'ok') throw new Error('فحص سلامة نسخة ما قبل الترحيل فشل')
-      const evidence = (connection: Database.Database): string => {
-        const migrations = connection.prepare('SELECT id, name, at FROM migrations ORDER BY id').all()
-        const hasSnapshots = Boolean(connection.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='snapshots'").get())
-        const snapshots = hasSnapshots ? (connection.prepare('SELECT store_name, revision, payload_json FROM snapshots ORDER BY store_name').all() as { store_name: string; revision: number; payload_json: string | null }[]).map(row => ({ name: row.store_name, revision: row.revision, payloadHash: row.payload_json === null ? null : createHash('sha256').update(row.payload_json).digest('hex') })) : null
-        return JSON.stringify({ migrations, snapshots })
-      }
-      if (evidence(db) !== evidence(backup)) throw new Error('أدلة نسخة ما قبل الترحيل لا تطابق القاعدة — لم يبدأ الترحيل')
+      matches = migrationBackupDigest(db) === migrationBackupDigest(backup)
     } finally { backup.close() }
+    if (!matches) {
+      // قد تكون النسخة سليمة وتمثل نقطة زمنية سابقة؛ احتفظ بها للمراجعة ولا
+      // تعرضها كنسخة صالحة للاستعادة التلقائية. تحتوي بيانات محلية حساسة.
+      const review = join(backupsDir, `${base}.review`)
+      linkSync(temporary, review)
+      throw new Error(`تغيرت القاعدة أثناء النسخ أو نسخة ما قبل الترحيل لا تطابق محتواها — لم يبدأ الترحيل. حُفظت نسخة حساسة للمراجعة في ${review}`)
+    }
     // نفس القرص ونشر حصري: لا تظهر نسخة جزئية باسم db ولا نكتب فوق نسخة أخرى.
     linkSync(temporary, destination)
   } finally {
