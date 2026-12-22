@@ -543,64 +543,73 @@ function resolveSecondaryBackupDir(): { dir: string; isDefault: boolean } {
   return { dir: join(app.getPath('documents'), 'Tahakom-Backups'), isDefault: true }
 }
 
+const backupJobs = new BackupCancellationGroup()
+
 /** نسخة ملفية SQLite في المكانين: بجوار القاعدة + المكان الثاني — تُستدعى يدوياً وعند الإقلاع (يومياً) */
 async function backupDatabaseFile(tag: 'manual' | 'auto', database: ShopsysDatabase | null, dbPath: string): Promise<string[]> {
-  const stamp = new Date().toISOString().replace(/[:.]/g, '-')
-  const written: string[] = []
-  const completed: { dir: string; name: string }[] = []
-  const reviewPaths: string[] = []
-  let degraded = false
-  const targets = [...new Set([
-    join(dirname(dbPath), 'backups', tag),
-    join(resolveSecondaryBackupDir().dir, tag),
-  ])]
-  for (const dir of targets) {
-    try {
-      mkdirSync(dir, { recursive: true })
-      const name = `${tag}-${stamp}-${randomUUID()}.db`, dest = join(dir, name)
-      const result = await createRetentionCheckedBackup(dest, review => database ? copyOpenDatabaseSafely(database.raw, review) : copyDatabaseSafely(dbPath, review))
-      if (!result.ok) {
-        degraded = true
-        reviewPaths.push(result.path)
-        logLine('backup', `حُفظت نسخة خام للمراجعة ${result.path} لكن ${result.message} — حُفظت النسخ الأقدم ولم تُحذف`)
-        continue
-      }
-      written.push(dest)
-      completed.push({ dir, name })
-    } catch (error) {
-      logLine('backup', `تعذّرت النسخة إلى ${dir}: ${(error as Error).message}`)
-    }
-  }
-  // افحص خطتي الوجهتين كاملتين قبل حذف أول ملف من أي منهما.
-  let historyWarning = false
-  const plans: { dir: string; publishedPath: string; candidates: { path: string }[] }[] = []
-  if (mayPruneBackupBatch(written.length, targets.length, degraded)) {
-    for (const { dir, name } of completed) {
+  if (shuttingDown) throw new Error('جارٍ إغلاق البرنامج — لم تبدأ النسخة الجديدة')
+  return backupJobs.run(undefined, async signal => {
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-')
+    const written: string[] = []
+    const completed: { dir: string; name: string }[] = []
+    const reviewPaths: string[] = []
+    let degraded = false
+    const targets = [...new Set([
+      join(dirname(dbPath), 'backups', tag),
+      join(resolveSecondaryBackupDir().dir, tag),
+    ])]
+    for (const dir of targets) {
+      signal.throwIfAborted()
       try {
-        const files = freshStartEligibleFilesAt(userDataDir(), readdirSync(dir)
-          .filter((file) => file.endsWith('.db') && file !== name).map((file) => ({ file, path: join(dir, file) })))
-          .map(({ file }) => file).sort()
-        const candidates = files.slice(0, Math.max(0, files.length - 19)).map(file => ({ path: join(dir, file) }))
-        plans.push({ dir, publishedPath: join(dir, name), candidates })
-      } catch (error) { historyWarning = true; logLine('backup', `تعذّر فحص تدوير النسخ في ${dir}: ${(error as Error).message}`); break }
+        mkdirSync(dir, { recursive: true })
+        const name = `${tag}-${stamp}-${randomUUID()}.db`, dest = join(dir, name)
+        const result = await createRetentionCheckedBackup(dest, review => database ? copyOpenDatabaseSafely(database.raw, review) : copyDatabaseSafely(dbPath, review), signal)
+        signal.throwIfAborted()
+        if (!result.ok) {
+          degraded = true
+          reviewPaths.push(result.path)
+          logLine('backup', `حُفظت نسخة خام للمراجعة ${result.path} لكن ${result.message} — حُفظت النسخ الأقدم ولم تُحذف`)
+          continue
+        }
+        written.push(dest)
+        completed.push({ dir, name })
+      } catch (error) {
+        signal.throwIfAborted()
+        logLine('backup', `تعذّرت النسخة إلى ${dir}: ${(error as Error).message}`)
+      }
     }
-    if (!historyWarning) {
-      const history = inspectPruningPlans(plans, deviceEncryptionKey)
-      if (!history.ok) { historyWarning = true; logLine('backup', history.message) }
+    signal.throwIfAborted()
+    // افحص خطتي الوجهتين كاملتين قبل حذف أول ملف من أي منهما.
+    let historyWarning = false
+    const plans: { dir: string; publishedPath: string; candidates: { path: string }[] }[] = []
+    if (mayPruneBackupBatch(written.length, targets.length, degraded)) {
+      for (const { dir, name } of completed) {
+        try {
+          const files = freshStartEligibleFilesAt(userDataDir(), readdirSync(dir)
+            .filter((file) => file.endsWith('.db') && file !== name).map((file) => ({ file, path: join(dir, file) })))
+            .map(({ file }) => file).sort()
+          const candidates = files.slice(0, Math.max(0, files.length - 19)).map(file => ({ path: join(dir, file) }))
+          plans.push({ dir, publishedPath: join(dir, name), candidates })
+        } catch (error) { historyWarning = true; logLine('backup', `تعذّر فحص تدوير النسخ في ${dir}: ${(error as Error).message}`); break }
+      }
+      if (!historyWarning) {
+        const history = inspectPruningPlans(plans, deviceEncryptionKey)
+        if (!history.ok) { historyWarning = true; logLine('backup', history.message) }
+      }
+      if (!historyWarning) for (const { dir, candidates } of plans) {
+        try { for (const old of candidates) unlinkSync(old.path) }
+        catch (error) { logLine('backup', `تعذّر تدوير النسخ في ${dir}: ${(error as Error).message}`) }
+      }
     }
-    if (!historyWarning) for (const { dir, candidates } of plans) {
-      try { for (const old of candidates) unlinkSync(old.path) }
-      catch (error) { logLine('backup', `تعذّر تدوير النسخ في ${dir}: ${(error as Error).message}`) }
+    // فشل أحد المكانين لا يؤجل إعادة المحاولة يوماً كاملاً.
+    if (tag === 'auto' && mayPruneBackupBatch(written.length, targets.length, degraded)) {
+      const cfg = readDbLocation()
+      writeDbLocation({ ...cfg, lastFileBackupAt: new Date().toISOString() })
     }
-  }
-  // فشل أحد المكانين لا يؤجل إعادة المحاولة يوماً كاملاً.
-  if (tag === 'auto' && mayPruneBackupBatch(written.length, targets.length, degraded)) {
-    const cfg = readDbLocation()
-    writeDbLocation({ ...cfg, lastFileBackupAt: new Date().toISOString() })
-  }
-  if (degraded) throw new Error(`حُفظت نسخة خام للمراجعة في: ${reviewPaths.join('، ')}. تعذر تأكيد اتساق أدلة اليومية؛ لم تُحذف النسخ الأقدم. لا تعتمد النسخة قبل مراجعتها، فهي تحتوي بياناتك المحلية.`)
-  if (historyWarning) throw new Error('حُفظت النسخ الجديدة، لكن تعذر إثبات حفظ أدلة إحدى النسخ القديمة؛ لم يُحذف أي ملف قديم. راجع مساحة التخزين وسجل النسخ.')
-  return written
+    if (degraded) throw new Error(`حُفظت نسخة خام للمراجعة في: ${reviewPaths.join('، ')}. تعذر تأكيد اتساق أدلة اليومية؛ لم تُحذف النسخ الأقدم. لا تعتمد النسخة قبل مراجعتها، فهي تحتوي بياناتك المحلية.`)
+    if (historyWarning) throw new Error('حُفظت النسخ الجديدة، لكن تعذر إثبات حفظ أدلة إحدى النسخ القديمة؛ لم يُحذف أي ملف قديم. راجع مساحة التخزين وسجل النسخ.')
+    return written
+  })
 }
 
 /* ── v1.0.9: درع البيانات — فحص سلامة عند الإقلاع واسترداد تلقائي من أحدث نسخة سليمة ──
@@ -1256,35 +1265,34 @@ function pruneGeneration(kind: RotationKind, publishedPath: string): void {
   }
 }
 
-const backupRotations = new BackupCancellationGroup()
 async function rotateBackups(target: ShopsysDatabase | null = database, parentSignal?: AbortSignal): Promise<void> {
   if (!target || (shuttingDown && !parentSignal)) return
-  return backupRotations.run(parentSignal, async (signal) => {
-  const stamp = new Date().toISOString().replace(/[:.]/g, '-')
-  for (const kind of Object.keys(ROTATION) as RotationKind[]) {
-    if (signal?.aborted) return
-    const dest = join(app.getPath('userData'), 'backups', kind, `${kind}-${stamp}-${randomUUID()}.db`)
-    const lastKey = `backup_last_${kind}`
-    try {
-      /* داخل try: فشل المجلد (قرص ممتلئ/صلاحيات) لا يُسقط الإقلاع (بلاغ: فجوات الإقلاع) */
-      mkdirSync(join(app.getPath('userData'), 'backups', kind), { recursive: true })
-      const last = target.getMeta(lastKey)
-      const lastMs = last ? Date.parse(last) : 0
-      if (Date.now() - lastMs < ROTATION[kind].ms) continue
-      const result = await createRetentionCheckedBackup(dest, review => copyOpenDatabaseSafely(target.raw, review), signal)
+  return backupJobs.run(parentSignal, async (signal) => {
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-')
+    for (const kind of Object.keys(ROTATION) as RotationKind[]) {
       if (signal?.aborted) return
-      if (!result.ok) {
-        logLine('backup', `حُفظت نسخة ${kind} خام للمراجعة ${result.path} لكن ${result.message} — لم تُحذف النسخ الأقدم`)
-        continue
+      const dest = join(app.getPath('userData'), 'backups', kind, `${kind}-${stamp}-${randomUUID()}.db`)
+      const lastKey = `backup_last_${kind}`
+      try {
+        /* داخل try: فشل المجلد (قرص ممتلئ/صلاحيات) لا يُسقط الإقلاع (بلاغ: فجوات الإقلاع) */
+        mkdirSync(join(app.getPath('userData'), 'backups', kind), { recursive: true })
+        const last = target.getMeta(lastKey)
+        const lastMs = last ? Date.parse(last) : 0
+        if (Date.now() - lastMs < ROTATION[kind].ms) continue
+        const result = await createRetentionCheckedBackup(dest, review => copyOpenDatabaseSafely(target.raw, review), signal)
+        if (signal?.aborted) return
+        if (!result.ok) {
+          logLine('backup', `حُفظت نسخة ${kind} خام للمراجعة ${result.path} لكن ${result.message} — لم تُحذف النسخ الأقدم`)
+          continue
+        }
+        // لا تؤجل محاولة لاحقة إذا لم تُنشر نسخة سليمة.
+        target.setMeta(lastKey, new Date().toISOString())
+        pruneGeneration(kind, dest)
+      } catch (error) {
+        if (signal?.aborted) return
+        logLine('backup', `تعذّرت النسخة ${kind}: ${(error as Error).message}`)
       }
-      // لا تؤجل محاولة لاحقة إذا لم تُنشر نسخة سليمة.
-      target.setMeta(lastKey, new Date().toISOString())
-      pruneGeneration(kind, dest)
-    } catch (error) {
-      if (signal?.aborted) return
-      logLine('backup', `تعذّرت النسخة ${kind}: ${(error as Error).message}`)
     }
-  }
   })
 }
 
@@ -2006,8 +2014,8 @@ let shutdownWork: Promise<void> | null = null
 function shutdownApplication(update: boolean): Promise<void> {
   if (shutdownWork) return shutdownWork
   shuttingDown = true
-  // أوقف نشر/تقليم النسخ الدوارة التي بدأت قبل الإغلاق، ومنها مهمة المؤقت.
-  backupRotations.cancelAll()
+  // أوقف نشر/تقليم النسخ الجارية (الدوارة واليدوية والتلقائية) قبل الإغلاق.
+  backupJobs.cancelAll()
   mainWindow?.setEnabled(false)
   shutdownWork = (async () => {
     const closing = database

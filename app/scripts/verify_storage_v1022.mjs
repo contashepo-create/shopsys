@@ -27,6 +27,8 @@ check('النسخ الساعية تُكتب في المكان الافتراضي
 check('rotateBackups يستقبل القاعدة صراحة', /async function rotateBackups\(target: ShopsysDatabase \| null = database, parentSignal\?: AbortSignal\)/.test(main))
 check('before-quit يمرّر القاعدة وإشارة إلغاء تعاوني للنسخة', /backup: \(signal\) => rotateBackups\(closing, signal\)/.test(main) && !/void rotateBackups\(\)\s*\n\s*\.catch/.test(main))
 check('النسخة الخام غير المثبتة لا تؤجل المحاولة التالية', /if \(!result\.ok\) \{[\s\S]*?continue\s*\}[\s\S]{0,180}target\.setMeta\(lastKey/.test(main))
+const fileBackupBody = main.slice(main.indexOf('async function backupDatabaseFile('), main.indexOf('/* ── v1.0.9:', main.indexOf('async function backupDatabaseFile(')))
+check('النسخ اليدوية والتلقائية تتوقف تعاونياً قبل النشر أو التقليم عند الإغلاق', /backupJobs\.run\(undefined, async signal/.test(fileBackupBody) && /createRetentionCheckedBackup\([\s\S]*?, signal\)/.test(fileBackupBody) && /signal\.throwIfAborted\(\)[\s\S]*?افحص خطتي/.test(fileBackupBody) && /backupJobs\.cancelAll\(\)/.test(main))
 check('نسخة قبل التحديث تُؤخذ فور اكتمال التنزيل', /state\.status === 'downloaded'[\s\S]{0,400}backupBeforeUpdate\(state\.version\)/.test(main))
 check('نسخة ما قبل التحديث في backups/pre-update', /join\(app\.getPath\('userData'\), 'backups', 'pre-update'\)/.test(main))
 check('التثبيت ينتظر نسخة ما قبل التحديث ويرفض بلا نسخة', /await installSilentUpdate/.test(main) && /if \(!backed\) throw new Error\('تعذّرت النسخة الاحتياطية قبل التحديث/.test(main))
