@@ -79,6 +79,7 @@
     "@electron/asar": "^4.3.4",
     "temp": {
       "rimraf": "^6.1.4"
-    }
+    },
+    "plist": "6.0.1"
   }
 }

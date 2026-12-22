@@ -42,6 +42,9 @@ jobs:
         # overrides and upstream removal plan in docs/معالجة-تبعيات-البناء.md.
         run: npm audit
 
+      - name: Windows packager dependency compatibility
+        run: npx vitest run tests/plist_builder_compat.test.ts --maxWorkers=1
+
       - name: TypeScript and production build
         run: npm run build
 
@@ -83,7 +86,7 @@ jobs:
           cache-dependency-path: app/package-lock.json
       - run: npm ci
       - name: Real SQLite, WAL, directory replacement and updater arguments
-        run: npx vitest run tests/daily_worker_sqlite_persistence.test.ts tests/first_run_real_wizard_sqlite.test.tsx tests/first_run_persistence.test.ts tests/database_move_recovery.test.ts tests/database_update_safety.test.ts tests/desktop_storage.test.ts tests/db_location_update_v1022.test.ts tests/db_recovery_v1022.test.ts tests/desktop_shutdown.test.ts tests/release_pipeline.test.ts
+        run: npx vitest run tests/daily_worker_sqlite_persistence.test.ts tests/first_run_real_wizard_sqlite.test.tsx tests/first_run_persistence.test.ts tests/database_move_recovery.test.ts tests/database_update_safety.test.ts tests/desktop_storage.test.ts tests/db_location_update_v1022.test.ts tests/db_recovery_v1022.test.ts tests/desktop_shutdown.test.ts tests/release_pipeline.test.ts tests/plist_builder_compat.test.ts
       - name: Runtime wiring guard
         run: node --experimental-strip-types scripts/verify_database_update_safety.mjs
       - name: Real Electron satellite close handshake on Windows
