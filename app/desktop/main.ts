@@ -40,7 +40,7 @@ import { freshStartCutoffAt, freshStartEligibleFilesAt, isCurrentFreshStartDataA
 import { probeSnapshotKey } from './snapshotKeyProbe.ts'
 import { DESKTOP_APP_NAME, preserveCurrentUserData, selectRuntimeUserData } from './runtimeData.ts'
 import { moveDatabaseWithRecovery } from './databaseMove.ts'
-import { installSilentUpdate, withDeadline, requestSilentInstall, assertDownloadedInstaller, observeUpdateCheck, decideManualCheck, UPDATE_CHECK_INTERVAL_MS, updateCheckRetryDelay } from './updateLifecycle.ts'
+import { installSilentUpdate, withDeadline, withAbortDeadline, requestSilentInstall, assertDownloadedInstaller, observeUpdateCheck, decideManualCheck, UPDATE_CHECK_INTERVAL_MS, updateCheckRetryDelay } from './updateLifecycle.ts'
 import { CHROMIUM_ERR_ABORTED, MAIN_FRAME_ABORT_RETRY_LIMIT, classifyMainFrameLoadFailure, type MainFrameLoadState } from './mainLoad.ts'
 import { readSupportMainLog } from './supportDiagnostic.ts'
 import {
@@ -1299,26 +1299,30 @@ async function rotateBackups(target: ShopsysDatabase | null = database, parentSi
 /** v1.0.22: نسخة قبل التحديث — مستقلة عن الجداول الزمنية، تُؤخذ فور اكتمال تنزيل التحديث */
 let preUpdateBackup: Promise<string | null> | null = null
 
-async function backupBeforeUpdate(version: string): Promise<string | null> {
-  if (!database) return null
-  const dir = join(app.getPath('userData'), 'backups', 'pre-update')
-  mkdirSync(dir, { recursive: true })
-  const stamp = new Date().toISOString().replace(/[:.]/g, '-')
-  const dest = join(dir, `pre-update-${version}-${stamp}-${randomUUID()}.db`)
-  const result = await createRetentionCheckedBackup(dest, review => copyOpenDatabaseSafely(database!.raw, review))
-  if (!result.ok) throw new Error(`حُفظت نسخة خام قبل التحديث للمراجعة في ${result.path}، لكن ${result.message}؛ لم تُحذف النسخ الأقدم ولم يبدأ التحديث`)
-  const files = readdirSync(dir).filter((f) => f.endsWith('.db')).map((f) => ({
-    path: join(dir, f), mtimeMs: statSync(join(dir, f)).mtimeMs,
-  }))
-  const currentFiles = freshStartEligibleFilesAt(userDataDir(), files)
-  const candidates = backupsToPrune(currentFiles, PRE_UPDATE_KEEP, dest)
-  const history = inspectPrunableHistories(candidates, dest, deviceEncryptionKey)
-  if (history.ok) for (const old of candidates) {
-    try { unlinkSync(old.path) } catch { /* مشغول — الجولة القادمة */ }
-  }
-  else logLine('backup', history.message)
-  logLine('backup', `نسخة قبل التحديث إلى ${version}: ${dest}`)
-  return dest
+async function backupBeforeUpdate(version: string, parentSignal?: AbortSignal): Promise<string | null> {
+  const target = database
+  if (!target || (shuttingDown && !parentSignal)) return null
+  return backupJobs.run(parentSignal, async signal => {
+    const dir = join(app.getPath('userData'), 'backups', 'pre-update')
+    mkdirSync(dir, { recursive: true })
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-')
+    const dest = join(dir, `pre-update-${version}-${stamp}-${randomUUID()}.db`)
+    const result = await createRetentionCheckedBackup(dest, review => copyOpenDatabaseSafely(target.raw, review), signal)
+    signal.throwIfAborted()
+    if (!result.ok) throw new Error(`حُفظت نسخة خام قبل التحديث للمراجعة في ${result.path}، لكن ${result.message}؛ لم تُحذف النسخ الأقدم ولم يبدأ التحديث`)
+    const files = readdirSync(dir).filter((f) => f.endsWith('.db')).map((f) => ({
+      path: join(dir, f), mtimeMs: statSync(join(dir, f)).mtimeMs,
+    }))
+    const currentFiles = freshStartEligibleFilesAt(userDataDir(), files)
+    const candidates = backupsToPrune(currentFiles, PRE_UPDATE_KEEP, dest)
+    const history = inspectPrunableHistories(candidates, dest, deviceEncryptionKey)
+    if (history.ok) for (const old of candidates) {
+      try { unlinkSync(old.path) } catch { /* مشغول — الجولة القادمة */ }
+    }
+    else logLine('backup', history.message)
+    logLine('backup', `نسخة قبل التحديث إلى ${version}: ${dest}`)
+    return dest
+  })
 }
 
 /* ── IPC ── */
@@ -2024,6 +2028,9 @@ function shutdownApplication(update: boolean): Promise<void> {
       await installSilentUpdate({
         flush: flushRenderer,
         protect: async () => {
+          // النسخ الملغاة قد تبقى داخل SQLite حتى يعود النسخ الأصلي؛ لا نبدأ
+          // المثبّت أو نغلق الاتصال حتى تنتهي، ولو تطلّب ذلك إلغاء التحديث.
+          await withAbortDeadline(signal => backupJobs.waitForIdle(signal), 30_000, 'لم تنتهِ عمليات النسخ السابقة — لم يُثبَّت التحديث')
           if (!activeDatabasePath) throw new Error('تعذّر معرفة مسار قاعدة التشغيل')
           // حماية المسار تمت قبل فتح SQLite؛ لا نحرّك المؤشر تحت اتصال حي. نتحقق هنا
           // بعد flush من أن الاتصال الحي ما زال يشير إلى الملف المحمي خارج مجلد التثبيت.
@@ -2038,7 +2045,7 @@ function shutdownApplication(update: boolean): Promise<void> {
         backup: async () => {
           if (preUpdateBackup) await withDeadline(preUpdateBackup, 30_000, 'لم تنتهِ نسخة ما قبل التحديث — لم يُثبَّت التحديث')
           // نسخة حديثة بعد تفريغ طوابير الواجهة، لا نسخة وقت التنزيل فقط.
-          const backed = await withDeadline(backupBeforeUpdate(downloadedUpdateVersion!), 30_000, 'تجاوزت النسخة قبل التحديث مهلة الانتظار — لم يُثبَّت التحديث')
+          const backed = await withAbortDeadline(signal => backupBeforeUpdate(downloadedUpdateVersion!, signal), 30_000, 'تجاوزت النسخة قبل التحديث مهلة الانتظار — لم يُثبَّت التحديث')
           if (!backed) throw new Error('تعذّرت النسخة الاحتياطية قبل التحديث — لم يُثبَّت التحديث')
         },
         close: () => { closing.close(); database = null; if (backupTimer) clearInterval(backupTimer) },
@@ -2052,8 +2059,18 @@ function shutdownApplication(update: boolean): Promise<void> {
     } else {
       await flushRenderer()
       await gracefulShutdown({
-        backup: (signal) => rotateBackups(closing, signal),
-        closeDb: () => { closing.close(); database = null; if (backupTimer) clearInterval(backupTimer) },
+        backup: async (signal) => {
+          await backupJobs.waitForIdle(signal)
+          await rotateBackups(closing, signal)
+        },
+        closeDb: () => {
+          // الإغلاق يجب أن ينتهي حتى لو علقت النسخة الأصلية؛ لا نغلق اتصالاً
+          // تستخدمه عملية نسخ حيّة، بل نترك النظام يغلقه عند خروج العملية.
+          if (backupJobs.hasActive) logLine('shutdown', 'نسخة سابقة لم تنتهِ — يُترك الاتصال للنظام عند الخروج')
+          else closing.close()
+          database = null
+          if (backupTimer) clearInterval(backupTimer)
+        },
         exit: (code) => app.exit(code), log: logLine, timeoutMs: 8_000,
       })
     }

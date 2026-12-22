@@ -25,7 +25,7 @@ const check = (name, cond) => {
 check('النسخ الساعية: 24 نسخة كل ساعة (يوم واحد) — من storagePolicy', /hourly:\s*\{\s*keep:\s*24,\s*ms:\s*60 \* 60 \* 1000\s*\}/.test(read('desktop/storagePolicy.ts')))
 check('النسخ الساعية تُكتب في المكان الافتراضي userData/backups دائماً', /join\(app\.getPath\('userData'\), 'backups', kind\)/.test(main))
 check('rotateBackups يستقبل القاعدة صراحة', /async function rotateBackups\(target: ShopsysDatabase \| null = database, parentSignal\?: AbortSignal\)/.test(main))
-check('before-quit يمرّر القاعدة وإشارة إلغاء تعاوني للنسخة', /backup: \(signal\) => rotateBackups\(closing, signal\)/.test(main) && !/void rotateBackups\(\)\s*\n\s*\.catch/.test(main))
+check('before-quit يمرّر القاعدة وإشارة إلغاء تعاوني للنسخة', /backup: async \(signal\) => \{[\s\S]{0,100}backupJobs\.waitForIdle\(signal\)[\s\S]{0,100}rotateBackups\(closing, signal\)/.test(main) && !/void rotateBackups\(\)\s*\n\s*\.catch/.test(main))
 check('النسخة الخام غير المثبتة لا تؤجل المحاولة التالية', /if \(!result\.ok\) \{[\s\S]*?continue\s*\}[\s\S]{0,180}target\.setMeta\(lastKey/.test(main))
 const fileBackupBody = main.slice(main.indexOf('async function backupDatabaseFile('), main.indexOf('/* ── v1.0.9:', main.indexOf('async function backupDatabaseFile(')))
 check('النسخ اليدوية والتلقائية تتوقف تعاونياً قبل النشر أو التقليم عند الإغلاق', /backupJobs\.run\(undefined, async signal/.test(fileBackupBody) && /createRetentionCheckedBackup\([\s\S]*?, signal\)/.test(fileBackupBody) && /signal\.throwIfAborted\(\)[\s\S]*?افحص خطتي/.test(fileBackupBody) && /backupJobs\.cancelAll\(\)/.test(main))
@@ -69,7 +69,7 @@ check('شاشة البدء تظهر قبل فحص المفتاح وفتح الق
 check('النسخ الدوّارة ساعية فقط (يوم واحد) — لا يومي ولا أسبوعي', /ROTATION = \{\s*hourly: \{ keep: 24/.test(read('desktop/storagePolicy.ts')) && !/daily: \{ keep|weekly: \{ keep/.test(read('desktop/storagePolicy.ts')) && !/'daily'|'weekly'/.test(main))
 check('شاشة البدء تُظهر تقدّماً فعلياً (نسبة + خطوة) ومهلة أمان', /setSplashProgress\(40, 'فتح قاعدة البيانات/.test(main) && /setTimeout\(\(\) => \{\s*closeSplash\(\)[\s\S]{0,200}?\}, 20_000\)/.test(main))
 check('رسالة التحديث تظهر مرة واحدة بعد تغيّر الإصدار (last-run.json)', /writeLastRunVersion\(\)/.test(main) && /last-run\.json/.test(main))
-check('يجهّز نسخة عند اكتمال التنزيل ويأخذ نسخة جديدة بعد flush قبل التثبيت', /state\.status === 'downloaded'[\s\S]{0,400}backupBeforeUpdate\(state\.version\)/.test(main) && /flush: flushRenderer/.test(main) && /backupBeforeUpdate\(downloadedUpdateVersion!\)/.test(main))
+check('يجهّز نسخة عند اكتمال التنزيل ويأخذ نسخة جديدة بعد flush قبل التثبيت', /state\.status === 'downloaded'[\s\S]{0,400}backupBeforeUpdate\(state\.version\)/.test(main) && /flush: flushRenderer/.test(main) && /backupBeforeUpdate\(downloadedUpdateVersion!, signal\)/.test(main))
 check('واجهة التحديث اليدوي تشرح النسخة الاحتياطية قبل التثبيت', /تُؤخذ نسخة احتياطية قبل التثبيت/.test(read('src/ui/components/DesktopUpdater.tsx')))
 check('الحوار لا يدّعي تراجعاً تلقائياً', !/تراجع تلقائي واستعادة/.test(about))
 

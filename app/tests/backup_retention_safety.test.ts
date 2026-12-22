@@ -168,3 +168,20 @@ it('إلغاء كل النسخ الدوارة الجارية يمنع نشرها
   expect(readdirSync(dir).filter(name=>name.endsWith('.review'))).toHaveLength(2)
  } finally {if(db.raw.open) db.close();rmSync(dir,{recursive:true,force:true})}
 })
+
+it('مهلة النسخة قبل التحديث لا تنشر النسخة المتأخرة وتحفظ التاريخ والاتصال',async()=>{
+ const {createRetentionCheckedBackup}=await import('../desktop/backupRetentionSafety.ts')
+ const {withAbortDeadline}=await import('../desktop/updateLifecycle.ts')
+ const {dir,db}=await fixture(),old=join(dir,'old.db'),next=join(dir,'update.db')
+ let finish:(()=>void)|undefined,late:Promise<unknown>|undefined
+ try {
+  await copyOpenDatabaseSafely(db.raw,old)
+  await expect(withAbortDeadline(signal=>{
+   late=createRetentionCheckedBackup(next,async review=>{await copyOpenDatabaseSafely(db.raw,review);await new Promise<void>(resolve=>{finish=resolve})},signal)
+   return late
+  },30,'مهلة نسخة التحديث')).rejects.toThrow(/مهلة نسخة التحديث/)
+  expect(finish).toBeDefined();finish!();await expect(late).rejects.toThrow()
+  expect(existsSync(old)).toBe(true);expect(existsSync(next)).toBe(false);expect(db.getSnapshot('shopsys-data').payloadJson).toBe(payload)
+  expect(readdirSync(dir).some(x=>x.startsWith('update.db.')&&x.endsWith('.review'))).toBe(true)
+ } finally {db.close();rmSync(dir,{recursive:true,force:true})}
+})

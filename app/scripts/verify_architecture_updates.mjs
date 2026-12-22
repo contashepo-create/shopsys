@@ -98,7 +98,7 @@ ok(desktopMain.includes('autoUpdater.autoDownload = true') && desktopMain.includ
 ok(desktopMain.includes('scheduleUpdateRetry(autoUpdater)') && desktopMain.includes('UPDATE_CHECK_INTERVAL_MS') && desktopMain.includes('updateCheckInFlight'), 'إعادة فحص التحديث بصمت بعد أخطاء الشبكة وبفاصل دوري مع منع التداخل')
 ok(desktopPreload.includes('shopsysUpdater') && /ipcMain\.handle\('updater:state'/.test(desktopMain) && /ipcMain\.handle\('updater:check'/.test(desktopMain), 'جسر IPC لحالة وفحص التحديث متاح للواجهة')
 ok(desktopMain.includes('checkUpdatesManually') && desktopMain.includes('decideManualCheck') && desktopMain.includes('scheduleUpdateCheck(autoUpdater, UPDATE_CHECK_INTERVAL_MS)'), 'الفحص اليدوي يبدأ فحصاً فورياً فوق نفس المحرك ولا يلغي الفحص الدوري')
-ok(desktopMain.includes('installSilentUpdate') && desktopMain.includes('flush: flushRenderer') && desktopMain.includes('backupBeforeUpdate(downloadedUpdateVersion!)') && desktopMain.includes('requestSilentInstall(autoUpdater)'), 'الإغلاق يفرغ الواجهة ويحمي/ينسخ القاعدة ثم يثبت ويعيد التشغيل بصمت')
+ok(desktopMain.includes('installSilentUpdate') && desktopMain.includes('flush: flushRenderer') && desktopMain.includes('backupBeforeUpdate(downloadedUpdateVersion!, signal)') && desktopMain.includes('requestSilentInstall(autoUpdater)'), 'الإغلاق يفرغ الواجهة ويحمي/ينسخ القاعدة ثم يثبت ويعيد التشغيل بصمت')
 
 console.log(`\nPASS=${PASS} FAIL=${FAIL}`)
 if (FAIL > 0) process.exit(1)

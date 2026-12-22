@@ -40,7 +40,7 @@ check('التنزيل التلقائي في الخلفية لم يتغير', mai
 check('الفحص اليدوي لا يلغي المؤقّت الدوري بل يعيد جدولته', main.includes('checkUpdatesManually') && main.includes('decideManualCheck') && /checkUpdatesManually[\s\S]{0,3000}scheduleUpdateCheck\(autoUpdater, UPDATE_CHECK_INTERVAL_MS\)/.test(main))
 
 console.log('— ④ التحديث الصامت عند الإغلاق كما هو —')
-check('مسار التثبيت الصامت لم يتغير', main.includes('installSilentUpdate') && main.includes('flush: flushRenderer') && main.includes('backupBeforeUpdate(downloadedUpdateVersion!)') && main.includes('requestSilentInstall(autoUpdater)'))
+check('مسار التثبيت الصامت لم يتغير', main.includes('installSilentUpdate') && main.includes('flush: flushRenderer') && main.includes('backupBeforeUpdate(downloadedUpdateVersion!, signal)') && main.includes('requestSilentInstall(autoUpdater)'))
 check('التثبيت لا يعتمد على quit مع app.exit', main.includes('autoUpdater.autoInstallOnAppQuit = false'))
 const order = ['await deps.flush()', 'await deps.protect()', 'await deps.backup()', 'deps.close()', 'await deps.install()', 'deps.exit()'].map((step) => lifecycle.indexOf(step))
 check('ترتيب الحُرّاس محفوظ: flush ثم protect ثم backup ثم close ثم install ثم exit', order.every((position, index) => position >= 0 && (index === 0 || position > order[index - 1])))
