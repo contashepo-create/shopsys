@@ -344,7 +344,18 @@ export class ShopsysDatabase {
       const receipt = this.db.prepare('SELECT request_hash, result_json FROM snapshot_pair_receipts WHERE idempotency_key = ?').get(input.idempotencyKey) as { request_hash: string; result_json: string } | undefined
       if (receipt) {
         if (receipt.request_hash !== digest) throw new Error('مفتاح معاملة اللقطتين لا يطابق الطلب السابق')
-        return { results: JSON.parse(receipt.result_json) as { storeName: string; revision: number; updatedAt: string }[], replayed: true }
+        let results: unknown
+        try { results = JSON.parse(receipt.result_json) as unknown } catch { throw new Error('إيصال معاملة اللقطتين غير صالح — راجع البيانات') }
+        if (!Array.isArray(results) || results.length !== snapshots.length) throw new Error('إيصال معاملة اللقطتين غير صالح — راجع البيانات')
+        for (const [index, snapshot] of snapshots.entries()) {
+          const result: unknown = results[index]
+          if (!result || typeof result !== 'object' || Array.isArray(result)) throw new Error('إيصال معاملة اللقطتين غير صالح — راجع البيانات')
+          const saved = result as Record<string, unknown>
+          if (saved.storeName !== snapshot.storeName || saved.revision !== snapshot.expectedRevision + 1 || typeof saved.updatedAt !== 'string') throw new Error('إيصال معاملة اللقطتين غير صالح — راجع البيانات')
+          const current = this.getSnapshot(snapshot.storeName)
+          if (current.revision !== saved.revision || current.payloadJson !== snapshot.payloadJson || current.updatedAt !== saved.updatedAt) throw new Error('تعارض إعادة معاملة اللقطتين: تغيرت إحدى اللقطتين بعد الحفظ — راجع البيانات')
+        }
+        return { results: results as { storeName: string; revision: number; updatedAt: string }[], replayed: true }
       }
       // الجداول لا تحمل اسم المخزن: مجموعة تختفي من إحدى اللقطتين قد توسم
       // صفوف الأخرى كمحذوفة. افحص القديم والجديد للطرفين داخل المعاملة.
