@@ -150,3 +150,21 @@ it('مهلة الإغلاق تمنع نشر نسخة تأخر اكتمالها �
     expect(readdirSync(dir).some(name=>name.startsWith('late.db.') && name.endsWith('.review'))).toBe(true)
   } finally {if(db.raw.open) db.close();rmSync(dir,{recursive:true,force:true})}
 })
+
+it('إلغاء كل النسخ الدوارة الجارية يمنع نشرها بعد الإغلاق ويحفظ الملفات القديمة', async () => {
+ const { createRetentionCheckedBackup } = await import('../desktop/backupRetentionSafety.ts')
+ const { BackupCancellationGroup } = await import('../desktop/backupCancellationGroup.ts')
+ const { copyFileSync } = await import('node:fs')
+ const {dir,db}=await fixture(),seed=join(dir,'previous.db'),group=new BackupCancellationGroup(),resolvers:(()=>void)[]=[]
+ try {
+  await copyOpenDatabaseSafely(db.raw,seed)
+  const paths=[join(dir,'first.db'),join(dir,'second.db')]
+  const work=paths.map(path=>group.run(undefined,signal=>createRetentionCheckedBackup(path,async review=>{
+   copyFileSync(seed,review);await new Promise<void>(resolve=>resolvers.push(resolve))
+  },signal)))
+  expect(resolvers).toHaveLength(2);group.cancelAll();db.close();resolvers.forEach(resolve=>resolve())
+  const results=await Promise.allSettled(work);expect(results.map(result=>result.status)).toEqual(['rejected','rejected'])
+  expect(paths.every(path=>!existsSync(path))).toBe(true);expect(existsSync(seed)).toBe(true)
+  expect(readdirSync(dir).filter(name=>name.endsWith('.review'))).toHaveLength(2)
+ } finally {if(db.raw.open) db.close();rmSync(dir,{recursive:true,force:true})}
+})

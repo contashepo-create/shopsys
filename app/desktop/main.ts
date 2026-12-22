@@ -35,6 +35,7 @@ import { assertBackupRestoreHistory, assertFileRestoreHistory } from './fileRest
 import { gracefulShutdown } from './shutdown.ts'
 import { isUnsafeDatabaseLocation, protectDatabaseAt, recoverMissingDatabaseAt, recoveryBackupDirs, rememberDatabaseIdentity, assertSafeUpdateLocation, changedDrivePaths, copyDatabaseSafely, copyOpenDatabaseSafely } from './databaseSafety.ts'
 import { createRetentionCheckedBackup, backupsToPrune, mayPruneBackupBatch, inspectPrunableHistories, inspectPruningPlans } from './backupRetentionSafety.ts'
+import { BackupCancellationGroup } from './backupCancellationGroup.ts'
 import { freshStartCutoffAt, freshStartEligibleFilesAt, isCurrentFreshStartDataAt, readFreshStartMarkerAt, startFreshDatabaseAt, startFreshWithoutDatabaseAt } from './freshStart.ts'
 import { probeSnapshotKey } from './snapshotKeyProbe.ts'
 import { DESKTOP_APP_NAME, preserveCurrentUserData, selectRuntimeUserData } from './runtimeData.ts'
@@ -1255,8 +1256,10 @@ function pruneGeneration(kind: RotationKind, publishedPath: string): void {
   }
 }
 
-async function rotateBackups(target: ShopsysDatabase | null = database, signal?: AbortSignal): Promise<void> {
-  if (!target) return
+const backupRotations = new BackupCancellationGroup()
+async function rotateBackups(target: ShopsysDatabase | null = database, parentSignal?: AbortSignal): Promise<void> {
+  if (!target || (shuttingDown && !parentSignal)) return
+  return backupRotations.run(parentSignal, async (signal) => {
   const stamp = new Date().toISOString().replace(/[:.]/g, '-')
   for (const kind of Object.keys(ROTATION) as RotationKind[]) {
     if (signal?.aborted) return
@@ -1282,6 +1285,7 @@ async function rotateBackups(target: ShopsysDatabase | null = database, signal?:
       logLine('backup', `تعذّرت النسخة ${kind}: ${(error as Error).message}`)
     }
   }
+  })
 }
 
 /** v1.0.22: نسخة قبل التحديث — مستقلة عن الجداول الزمنية، تُؤخذ فور اكتمال تنزيل التحديث */
@@ -2002,6 +2006,8 @@ let shutdownWork: Promise<void> | null = null
 function shutdownApplication(update: boolean): Promise<void> {
   if (shutdownWork) return shutdownWork
   shuttingDown = true
+  // أوقف نشر/تقليم النسخ الدوارة التي بدأت قبل الإغلاق، ومنها مهمة المؤقت.
+  backupRotations.cancelAll()
   mainWindow?.setEnabled(false)
   shutdownWork = (async () => {
     const closing = database
