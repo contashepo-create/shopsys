@@ -52,3 +52,10 @@ describe('gracefulShutdown — الإغلاق ينتهي دائماً', () => {
     expect(h.exit).toHaveBeenCalledWith(0)
   })
 })
+
+it('يبلّغ نسخة الإغلاق بإلغاء تعاوني عند المهلة قبل إغلاق الاتصال', async () => {
+ let signal: AbortSignal | undefined, abortedAtClose=false
+ const h=harness({backup: current=>{signal=current;return new Promise<void>(()=>{})},closeDb:()=>{abortedAtClose=signal?.aborted===true},timeoutMs:15})
+ await gracefulShutdown(h.deps)
+ expect(abortedAtClose).toBe(true);expect(h.exit).toHaveBeenCalledWith(0)
+})

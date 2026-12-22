@@ -124,3 +124,29 @@ it('لا تسمح الدفعة بحذف نسخ أي وجهة عند فشل ال�
   expect(mayPruneBackupBatch(0,0,false)).toBe(false)
   expect(mayPruneBackupBatch(3,2,false)).toBe(false)
 })
+
+it('مهلة الإغلاق تمنع نشر نسخة تأخر اكتمالها وتبقي الخام والنسخة السابقة', async () => {
+  const { createRetentionCheckedBackup } = await import('../desktop/backupRetentionSafety.ts')
+  const { gracefulShutdown } = await import('../desktop/shutdown.ts')
+  const { dir, db } = await fixture(), previous=join(dir,'previous.db'), dest=join(dir,'late.db')
+  let finishCopy: (()=>void) | undefined, backupTask: Promise<unknown> | undefined
+  try {
+    await copyOpenDatabaseSafely(db.raw,previous)
+    let closed=false, exited=false
+    await gracefulShutdown({
+      backup: signal => {
+        backupTask=createRetentionCheckedBackup(dest,async review=>{
+          await copyOpenDatabaseSafely(db.raw,review)
+          await new Promise<void>(resolve=>{finishCopy=resolve})
+        },signal)
+        return backupTask.then(()=>undefined)
+      },
+      closeDb:()=>{db.close();closed=true},exit:()=>{exited=true},log:()=>{},timeoutMs:30,
+    })
+    expect(closed).toBe(true);expect(exited).toBe(true);expect(finishCopy).toBeDefined()
+    finishCopy!()
+    await expect(backupTask).rejects.toThrow()
+    expect(existsSync(dest)).toBe(false);expect(existsSync(previous)).toBe(true)
+    expect(readdirSync(dir).some(name=>name.startsWith('late.db.') && name.endsWith('.review'))).toBe(true)
+  } finally {if(db.raw.open) db.close();rmSync(dir,{recursive:true,force:true})}
+})

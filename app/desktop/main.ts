@@ -1255,10 +1255,11 @@ function pruneGeneration(kind: RotationKind, publishedPath: string): void {
   }
 }
 
-async function rotateBackups(target: ShopsysDatabase | null = database): Promise<void> {
+async function rotateBackups(target: ShopsysDatabase | null = database, signal?: AbortSignal): Promise<void> {
   if (!target) return
   const stamp = new Date().toISOString().replace(/[:.]/g, '-')
   for (const kind of Object.keys(ROTATION) as RotationKind[]) {
+    if (signal?.aborted) return
     const dest = join(app.getPath('userData'), 'backups', kind, `${kind}-${stamp}-${randomUUID()}.db`)
     const lastKey = `backup_last_${kind}`
     try {
@@ -1267,14 +1268,17 @@ async function rotateBackups(target: ShopsysDatabase | null = database): Promise
       const last = target.getMeta(lastKey)
       const lastMs = last ? Date.parse(last) : 0
       if (Date.now() - lastMs < ROTATION[kind].ms) continue
-      const result = await createRetentionCheckedBackup(dest, review => copyOpenDatabaseSafely(target.raw, review))
-      target.setMeta(lastKey, new Date().toISOString())
+      const result = await createRetentionCheckedBackup(dest, review => copyOpenDatabaseSafely(target.raw, review), signal)
+      if (signal?.aborted) return
       if (!result.ok) {
         logLine('backup', `حُفظت نسخة ${kind} خام للمراجعة ${result.path} لكن ${result.message} — لم تُحذف النسخ الأقدم`)
         continue
       }
+      // لا تؤجل محاولة لاحقة إذا لم تُنشر نسخة سليمة.
+      target.setMeta(lastKey, new Date().toISOString())
       pruneGeneration(kind, dest)
     } catch (error) {
+      if (signal?.aborted) return
       logLine('backup', `تعذّرت النسخة ${kind}: ${(error as Error).message}`)
     }
   }
@@ -2034,7 +2038,7 @@ function shutdownApplication(update: boolean): Promise<void> {
     } else {
       await flushRenderer()
       await gracefulShutdown({
-        backup: () => rotateBackups(closing),
+        backup: (signal) => rotateBackups(closing, signal),
         closeDb: () => { closing.close(); database = null; if (backupTimer) clearInterval(backupTimer) },
         exit: (code) => app.exit(code), log: logLine, timeoutMs: 8_000,
       })

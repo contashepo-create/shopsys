@@ -9,7 +9,7 @@
 
 export interface ShutdownDeps {
   /** نسخة احتياطية قبل الإغلاق (قد تتعلّق — لذلك لها مهلة) */
-  backup: () => Promise<void>
+  backup: (signal: AbortSignal) => Promise<void>
   /** إغلاق اتصال القاعدة */
   closeDb: () => void
   /** إنهاء العملية فعلاً */
@@ -24,11 +24,12 @@ const errorText = (error: unknown): string => (error instanceof Error ? error.me
 
 export async function gracefulShutdown(deps: ShutdownDeps): Promise<void> {
   let timer: ReturnType<typeof setTimeout> | undefined
+  const cancellation = new AbortController()
   try {
     const timeout = new Promise<'timeout'>((resolve) => {
-      timer = setTimeout(() => resolve('timeout'), deps.timeoutMs)
+      timer = setTimeout(() => { cancellation.abort(); resolve('timeout') }, deps.timeoutMs)
     })
-    const backup = deps.backup().then(
+    const backup = deps.backup(cancellation.signal).then(
       () => 'done' as const,
       (error: unknown) => {
         deps.log('shutdown', `النسخة الاحتياطية عند الإغلاق فشلت: ${errorText(error)}`)

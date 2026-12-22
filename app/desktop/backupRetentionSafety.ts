@@ -40,9 +40,14 @@ export function backupsToPrune<T extends FileStamp>(files: readonly T[], keep: n
 export async function createRetentionCheckedBackup(
   destination: string,
   copy: (reviewPath: string) => Promise<void>,
+  signal?: AbortSignal,
 ): Promise<{ ok: boolean; path: string; message: string }> {
+  signal?.throwIfAborted()
   const reviewPath = `${destination}.${randomUUID()}.review`
   await copy(reviewPath)
+  // النسخ الأصلي قد لا يدعم الإلغاء؛ بعد مهلة الإغلاق نُبقي الخام
+  // للمراجعة ولا ننشره أو نسمح للمتصل بتدوير النسخ القديمة.
+  signal?.throwIfAborted()
   const health = inspectBackupForRetention(reviewPath)
   if (!health.ok) return { ...health, path: reviewPath }
   for (const suffix of ['', '-wal', '-shm', '-journal']) {
@@ -52,6 +57,7 @@ export async function createRetentionCheckedBackup(
     }
     throw new Error(`الوجهة أو ملفاتها موجودة — النسخة الخام محفوظة للمراجعة: ${reviewPath}`)
   }
+  signal?.throwIfAborted()
   try { linkSync(reviewPath, destination) } catch (error) {
     throw new Error(`تعذّر نشر النسخة حصرياً — النسخة الخام محفوظة للمراجعة: ${reviewPath}`, { cause: error })
   }
