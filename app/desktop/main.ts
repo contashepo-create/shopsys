@@ -613,7 +613,7 @@ async function backupDatabaseFile(tag: 'manual' | 'auto', database: ShopsysDatab
       writeDbLocation({ ...cfg, lastFileBackupAt: new Date().toISOString() })
     }
     if (degraded) throw new Error(`حُفظت نسخة خام للمراجعة في: ${reviewPaths.join('، ')}. تعذر تأكيد اتساق أدلة اليومية؛ لم تُحذف النسخ الأقدم. لا تعتمد النسخة قبل مراجعتها، فهي تحتوي بياناتك المحلية.`)
-    if (secondary.configuredUnavailable) throw new Error('موقع النسخة المخصص غير متاح أو غير آمن؛ استُخدم المكان الافتراضي مؤقتاً دون احتساب الدفعة ناجحة أو حذف النسخ القديمة. أوصل الموقع المخصص وتحقق من النسخ.')
+    if (secondary.configuredUnavailable) throw new Error('موقع النسخة المخصص غير متاح أو غير آمن؛ جرت محاولة النسخ للموقع البديل دون احتساب الدفعة ناجحة أو حذف النسخ القديمة. أوصل الموقع المخصص وتحقق من النسخ.')
     if (!distinctTargets && written.length) throw new Error('تعذر إثبات اختلاف مجلدي النسخ؛ حُفظت النسخة المتاحة ولم تُحذف النسخ الأقدم. اختر وجهتين مختلفتين واحتفظ بنسخة خارج الجهاز.')
     if (historyWarning) throw new Error('حُفظت النسخ الجديدة، لكن تعذر إثبات حفظ أدلة إحدى النسخ القديمة؛ لم يُحذف أي ملف قديم. راجع مساحة التخزين وسجل النسخ.')
     return written
