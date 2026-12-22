@@ -317,7 +317,8 @@ console.log('\n🏗️ T5: مقاولات — عرضان ← مشروع ← مو
 const winQ = st().addQuotation({ kind: 'tender', clientName: 'شركة التطوير العمراني', clientId: 9901, titleAr: 'تشطيب برج إداري', validUntil: '2026-12-31', lines: [{ descriptionAr: 'أعمال تشطيب', qty: 1, unitAr: 'مقطوعية', unitPriceMinor: 5_000_000 }], notes: '', winProbability: 70, bidBondMinor: 100_000 })
 const loseQ = st().addQuotation({ kind: 'quotation', clientName: 'عميل متردد', clientId: 9901, titleAr: 'ترميم فيلا', validUntil: '2026-10-01', lines: [{ descriptionAr: 'ترميم', qty: 1, unitAr: 'مقطوعية', unitPriceMinor: 900_000 }], notes: '' })
 st().setQuotationStatus(loseQ.id, 'submitted')
-st().setQuotationStatus(loseQ.id, 'lost')
+throws('الخسارة بلا سبب تُرفض (2026-12-06: سبب الخسارة إلزامي — يُغذّي تقرير الأسباب)', () => st().setQuotationStatus(loseQ.id, 'lost'))
+st().setQuotationStatus(loseQ.id, 'lost', { reason: 'price', note: 'أعلى من المنافس' })
 throws('قفزة draft→won تُرفض (دورة حالات مشروعة فقط)', () => { const q3 = st().addQuotation({ kind: 'quotation', clientName: 'ع', clientId: 9901, titleAr: 'ت', validUntil: '2026-12-31', lines: [{ descriptionAr: 'ب', qty: 1, unitAr: 'م', unitPriceMinor: 1000 }], notes: '' }); st().setQuotationStatus(q3.id, 'won') }, 'الانتقال')
 const journalBeforeQ = st().journal.length
 assert.equal(st().journal.length, journalBeforeQ, 'العروض لا تلمس الدفاتر')

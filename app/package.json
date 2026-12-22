@@ -2,7 +2,7 @@
   "name": "app",
   "private": true,
   "productName": "Tahakom",
-  "version": "1.0.68",
+  "version": "1.0.86",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -63,7 +63,7 @@
     "playwright": "^1.63.0",
     "tailwindcss": "^4.3.3",
     "typescript": "~6.0.2",
-    "vite": "^8.3.0",
+    "vite": "^8.3.8",
     "vitest": "^5.0.1",
     "yaml": "^2.9.1"
   },
@@ -71,9 +71,15 @@
   "description": "تَحَكَّم — نظام إدارة ومحاسبة متكامل للأنشطة (نسخة ويب + سطح المكتب SQLite)",
   "author": "م / محمد عبدة",
   "overrides": {
+    "semver": "7.8.6",
     "node-gyp": "git+https://github.com/nodejs/node-gyp.git#2fa51a3c4de3353195ff9f3bf37965365314110b",
     "tar": "8.0.5",
     "minimatch@^9.0.3": "11.0.10",
-    "minimatch@^10.2.5": "11.0.10"
+    "minimatch@^10.2.5": "11.0.10",
+    "@electron/asar": "^4.3.4",
+    "temp": {
+      "rimraf": "^6.1.4"
+    },
+    "plist": "6.0.1"
   }
 }

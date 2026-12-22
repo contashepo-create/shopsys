@@ -18,6 +18,9 @@ export interface PrintPreviewHandle {
   html: string
   /** فاتورة كبيرة (A4) بدل رول الكاشير */
   wide: boolean
+  /** غلاف تقرير موحد؛ إعداداته لا تُكتب إلى الفاتورة. */
+  settingsKind?: 'report'
+  reportKey?: string
   title?: string
   /**
    * إعادة بناء المعاينة بالإعدادات الحالية — closure يلتقط نموذج المستند
@@ -34,6 +37,8 @@ interface PrintPreviewState {
   scale: number
   rebuildError: boolean
   scope: string | null
+  /** يتغير عند كل مستند حتى لو لم يُغلق الحوار بين معاينتين. */
+  sessionId: number
   setScale: (scale: number) => void
   openPreview: (handle: PrintPreviewHandle) => void
   closePreview: () => void
@@ -49,8 +54,9 @@ export const usePrintPreview = create<PrintPreviewState>((set, get) => ({
   scale: 100,
   rebuildError: false,
   scope: null,
+  sessionId: 0,
   setScale: (scale) => set({ scale: Math.min(120, Math.max(40, Number.isFinite(scale) ? Math.round(scale) : 100)) }),
-  openPreview: (handle) => set({ open: true, handle, mini: false, scale: 100, rebuildError: false, scope: previewScope(useRawDataStore.getState()) }),
+  openPreview: (handle) => set(state => ({ open: true, handle, mini: false, scale: 100, rebuildError: false, scope: previewScope(useRawDataStore.getState()), sessionId: state.sessionId + 1 })),
   closePreview: () => set({ open: false, handle: null, mini: false, rebuildError: false, scope: null }),
   setMini: (mini) => set({ mini }),
   refresh: () => {

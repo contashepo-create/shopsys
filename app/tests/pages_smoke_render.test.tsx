@@ -35,6 +35,7 @@ import { FinancialComparisonReview } from '../src/ui/pages/FinancialComparisonRe
 import { ClinicPatientsPage } from '../src/ui/pages/ClinicPages.tsx'
 import { SalesInvoicesReportTab } from '../src/ui/pages/InvoiceReportsTabs.tsx'
 import { FxHistoryRepair } from '../src/ui/pages/FxHistoryRepair.tsx'
+import { IfrsProvisionsPage } from '../src/ui/pages/IfrsProvisionsPage.tsx'
 
 
 /**
@@ -119,6 +120,7 @@ const SCREENS: [string, () => ReactElement][] = [
     initialFrom="2026-01-01" initialTo="2026-12-31"
   />)],
   ['إصلاح تاريخ العملة', () => (<FxHistoryRepair bookCode="SAR" bookDecimals={2} />)],
+  ['IFRS 15/9 — المخصصات وتكاليف العقود', () => (<IfrsProvisionsPage />)],
 ]
 
 describe('دخان الشاشات: كل شاشة حرجة ترسم بلا انهيار', () => {

@@ -28,6 +28,10 @@ const SOURCE_LABELS: Record<string, string> = {
   sale_return: 'مرتجع مبيعات',
   purchase: 'فاتورة شراء',
   purchase_return: 'مرتجع شراء',
+  purchase_expense_reversal: 'تسوية مصروف شراء',
+  purchase_expense_cancel: 'إلغاء استحقاق مصروف',
+  client_advance: 'دفعة مقدمة من عميل',
+  client_advance_refund: 'رد دفعة مقدمة',
   receipt_voucher: 'سند قبض',
   payment_voucher: 'سند صرف',
   adjustment: 'تسوية',
@@ -377,7 +381,7 @@ function ManualEntryModal({
       <div className="space-y-4">
         <div className="grid grid-cols-1 sm:grid-cols-[1fr_11rem] gap-3">
           <input value={mDesc} onChange={(e) => setMDesc(e.target.value)} placeholder="بيان القيد: تسوية، افتتاحي…" className={inputCls} autoFocus />
-          <input type="date" value={mDate} onChange={(e) => setMDate(e.target.value)} className={inputCls} />
+          <input type="date" max={todayLocalIso()} value={mDate} onChange={(e) => setMDate(e.target.value)} className={inputCls} />
         </div>
 
         <div className="rounded-2xl border border-slate-200 dark:border-slate-700 overflow-hidden">

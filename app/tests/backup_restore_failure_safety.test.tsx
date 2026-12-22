@@ -5,6 +5,7 @@ import { useRawDataStore } from '../src/data/repo.ts'
 import { useAppStore } from '../src/stores/app.store.ts'
 import * as persistence from '../src/data/persistentStorage.ts'
 import * as secure from '../src/data/secureStorage.ts'
+import * as desktop from '../src/data/desktopBridge.ts'
 import { buildBackup } from '../src/core/backup.ts'
 import { useToast } from '../src/ui/components/ui.tsx'
 
@@ -296,4 +297,106 @@ it('يرفض نسخة قديمة تخفض عداد الخطابات حتى بع�
   fireEvent.click(button)
   await waitFor(() => expect(useToast.getState().msg).toContain('عداد الخطابات'))
   expect(write).not.toHaveBeenCalled(); expect(useRawDataStore.getState().letterNumberCounters['branch-2:2026']).toBe(7)
+})
+
+it('يرفض JSON يُسقط عميلاً محلياً قبل كتابة الإعدادات أو البيانات', async () => {
+  const customer = { id: 91, nameAr: 'عميل محلي' }
+  useRawDataStore.setState({ customers: [customer], journal: [] } as never)
+  const write = vi.fn()
+  vi.spyOn(persistence, 'settingsAppStorage').mockReturnValue({ getItem: vi.fn(), setItem: write, removeItem: vi.fn() })
+  vi.spyOn(persistence, 'appStorage').mockReturnValue({ getItem: vi.fn(), setItem: write, removeItem: vi.fn() })
+  const button = await selectBackup(backup({ journal: [], treasuries: [], customers: [] }, { state: { fiscalYears: years } }))
+  fireEvent.click(button)
+  await waitFor(() => expect(useToast.getState().msg).toContain('تسقط سجلاً محلياً من customers'))
+  expect(write).not.toHaveBeenCalled()
+  expect(useRawDataStore.getState().customers).toEqual([customer])
+})
+
+it('يرفض JSON يسقط مرفق فاتورة محلي قبل كتابة البيانات أو الإعدادات', async () => {
+  const file = { id:1, documentKind:'sale', documentId:7, name:'ملف', mime:'application/pdf', dataUrl:'data:application/pdf;base64,YWJj', addedBy:'م', addedAt:'2026-01-01' }
+  useRawDataStore.setState({ documentFiles:[file] } as never)
+  const write=vi.fn()
+  vi.spyOn(persistence,'settingsAppStorage').mockReturnValue({getItem:vi.fn(),setItem:write,removeItem:vi.fn()})
+  vi.spyOn(persistence,'appStorage').mockReturnValue({getItem:vi.fn(),setItem:write,removeItem:vi.fn()})
+  const button=await selectBackup(backup({journal:[],treasuries:[],documentFiles:[]},{state:{fiscalYears:years}}))
+  fireEvent.click(button);await waitFor(()=>expect(useToast.getState().msg).toContain('تسقط مرفقاً'))
+  expect(write).not.toHaveBeenCalled();expect(useRawDataStore.getState().documentFiles).toEqual([file])
+})
+it('يرفض JSON يبدل محتوى مرفق مريض قبل أي كتابة', async () => {
+  const attachment={id:1,patientId:7,kind:'xray',name:'أشعة',mime:'image/png',dataUrl:'data:image/png;base64,YWJj',addedAt:'2026',notes:''}
+  useRawDataStore.setState({patientAttachments:[attachment]} as never)
+  const write=vi.fn()
+  vi.spyOn(persistence,'settingsAppStorage').mockReturnValue({getItem:vi.fn(),setItem:write,removeItem:vi.fn()})
+  vi.spyOn(persistence,'appStorage').mockReturnValue({getItem:vi.fn(),setItem:write,removeItem:vi.fn()})
+  const button=await selectBackup(backup({journal:[],treasuries:[],patientAttachments:[{...attachment,dataUrl:'data:image/png;base64,ZGVm'}]},{state:{fiscalYears:years}}))
+  fireEvent.click(button);await waitFor(()=>expect(useToast.getState().msg).toContain('تغيّر محتوى مرفق'))
+  expect(write).not.toHaveBeenCalled();expect(useRawDataStore.getState().patientAttachments).toEqual([attachment])
+})
+
+
+it('سطح المكتب يرفض بدء استعادة JSON إذا تعذرت نسخة الأمان القبلية', async () => {
+  vi.spyOn(desktop, 'isElectronRuntime').mockReturnValue(true)
+  const flush = vi.spyOn(persistence, 'flushPendingDesktopSnapshots').mockResolvedValue()
+  const takeBackup = vi.fn(async () => { throw new Error('قرص النسخ غير متاح') })
+  vi.spyOn(desktop, 'desktopBackupNow').mockReturnValue(takeBackup)
+  const setting = vi.fn(), store = vi.fn()
+  vi.spyOn(persistence, 'settingsAppStorage').mockReturnValue({ getItem: vi.fn(), setItem: setting, removeItem: vi.fn() })
+  vi.spyOn(persistence, 'appStorage').mockReturnValue({ getItem: vi.fn(), setItem: store, removeItem: vi.fn() })
+  fireEvent.click(await selectBackup(backup({ journal: [], treasuries: [] }, { state: { fiscalYears: years } })))
+  await waitFor(() => expect(useToast.getState().msg).toContain('قرص النسخ غير متاح'))
+  expect(flush).toHaveBeenCalledTimes(1); expect(takeBackup).toHaveBeenCalledTimes(1)
+  expect(setting).not.toHaveBeenCalled(); expect(store).not.toHaveBeenCalled()
+})
+
+it('سطح المكتب يرفض بدء الاستعادة إذا حُفظت نسخة واحدة فقط', async () => {
+  vi.spyOn(desktop, 'isElectronRuntime').mockReturnValue(true)
+  vi.spyOn(persistence, 'flushPendingDesktopSnapshots').mockResolvedValue()
+  vi.spyOn(desktop, 'desktopBackupNow').mockReturnValue(async () => ['available.db'])
+  const setting = vi.fn(), store = vi.fn()
+  vi.spyOn(persistence, 'settingsAppStorage').mockReturnValue({ getItem: vi.fn(), setItem: setting, removeItem: vi.fn() })
+  vi.spyOn(persistence, 'appStorage').mockReturnValue({ getItem: vi.fn(), setItem: store, removeItem: vi.fn() })
+  fireEvent.click(await selectBackup(backup({ journal: [], treasuries: [] }, { state: { fiscalYears: years } })))
+  await waitFor(() => expect(useToast.getState().msg).toContain('لم تكتمل نسخة الأمان'))
+  expect(setting).not.toHaveBeenCalled(); expect(store).not.toHaveBeenCalled()
+})
+
+it('تغيّر الحالة أثناء أخذ نسخة ما قبل الاستعادة يمنع البدء', async () => {
+  vi.spyOn(desktop, 'isElectronRuntime').mockReturnValue(true)
+  vi.spyOn(persistence, 'flushPendingDesktopSnapshots').mockResolvedValue()
+  vi.spyOn(desktop, 'desktopBackupNow').mockReturnValue(async () => {
+    useAppStore.setState({ fiscalYears: [...years, { ...years[0], id: 77 }] })
+    return ['one.db', 'two.db']
+  })
+  const setting = vi.fn(), store = vi.fn()
+  vi.spyOn(persistence, 'settingsAppStorage').mockReturnValue({ getItem: vi.fn(), setItem: setting, removeItem: vi.fn() })
+  vi.spyOn(persistence, 'appStorage').mockReturnValue({ getItem: vi.fn(), setItem: store, removeItem: vi.fn() })
+  fireEvent.click(await selectBackup(backup({ journal: [], treasuries: [] }, { state: { fiscalYears: years } })))
+  await waitFor(() => expect(useToast.getState().msg).toContain('تغيرت البيانات أو الإعدادات أثناء الاستعادة'))
+  expect(setting).not.toHaveBeenCalled(); expect(store).not.toHaveBeenCalled()
+})
+
+it('يصرف المخزنين ويأخذ نسخة المكانين قبل أول كتابة في سطح المكتب', async () => {
+  const order: string[] = []
+  vi.spyOn(desktop, 'isElectronRuntime').mockReturnValue(true)
+  vi.spyOn(persistence, 'flushPendingDesktopSnapshots').mockImplementation(async () => { order.push('flush') })
+  vi.spyOn(desktop, 'desktopBackupNow').mockReturnValue(async () => { order.push('backup'); return ['one.db', 'two.db'] })
+  const setting = vi.fn(async () => { order.push('settings'); throw new Error('فشل تجريبي') }), store = vi.fn()
+  vi.spyOn(persistence, 'settingsAppStorage').mockReturnValue({ getItem: vi.fn(), setItem: setting, removeItem: vi.fn() })
+  vi.spyOn(persistence, 'appStorage').mockReturnValue({ getItem: vi.fn(), setItem: store, removeItem: vi.fn() })
+  fireEvent.click(await selectBackup(backup({ journal: [], treasuries: [] }, { state: { fiscalYears: years } })))
+  await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('فشل تجريبي'))
+  expect(order).toEqual(['flush', 'backup', 'settings']); expect(store).not.toHaveBeenCalled()
+})
+
+it('فشل تصريف الطوابير يمنع النسخ والكتابة قبل الاستعادة', async () => {
+  vi.spyOn(desktop, 'isElectronRuntime').mockReturnValue(true)
+  vi.spyOn(persistence, 'flushPendingDesktopSnapshots').mockRejectedValue(new Error('تعذر تصريف الحفظ'))
+  const takeBackup = vi.fn(async () => ['one.db', 'two.db'])
+  vi.spyOn(desktop, 'desktopBackupNow').mockReturnValue(takeBackup)
+  const setting = vi.fn(), store = vi.fn()
+  vi.spyOn(persistence, 'settingsAppStorage').mockReturnValue({ getItem: vi.fn(), setItem: setting, removeItem: vi.fn() })
+  vi.spyOn(persistence, 'appStorage').mockReturnValue({ getItem: vi.fn(), setItem: store, removeItem: vi.fn() })
+  fireEvent.click(await selectBackup(backup({ journal: [], treasuries: [] }, { state: { fiscalYears: years } })))
+  await waitFor(() => expect(useToast.getState().msg).toContain('تعذر تصريف الحفظ'))
+  expect(takeBackup).not.toHaveBeenCalled(); expect(setting).not.toHaveBeenCalled(); expect(store).not.toHaveBeenCalled()
 })

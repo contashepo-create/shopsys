@@ -32,11 +32,17 @@ describe.each(['on_hold', 'cancelled', 'finished'] as const)('الحالة ال�
   expect(S().addProjectExtract({ projectId: project.id, grossMinor: 1000, vatPercent: 0, payment: 'credit', description: 'أعمال' })).toBeTruthy()
  })
 })
-it('لا يعرض ربحاً ناقصاً إذا وجدت فاتورة إضافية لا تدخل حساب ربح المشروع', () => {
+it('يدرج الفاتورة الإضافية في ربح المشروع بعد مطابقة قيدها، ويحجب الربح إذا اختلف القيد عن المستند (لا رقم ناقص)', () => {
  const project = S().projects[0], itemId = S().items[0].id, customer = S().customers[0]
  expect(S().getProjectProfit(project.id).profitMinor).toBe(0)
- S().postSale({ projectId: project.id, projectBilling: 'extra', customerId: customer.id, payment: 'credit', invoiceDiscountPercent: 0, taxPercent: 0, taxInclusive: false, lines: [{ itemId, nameAr: 'أعمال إضافية', qty: 1, unitPriceMinor: 1000, unitCostMinor: 0, discountPercent: 0, soldByWeight: false }] })
- expect(() => S().getProjectProfit(project.id)).toThrow(/فواتير المشروع الإضافية/)
+ const sale = S().postSale({ projectId: project.id, projectBilling: 'extra', customerId: customer.id, payment: 'credit', invoiceDiscountPercent: 0, taxPercent: 0, taxInclusive: false, lines: [{ itemId, nameAr: 'أعمال إضافية', qty: 1, unitPriceMinor: 1000, unitCostMinor: 0, discountPercent: 0, soldByWeight: false }] })
+ const profit = S().getProjectProfit(project.id)
+ expect(profit).toMatchObject({ extractedMinor: 0, additionalRevenueMinor: 1000, additionalCostMinor: 0, additionalSalesCount: 1, additionalReturnsCount: 0, profitMinor: 1000, marginPercent: 100 })
+ expect(S().getProjectWip(project.id)).toMatchObject({ billedMinor: 1000, costsMinor: 0 })
+ // مستند لا يطابق قيده (أُزييل ربط القيد) ⇒ حجب برسالة محددة لا رقم ناقص
+ const broken = { ...S().sales.find((row) => row.id === sale.id)!, journalEntryId: null }
+ useRawDataStore.setState({ ...S(), sales: [...S().sales.filter((row) => row.id !== sale.id), broken] } as never)
+ expect(() => S().getProjectProfit(project.id)).toThrow(/فواتير المشروع الإضافية — فاتورة S-0001 بلا قيد/)
  expect(() => S().getProjectWip(project.id)).toThrow(/فواتير المشروع الإضافية/)
 })
 
@@ -87,7 +93,7 @@ it('يرفض شراء مشروع موقوف قبل إنشاء طلب اعتما�
  const id = S().projects[0].id
  S().setProjectOperationalStatus({ projectId: id, expected: 'running', status: 'on_hold', reason: 'تأجيل' })
  useAppStore.setState({ approvals: { enabled: true, scope: ['purchase'], thresholdMinor: 0, approverUserIds: [], autoApprovedUserIds: [] } })
- useRawDataStore.setState({ currentUserId: 5, appUsers: [{ id: 5, nameAr: 'موظف', roleId: 'cashier', pinHash: '', active: true }], docApprovals: [] })
+ useRawDataStore.setState({ currentUserId: 5, appUsers: [{ id: 5, nameAr: 'موظف', roleId: 'branch_manager', pinHash: '', active: true }], docApprovals: [] })
  const before = S()
  expect(() => S().postPurchase({ projectId: id, supplierId: 0, date: '2026-01-01', lines: [{ itemId: S().items[0].id, qty: 1, unitPriceMinor: 100 }], expenses: [], paidMinor: 100, notes: '' })).toThrow(/المشروع/)
  expect(S().docApprovals).toBe(before.docApprovals)

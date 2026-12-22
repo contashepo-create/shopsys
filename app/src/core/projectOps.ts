@@ -267,9 +267,13 @@ export interface EvmProjectResult {
   /** تنبيهات تجاوز: الفعلي الكلي > الموازنة المكتسبة */
   costOverrun: boolean
   overrunMinor: Minor
+  /** التزامات المتعهدَين المفتوحة (أوامر شراء مشروعية مُرسلة لم تُستلم + عقود باطن نشطة بعد شهاداتها) — 0 إن لم تُمرَّر؛ لا تدخل في CPI/التجاوز (ليست تكلفة فعلية بعد). */
+  committedCostMinor: Minor
+  /** الفعلي + الملتزم: ما التزم به المشروع فعلاً حتى الآن. */
+  actualPlusCommittedMinor: Minor
 }
 
-export function computeProjectEvm(lines: readonly EvmLineInput[], actualCostMinor: Minor): EvmProjectResult {
+export function computeProjectEvm(lines: readonly EvmLineInput[], actualCostMinor: Minor, committedCostMinor: Minor = 0): EvmProjectResult {
   const out: EvmLineResult[] = []
   let bac = 0, contractTotal = 0, ev = 0, eb = 0, weightedProgress = 0
   for (const l of lines) {
@@ -302,6 +306,8 @@ export function computeProjectEvm(lines: readonly EvmLineInput[], actualCostMino
     progressPercent: progress,
     costOverrun,
     overrunMinor: costOverrun ? actualCostMinor - eb : 0,
+    committedCostMinor,
+    actualPlusCommittedMinor: actualCostMinor + committedCostMinor,
   }
 }
 

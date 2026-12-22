@@ -11,7 +11,8 @@ import { useDataStore } from '../../data/repo.ts'
 import { useAppStore } from '../../stores/app.store.ts'
 import { getCountry } from '../../core/countries.ts'
 import { formatMinor } from '../../core/money.ts'
-import { EQUIPMENT_COST_LABELS, usageHours, equipmentReportCard, type EquipmentCostKind } from '../../core/rentalMeter.ts'
+import { EQUIPMENT_COST_LABELS, usageHours, equipmentReportCard, equipmentOpenReceivables, type EquipmentCostKind } from '../../core/rentalMeter.ts'
+import { rentalContractRevenueMinor } from '../../core/rental.ts'
 import { toCsv } from '../../core/security.ts'
 import { renderReportShell, htmlTableHtml, escHtml } from '../../core/reportPrint.ts'
 import { printHtml } from '../print/printReceipt.ts'
@@ -62,9 +63,9 @@ export function EquipmentReportsPage() {
       .reduce((a, s) => a + usageHours(s.startReading, s.endReading), 0)
     const report = equipmentReportCard({
       contracts: contracts.map((c) => {
-        const realizedRent = c.billingMode === 'reference'
-          ? rentalInvoices.filter((inv) => inv.contractId === c.id).reduce((s, inv) => s + inv.netMinor, 0) + (c.deductMinor ?? 0) - (c.refundedMinor ?? 0)
-          : c.totals.rentMinor + (c.deductMinor ?? 0) - (c.refundedMinor ?? 0)
+        // إيراد التشغيل المحقق بدالة واحدة (إيجار − مرتجع صافي؛ تعويض الأضرار إيراد عام بقرار موثّق فلا يدخل ربح التشغيل)
+        // — مطابق لبطاقة صفحة المعدات `getEquipmentProfit`؛ البطاقة تجمع التجاوز بنفسها. قائمة ربح كل عقد أدناه بالإيراد الكامل.
+        const realizedRent = rentalContractRevenueMinor(c, rentalInvoices.filter((inv) => inv.contractId === c.id).reduce((s, inv) => s + inv.netMinor, 0)) - c.extraMinor - (c.deductMinor ?? 0)
         return {
           days: c.days, status: c.status, extraMinor: c.extraMinor,
           rateType: c.rateType ?? 'daily', startReading: c.startReading, endReading: c.endReading,
@@ -87,35 +88,15 @@ export function EquipmentReportsPage() {
     }
   }), [equipment, rentalContracts, rentalInvoices, equipmentCosts, operatorShifts])
 
-  /** المفتوح من عقود الإيجار وفواتيرها الدورية لكل معدة */
+  /** الذمم المفتوحة لكل معدة — من كشف العميل القانوني نفسه (عقد + تجاوز + فواتير دورية + مصروف على المستأجر، بعد المسوَّد) */
   const openByEquipment = useMemo(() => {
-    const settled = new Map<string, number>()
     const custIds = new Set<number>()
     for (const c of rentalContracts) if (c.customerId != null) custIds.add(c.customerId)
     for (const inv of rentalInvoices) if (inv.customerId != null) custIds.add(inv.customerId)
-    for (const cid of custIds) {
-      for (const doc of getOpenClientInvoices(cid)) settled.set(doc.docKey, doc.settledMinor)
-    }
-    return new Map(equipment.map((eq) => {
-      const openContracts = rentalContracts
-        .filter((c) => c.equipmentId === eq.id && c.customerId != null && c.billingMode !== 'reference')
-        .reduce((sum, c) => {
-          const due = c.totals.collectCreditMinor - (c.refundedMinor ?? 0)
-          return sum + Math.max(0, due - (settled.get(`rental:${c.id}`) ?? 0))
-        }, 0)
-      const openInvoices = rentalInvoices
-        .filter((inv) => inv.equipmentId === eq.id && inv.customerId != null)
-        .reduce((sum, inv) => {
-          const paid = inv.payment === 'cash' ? inv.totalMinor : inv.paidNowMinor
-          const due = inv.totalMinor - paid
-          return sum + Math.max(0, due - (settled.get(`rentinv:${inv.id}`) ?? 0))
-        }, 0)
-      const openCustCosts = equipmentCosts
-        .filter((cost) => cost.equipmentId === eq.id && cost.borneBy === 'customer' && cost.customerId != null)
-        .reduce((sum, cost) => sum + Math.max(0, cost.amountMinor - (settled.get(`eqcost:${cost.id}`) ?? 0)), 0)
-      return [eq.id, openContracts + openInvoices + openCustCosts]
-    }))
-  }, [equipment, rentalContracts, rentalInvoices, equipmentCosts, getOpenClientInvoices])
+    for (const cost of equipmentCosts) if (cost.customerId != null) custIds.add(cost.customerId)
+    const openDocs = [...custIds].flatMap((cid) => getOpenClientInvoices(cid))
+    return equipmentOpenReceivables(openDocs, rentalContracts, rentalInvoices, equipmentCosts.filter((cost) => cost.borneBy === 'customer'))
+  }, [rentalContracts, rentalInvoices, equipmentCosts, getOpenClientInvoices])
 
   const totals = useMemo(() => ({
     revenue: cards.reduce((a, r) => a + r.report.revenueMinor, 0),
@@ -134,9 +115,8 @@ export function EquipmentReportsPage() {
   /* ═══ القوائم الربحية على مستوى كل عقد + قطاع الإيجارات + الشركة ككل ═══ */
   const contractPnlRows = useMemo(() => rentalContracts.map((c) => {
     const cInvs = rentalInvoices.filter((inv) => inv.contractId === c.id)
-    const revMinor = c.billingMode === 'reference'
-      ? cInvs.reduce((s, inv) => s + inv.netMinor, 0) + c.extraMinor + (c.deductMinor ?? 0) - (c.refundedMinor ?? 0)
-      : c.totals.rentMinor + c.extraMinor + (c.deductMinor ?? 0) - (c.refundedMinor ?? 0)
+    // إيراد العقد الكامل كما يثبته الدفتر (شاملاً تعويض الأضرار المخصوم من التأمين) — بعد المرتجع الصافي
+    const revMinor = rentalContractRevenueMinor(c, cInvs.reduce((s, inv) => s + inv.netMinor, 0))
     const cCosts = equipmentCosts.filter((cost) => cost.contractId === c.id)
     const ownerC = cCosts.filter((cost) => cost.borneBy !== 'customer')
     const directMinor = ownerC.filter((cost) => (cost.costLayer ?? (cost.kind === 'operator' ? 'driver' : 'direct')) === 'direct').reduce((s, x) => s + x.amountMinor, 0)

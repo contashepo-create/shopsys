@@ -11,7 +11,7 @@ import { PrintSwitches } from './PrintSwitches.tsx'
 type InvoicePOSFrameProps = {
   kind: 'sale' | 'purchase'
   /** تلوين المستند: أمر الشراء له لونه الأخضر (لا يشارك فاتورة الشراء في invoice-pos-purchase) */
-  docKind?: 'sale' | 'purchase' | 'purchase_order'
+  docKind?: 'sale' | 'purchase' | 'purchase_order' | 'delivery_note'
   modeLabel: string
   currencyLabel: string
   dateLabel: string
@@ -57,6 +57,8 @@ type InvoicePOSFrameProps = {
   posting?: boolean
   /** نص زر الاعتماد الرئيسي — افتراضياً «حفظ وترحيل» (الفواتير)؛ أوامر الشراء «اعتماد أمر الشراء» لأنها التزام تجاري لا ترحيل محاسبي */
   postLabel?: string
+  /** تسمية الدفتر في شريط الحالة — الافتراضي دفتر المبيعات/المشتريات؛ سند التسليم «سجل سندات التسليم» (لا دفتر) */
+  ledgerLabel?: string
   children: ReactNode
 }
 
@@ -109,6 +111,7 @@ export function InvoicePOSFrame({
   onPost,
   posting = false,
   postLabel,
+  ledgerLabel: ledgerLabelProp,
   children,
 }: InvoicePOSFrameProps) {
   const sale = kind === 'sale'
@@ -147,7 +150,7 @@ export function InvoicePOSFrame({
   const connectivityInfo = CONNECTIVITY_LABELS[connectivity]
   const browserPrintAvailable = typeof window !== 'undefined' && typeof window.print === 'function'
   const autoPrintEnabled = sale && autoPrintAfterSale
-  const ledgerLabel = sale ? 'دفتر المبيعات العامة' : 'دفتر المشتريات العامة'
+  const ledgerLabel = ledgerLabelProp ?? (sale ? 'دفتر المبيعات العامة' : 'دفتر المشتريات العامة')
   const serial = documentNumber ? documentNumber.split('-').pop() : 'مسودة'
 
   return (

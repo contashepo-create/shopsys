@@ -16,11 +16,12 @@
  *   • نسخة احتياطية إلزامية قبل أي ترحيل مخطط.
  */
 import Database from 'better-sqlite3'
-import { mkdirSync } from 'node:fs'
+import { linkSync, mkdirSync, unlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
 import { COLLECTION_TABLE_SQL, DOC_NUMBER_FIELDS, MIGRATIONS, SCHEMA_VERSION } from './schema.ts'
 import { SnowflakeGenerator } from './snowflake.ts'
+import { projectJournalEntryLines, assertJournalLineProjectionCurrent } from './journalLinesProjection.ts'
 
 /* ── عقد الجسر (مطابق لـ src/data/desktopBridge.ts — المصدر: المُصيّر) ── */
 export interface SnapshotDto {
@@ -45,6 +46,9 @@ export interface JournalLineDto {
   credit: number
   note?: string
   costCenterId?: number | null
+  partyKind?: 'customer' | 'supplier' | null
+  partyId?: number | null
+  relatedBranchId?: number | null
 }
 
 export interface JournalEntryDto {
@@ -153,17 +157,22 @@ export class ShopsysDatabase {
   /** يفتح القاعدة ويشغّل الترحيلات الناقصة (بنسخة احتياطية قبلية إلزامية) */
   static async open(dbPath: string, options: OpenOptions = {}): Promise<ShopsysDatabase> {
     const db = new Database(dbPath)
-    db.pragma('journal_mode = WAL')
-    db.pragma('synchronous = NORMAL')
-    db.pragma('busy_timeout = 5000')
-    db.pragma('foreign_keys = ON')
+    try {
+      // قبل تغيير وضع journal أو أي كتابة: قاعدة أحدث ليست تلفاً ولا يجوز تخفيضها.
+      assertCompatibleSchema(db, MIGRATIONS)
+      db.pragma('journal_mode = WAL')
+      db.pragma('synchronous = NORMAL')
+      db.pragma('busy_timeout = 5000')
+      db.pragma('foreign_keys = ON')
 
-    const backupsDir = options.backupsDir ?? join(dirname(dbPath), 'backups')
-    mkdirSync(backupsDir, { recursive: true })
-
-    /* الترحيلات أولاً (هي التي تنشئ meta وكل الجداول) ثم هوية الجهاز */
-    await applyMigrationsTo(db, backupsDir)
-    return new ShopsysDatabase(db, options.deviceId ?? readOrCreateDeviceId(db), options.branchCode ?? readMeta(db, 'branch_code') ?? '', backupsDir)
+      const backupsDir = options.backupsDir ?? join(dirname(dbPath), 'backups')
+      mkdirSync(backupsDir, { recursive: true })
+      await applyMigrationsTo(db, backupsDir)
+      return new ShopsysDatabase(db, options.deviceId ?? readOrCreateDeviceId(db), options.branchCode ?? readMeta(db, 'branch_code') ?? '', backupsDir)
+    } catch (error) {
+      db.close()
+      throw error
+    }
   }
 
   /* ── meta ── */
@@ -173,6 +182,11 @@ export class ShopsysDatabase {
 
   getMeta(key: string): string | null {
     return readMeta(this.db, key)
+  }
+
+  /** تحذير فقط: لا يعني أن اللقطة أو النسخ الاحتياطية تالفة. */
+  hasDeferredCollectionMirrors(): boolean {
+    return Boolean(this.db.prepare("SELECT 1 FROM meta WHERE key GLOB 'collection_mirrors_deferred:*' AND value = '1' LIMIT 1").get())
   }
 
   /* ── عقد الجسر: اللقطات ── */
@@ -224,21 +238,71 @@ export class ShopsysDatabase {
         ).run(event.id, event.at, event.user, event.kind, event.title, event.refKey ?? null, this.deviceId, this.branchCode, updated)
       }
 
+      // القيود المحفوظة قبل إضافة حقول الطرف والفرع المقابل قد تكون بلا هذه
+      // الحقول في SQL رغم وجودها في اللقطة. نسمح بعلامة العكس فقط بعد إثبات
+      // أن التفاصيل الجديدة تطابق اللقطة القديمة، دون تعديل الأسطر التاريخية.
+      const priorLinesMatch = (entry: JournalEntryDto): boolean => {
+        const state = persistedState(row?.payload_json ?? null)
+        const entries = Array.isArray(state?.journal) ? state.journal : []
+        const matches = entries.filter((value: unknown) => value && typeof value === 'object' && (value as { id?: unknown }).id === entry.id)
+        if (matches.length !== 1) return false
+        const previous = matches[0] as { lines?: unknown }
+        if (!Array.isArray(previous.lines)) return false
+        const projected = previous.lines.map((line: unknown) => {
+          const value = line && typeof line === 'object' ? line as Record<string, unknown> : {}
+          return {
+            accountCode: typeof value.accountCode === 'string' ? value.accountCode : '',
+            debit: typeof value.debit === 'number' ? value.debit : 0,
+            credit: typeof value.credit === 'number' ? value.credit : 0,
+            ...(typeof value.note === 'string' ? { note: value.note } : {}),
+            ...(typeof value.costCenterId === 'number' || value.costCenterId === null ? { costCenterId: value.costCenterId } : {}),
+            ...(value.partyKind === 'customer' || value.partyKind === 'supplier' || value.partyKind === null ? { partyKind: value.partyKind } : {}),
+            ...(typeof value.partyId === 'number' || value.partyId === null ? { partyId: value.partyId } : {}),
+            ...(typeof value.relatedBranchId === 'number' || value.relatedBranchId === null ? { relatedBranchId: value.relatedBranchId } : {}),
+          }
+        })
+        return JSON.stringify(projected) === JSON.stringify(entry.lines)
+      }
+      const journalLinesMatch = (stored: string, entry: JournalEntryDto): boolean => {
+        if (stored === JSON.stringify(entry.lines)) return true
+        if (!priorLinesMatch(entry)) return false
+        const legacy = entry.lines.map(({ partyKind: _partyKind, partyId: _partyId, relatedBranchId: _relatedBranchId, ...line }) => line)
+        return stored === JSON.stringify(legacy)
+      }
       for (const entry of input.journalEntries ?? []) {
         const existing = this.db.prepare('SELECT entry_number, date, description, source_type, source_id, lines_json, created_by, created_at, reversed_by_entry_id, reverses_entry_id FROM journal WHERE id = ?').get(entry.id) as
           | { entry_number: number; date: string; description: string; source_type: string; source_id: number | null; lines_json: string; created_by: string; created_at: string; reversed_by_entry_id: number | null; reverses_entry_id: number | null }
           | undefined
-        if (existing && (existing.entry_number !== entry.entryNumber || existing.date !== entry.date || existing.description !== entry.description || existing.source_type !== entry.sourceType || existing.source_id !== entry.sourceId || existing.lines_json !== JSON.stringify(entry.lines) || existing.created_by !== entry.createdBy || existing.created_at !== entry.createdAt || existing.reverses_entry_id !== entry.reversesEntryId || (existing.reversed_by_entry_id != null && existing.reversed_by_entry_id !== entry.reversedByEntryId))) {
+        if (existing && (existing.entry_number !== entry.entryNumber || existing.date !== entry.date || existing.description !== entry.description || existing.source_type !== entry.sourceType || existing.source_id !== entry.sourceId || !journalLinesMatch(existing.lines_json, entry) || existing.created_by !== entry.createdBy || existing.created_at !== entry.createdAt || existing.reverses_entry_id !== entry.reversesEntryId || (existing.reversed_by_entry_id != null && existing.reversed_by_entry_id !== entry.reversedByEntryId))) {
           throw new Error(`القيد #${entry.id} في جدول SQLite لا يطابق هوية القيد أو علامة عكسه — راجع الدفتر`)
         }
+        if (existing) assertJournalLineProjectionCurrent(this.db, entry.id, existing.lines_json)
         this.db.prepare(
           `INSERT INTO journal (id, entry_number, date, description, source_type, source_id, lines_json, created_by, created_at, reversed_by_entry_id, reverses_entry_id, origin_device, origin_branch, updated_at)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT(id) DO UPDATE SET reversed_by_entry_id=excluded.reversed_by_entry_id, updated_at=excluded.updated_at`,
         ).run(entry.id, entry.entryNumber, entry.date, entry.description, entry.sourceType, entry.sourceId, JSON.stringify(entry.lines), entry.createdBy, entry.createdAt, entry.reversedByEntryId, entry.reversesEntryId, this.deviceId, this.branchCode, updated)
+        if (!existing) {
+          const source = JSON.stringify(entry.lines)
+          projectJournalEntryLines(this.db, entry.id, source)
+          assertJournalLineProjectionCurrent(this.db, entry.id, source)
+        }
       }
 
-      this.syncCollections(row?.payload_json ?? null, input.payloadJson, updated)
+      // جداول c_* مشتركة بالاسم بين المخازن، لذا لا يجوز لأحد المخازن وسم
+      // صفوف مخزن آخر أو استبدالها. نفحص القديم والجديد داخل معاملة الحفظ.
+      const provenOwnership = this.assertNoCollectionOwnershipConflict(input.storeName, row?.payload_json ?? null, input.payloadJson)
+      const pendingKey = `collection_mirrors_deferred:${input.storeName}`
+      const deferredMirror = this.hasDeferredCollectionMirrors()
+      if (!provenOwnership || deferredMirror) {
+        // لا نخمن ملكية صفوف c_* عندما تكون لقطة قديمة أو لقطة مخزن آخر
+        // غير مقروءة. اللقطة والأدلة تُحفظ، وتبقى المرايا بلا تغيير حتى
+        // إعادة بناء مُراجَعة لاحقاً؛ أي تأجيل يمنع تحديث كل المرايا لأن
+        // أسماء مجموعات اللقطة المجهولة السابقة لا يمكن نسبتها لمخزن بعينه.
+        this.setMeta(pendingKey, '1')
+      } else {
+        this.syncCollections(row?.payload_json ?? null, input.payloadJson, updated)
+      }
       if (input.idempotencyKey && requestHash) {
         this.db.prepare(`INSERT INTO snapshot_save_receipts (store_name, idempotency_key, revision, request_hash)
           VALUES (?, ?, ?, ?) ON CONFLICT(store_name) DO UPDATE SET idempotency_key=excluded.idempotency_key, revision=excluded.revision, request_hash=excluded.request_hash`)
@@ -253,7 +317,7 @@ export class ShopsysDatabase {
     return result
   }
 
-  /** قراءة تجريبية متسقة للمراجعتين من اتصال SQLite نفسه؛ لا تُزامن النوافذ الحية. */
+  /** قراءة متسقة للمراجعتين من اتصال SQLite نفسه؛ لا تُزامن النوافذ الحية. */
   getSnapshotPair(): readonly [SnapshotDto, SnapshotDto] {
     const read = this.db.transaction((): [SnapshotDto, SnapshotDto] => [this.getSnapshot('shopsys-app'), this.getSnapshot('shopsys-data')])
     return read()
@@ -280,7 +344,18 @@ export class ShopsysDatabase {
       const receipt = this.db.prepare('SELECT request_hash, result_json FROM snapshot_pair_receipts WHERE idempotency_key = ?').get(input.idempotencyKey) as { request_hash: string; result_json: string } | undefined
       if (receipt) {
         if (receipt.request_hash !== digest) throw new Error('مفتاح معاملة اللقطتين لا يطابق الطلب السابق')
-        return { results: JSON.parse(receipt.result_json) as { storeName: string; revision: number; updatedAt: string }[], replayed: true }
+        let results: unknown
+        try { results = JSON.parse(receipt.result_json) as unknown } catch { throw new Error('إيصال معاملة اللقطتين غير صالح — راجع البيانات') }
+        if (!Array.isArray(results) || results.length !== snapshots.length) throw new Error('إيصال معاملة اللقطتين غير صالح — راجع البيانات')
+        for (const [index, snapshot] of snapshots.entries()) {
+          const result: unknown = results[index]
+          if (!result || typeof result !== 'object' || Array.isArray(result)) throw new Error('إيصال معاملة اللقطتين غير صالح — راجع البيانات')
+          const saved = result as Record<string, unknown>
+          if (saved.storeName !== snapshot.storeName || saved.revision !== snapshot.expectedRevision + 1 || typeof saved.updatedAt !== 'string') throw new Error('إيصال معاملة اللقطتين غير صالح — راجع البيانات')
+          const current = this.getSnapshot(snapshot.storeName)
+          if (current.revision !== saved.revision || current.payloadJson !== snapshot.payloadJson || current.updatedAt !== saved.updatedAt) throw new Error('تعارض إعادة معاملة اللقطتين: تغيرت إحدى اللقطتين بعد الحفظ — راجع البيانات')
+        }
+        return { results: results as { storeName: string; revision: number; updatedAt: string }[], replayed: true }
       }
       // الجداول لا تحمل اسم المخزن: مجموعة تختفي من إحدى اللقطتين قد توسم
       // صفوف الأخرى كمحذوفة. افحص القديم والجديد للطرفين داخل المعاملة.
@@ -311,6 +386,30 @@ export class ShopsysDatabase {
       const row = this.db.prepare('SELECT revision FROM snapshots WHERE store_name = ?').get(input.storeName) as { revision: number }
       return { revision: row.revision, updatedAt: updated }
     })()
+  }
+
+  /** لا يُصلح التداخل التاريخي تلقائياً؛ يوقف التغيير قبل تلف المرآة. */
+  private assertNoCollectionOwnershipConflict(storeName: string, oldPayload: string | null, newPayload: string): boolean {
+    const readable = (text: string | null): Record<string, unknown> | null => {
+      if (text === null) return null
+      try { return pairSnapshotState(text) } catch { return null }
+    }
+    const oldState = readable(oldPayload), newState = readable(newPayload)
+    // لا نعرف المجموعات المحذوفة من لقطة قديمة غير قابلة للقراءة، أو ما
+    // تحتويه الحمولة الجديدة؛ تُؤجّل المرايا ولا تُحجب اللقطة نفسها.
+    if ((oldPayload !== null && !oldState) || !newState) return false
+    const names = new Set([...Object.keys(oldState ?? {}).filter(name => Array.isArray(oldState?.[name])), ...Object.keys(newState).filter(name => Array.isArray(newState[name]))])
+    if (!names.size) return true
+    const otherRows = this.db.prepare('SELECT store_name, payload_json FROM snapshots WHERE store_name <> ? AND payload_json IS NOT NULL').all(storeName) as { store_name: string; payload_json: string }[]
+    let unknownPeer = false
+    for (const other of otherRows) {
+      const state = readable(other.payload_json)
+      if (!state) { unknownPeer = true; continue }
+      for (const [name, value] of Object.entries(state)) {
+        if (Array.isArray(value) && names.has(name)) throw new Error(`تعارض ملكية مجموعة SQLite «${name}» بين مخزنين — لم يُحفظ التغيير، راجع البيانات`)
+      }
+    }
+    return !unknownPeer
   }
 
   /* ── الكتابة الانتقائية: فرق المجموعات → جدول لكل مجموعة ── */
@@ -345,18 +444,20 @@ export class ShopsysDatabase {
       { snowflake_id: number; payload_id: number | null; payload_json: string; seq: number; deleted_at: string | null }[]
     const oldJsonByKey = new Map<string, string>()
     const snowflakeByKey = new Map<string, number>()
+    const seqByKey = new Map<string, number>()
     const deadKeys = new Set<string>()
     for (const row of existing) {
       const key = rowKey(row.payload_id, row.seq)
       oldJsonByKey.set(key, row.payload_json)
       snowflakeByKey.set(key, row.snowflake_id)
+      seqByKey.set(key, row.seq)
       if (rowIsDead(row)) deadKeys.add(key)
     }
 
     const upsert = this.db.prepare(
       `INSERT INTO "${table}" (snowflake_id, payload_id, payload_json, origin_device, origin_branch, updated_at, seq)
        VALUES (?, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT(snowflake_id) DO UPDATE SET payload_json=excluded.payload_json, updated_at=excluded.updated_at, deleted_at=NULL`,
+       ON CONFLICT(snowflake_id) DO UPDATE SET payload_json=excluded.payload_json, seq=excluded.seq, updated_at=excluded.updated_at, deleted_at=NULL`,
     )
     const tombstone = this.db.prepare(`UPDATE "${table}" SET deleted_at = ?, updated_at = ? WHERE snowflake_id = ? AND deleted_at IS NULL`)
     const docNumber = this.db.prepare('INSERT OR IGNORE INTO doc_numbers (branch, doc_type, number, origin_device, created_at) VALUES (?, ?, ?, ?, ?)')
@@ -371,7 +472,7 @@ export class ShopsysDatabase {
       const previous = oldJsonByKey.get(key)
       /* الحمولة نفسها وصف حيّ — لم يتغير شيء؛ لكنه إن كان محذوفاً ناعماً
        * فيُستأنف (إعادة إدخال نفس المفتاح ليست تغييراً بل عودة). */
-      if (previous === json && !deadKeys.has(key)) {
+      if (previous === json && !deadKeys.has(key) && seqByKey.get(key) === seq) {
         seq += 1
         continue
       }
@@ -469,7 +570,64 @@ export class ShopsysDatabase {
 /** ترحيلات المخطط — نسخة احتياطية إلزامية قبل كل ترحيل على قاعدة قائمة.
  * قائمة الترحيلات معلمة — رحلة user_journey_exe_update تحاكي وصول تحديث
  * بترحيل v2 جديد على قاعدة v1 قائمة وتفحص الترتيب: نسخة ← ترحيل ← فحص. */
-export async function applyMigrationsTo(db: Database.Database, backupsDir: string, migrations: readonly { id: number; name: string; sql: string }[] = MIGRATIONS): Promise<void> {
+/** يرفض المخطط المجهول قبل الترحيل؛ لا يحمي نسخ البرنامج القديمة المنشورة. */
+export function assertCompatibleSchema(db: Database.Database, migrations: readonly { id: number }[] = MIGRATIONS): void {
+  const tableExists = (name: string) => Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(name))
+  const ids = migrations.map(migration => migration.id)
+  if (!ids.length || ids.some((id, i) => !Number.isSafeInteger(id) || id <= 0 || (i > 0 && id <= ids[i - 1]))) throw new Error('قائمة ترحيلات المخطط غير صالحة — لم تُعدّل البيانات')
+  const knownIds = new Set(ids), maxVersion = ids[ids.length - 1]
+  const hasMigrations = tableExists('migrations'), hasMeta = tableExists('meta')
+  if (!hasMigrations && (hasMeta || tableExists('snapshots'))) throw new Error('سجل ترحيلات القاعدة مفقود — لم تُعدّل البيانات؛ راجع النسخة الأصلية')
+  let applied = new Set<number>()
+  if (hasMigrations) {
+    const rows = db.prepare('SELECT id FROM migrations').all() as { id: number }[]
+    if (!hasMeta || !rows.length || rows.some(row => !Number.isSafeInteger(row.id) || !knownIds.has(row.id))) throw new Error('مخطط قاعدة البيانات غير معروف لهذا الإصدار — لم تُعدّل البيانات؛ استخدم الإصدار المناسب ولا تستعد نسخة تلقائياً')
+    applied = new Set(rows.map(row => row.id))
+    let missing = false
+    for (const id of ids) {
+      if (!applied.has(id)) missing = true
+      else if (missing) throw new Error('سجل ترحيلات القاعدة غير متسلسل — لم تُعدّل البيانات')
+    }
+  }
+  if (hasMeta) {
+    const version = readMeta(db, 'schema_version')
+    if (version !== null && (!/^[1-9]\d*$/.test(version) || !Number.isSafeInteger(Number(version)) || Number(version) > maxVersion)) throw new Error('إصدار مخطط قاعدة البيانات غير مدعوم — لم تُعدّل البيانات؛ استخدم الإصدار المناسب ولا تستعد نسخة تلقائياً')
+    const latestApplied = ids.filter(id => applied.has(id)).at(-1)
+    if (version !== null && latestApplied !== undefined && Number(version) !== latestApplied) throw new Error('إصدار المخطط لا يطابق سجل الترحيلات — لم تُعدّل البيانات')
+  }
+}
+
+/** نسخة مستقلة قبل الترحيل، تُنشر فقط بعد فحص سلامتها ومطابقة أدلة اللقطات. */
+async function verifiedMigrationBackup(db: Database.Database, backupsDir: string, migrationId: number): Promise<void> {
+  mkdirSync(backupsDir, { recursive: true })
+  const base = `pre-migration-${migrationId}-${stamp()}-${randomUUID()}`
+  const temporary = join(backupsDir, `${base}.tmp`), destination = join(backupsDir, `${base}.db`)
+  // الملكية الحصرية تمنع استبدال ملف سابق حتى عند تزامن عمليتي ترحيل.
+  writeFileSync(temporary, Buffer.alloc(0), { flag: 'wx', mode: 0o600 })
+  try {
+    await db.backup(temporary)
+    const backup = new Database(temporary, { fileMustExist: true })
+    try {
+      const checkpoint = backup.pragma('wal_checkpoint(TRUNCATE)') as { busy: number }[]
+      if (checkpoint.some(row => row.busy !== 0) || backup.pragma('journal_mode = DELETE', { simple: true }) !== 'delete') throw new Error('تعذّر تثبيت نسخة ما قبل الترحيل كملف مستقل')
+      if (backup.pragma('integrity_check', { simple: true }) !== 'ok') throw new Error('فحص سلامة نسخة ما قبل الترحيل فشل')
+      const evidence = (connection: Database.Database): string => {
+        const migrations = connection.prepare('SELECT id, name, at FROM migrations ORDER BY id').all()
+        const hasSnapshots = Boolean(connection.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='snapshots'").get())
+        const snapshots = hasSnapshots ? (connection.prepare('SELECT store_name, revision, payload_json FROM snapshots ORDER BY store_name').all() as { store_name: string; revision: number; payload_json: string | null }[]).map(row => ({ name: row.store_name, revision: row.revision, payloadHash: row.payload_json === null ? null : createHash('sha256').update(row.payload_json).digest('hex') })) : null
+        return JSON.stringify({ migrations, snapshots })
+      }
+      if (evidence(db) !== evidence(backup)) throw new Error('أدلة نسخة ما قبل الترحيل لا تطابق القاعدة — لم يبدأ الترحيل')
+    } finally { backup.close() }
+    // نفس القرص ونشر حصري: لا تظهر نسخة جزئية باسم db ولا نكتب فوق نسخة أخرى.
+    linkSync(temporary, destination)
+  } finally {
+    for (const suffix of ['', '-wal', '-shm']) { try { unlinkSync(temporary + suffix) } catch { /* ملفات النسخة المؤقتة فقط */ } }
+  }
+}
+
+export async function applyMigrationsTo(db: Database.Database, backupsDir: string, migrations: readonly { id: number; name: string; sql: string; apply?: (db: Database.Database) => void }[] = MIGRATIONS): Promise<void> {
+  assertCompatibleSchema(db, migrations)
   const hasTable = db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='migrations'").get() as { name: string } | undefined
   const applied = hasTable
     ? new Set((db.prepare('SELECT id FROM migrations').all() as { id: number }[]).map((row) => row.id))
@@ -477,18 +635,31 @@ export async function applyMigrationsTo(db: Database.Database, backupsDir: strin
   const fresh = !hasTable
   for (const migration of migrations) {
     if (applied.has(migration.id)) continue
+    // data_version يرصد كاتباً على اتصال آخر؛ total_changes يرصد اتصالنا نفسه.
+    // schema_version هنا رقم SQLite الداخلي، وليس meta.schema_version الخاص بالتطبيق.
+    const version = db.pragma('data_version', { simple: true })
+    const schemaCookie = db.pragma('schema_version', { simple: true })
+    const changes = (db.prepare('SELECT total_changes() AS n').get() as { n: number }).n
     if (!fresh) {
-      /* قاعدة صارمة (§3.3): نسخة احتياطية قبل تنفيذ أي ترحيل — التحديث
-         التلقائي قد يصل مع ترحيل: التحديث ← نسخة ← ترحيل ← فحص ← إقلاع */
-      const dest = join(backupsDir, `pre-migration-${migration.id}-${stamp()}.db`)
-      mkdirSync(backupsDir, { recursive: true })
-      await db.backup(dest)
+      await verifiedMigrationBackup(db, backupsDir, migration.id)
     }
     db.transaction(() => {
+      if (db.pragma('data_version', { simple: true }) !== version || db.pragma('schema_version', { simple: true }) !== schemaCookie || (db.prepare('SELECT total_changes() AS n').get() as { n: number }).n !== changes) throw new Error('تغيرت القاعدة أثناء النسخ قبل الترحيل — أُوقف الترحيل دون استبدال البيانات')
+      // لا نمنع قاعدة قديمة بها مخالفات سابقة، لكن الترحيل لا يجوز أن يضيف مخالفة.
+      const beforeForeignKeys = new Map<string, number>()
+      for (const row of db.pragma('foreign_key_check') as unknown[]) { const key = JSON.stringify(row); beforeForeignKeys.set(key, (beforeForeignKeys.get(key) ?? 0) + 1) }
       db.exec(migration.sql)
+      migration.apply?.(db)
       db.prepare('INSERT INTO migrations (id, name, at) VALUES (?, ?, ?)').run(migration.id, migration.name, nowIso())
       db.prepare('INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run('schema_version', String(migration.id))
-    })()
+      const integrity = db.pragma('integrity_check', { simple: true }) as unknown
+      if (integrity !== 'ok') throw new Error(`فحص سلامة القاعدة فشل داخل الترحيل: ${String(integrity)}`)
+      for (const row of db.pragma('foreign_key_check') as unknown[]) {
+        const key = JSON.stringify(row), remaining = beforeForeignKeys.get(key) ?? 0
+        if (!remaining) throw new Error('الترحيل يضيف مخالفة علاقات — أُلغي دون استبدال البيانات')
+        beforeForeignKeys.set(key, remaining - 1)
+      }
+    }).immediate()
   }
   const integrity = db.pragma('integrity_check', { simple: true }) as unknown
   if (integrity !== 'ok') throw new Error(`فحص سلامة القاعدة فشل بعد الترحيل: ${String(integrity)}`)

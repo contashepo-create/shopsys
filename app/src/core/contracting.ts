@@ -11,9 +11,9 @@
  * - تكلفة: 5110 ← 1101 (نقدي) | 2101 (آجل على مورد/مقاول باطن)
  * - إفراج محتجز: 1101 ← 1105
  */
-import { addCalendarMonths } from './time.ts'
+import { addCalendarMonths, calendarDateIso } from './time.ts'
 import { isValidExpiryDate } from './batches.ts'
-import { addMinor, type Minor } from './money.ts'
+import { addMinor, exactNonNegativePercent, roundNonNegativeRatio, splitExactInclusiveTax, type Minor } from './money.ts'
 import { assertBalanced, type JournalLine } from './ledger.ts'
 import { creditedProjectRetention } from './projectExtractNet.ts'
 import { FinancialDataReviewError } from './financialDataReview.ts'
@@ -56,6 +56,8 @@ export interface Project {
   operationalStatusHistory?: { from: ProjectOperationalStatus; to: ProjectOperationalStatus; reason: string; at: string; by: string }[]
   /** وقت إقفال النظام الفعلي عند تحصيل المحتجز؛ قد لا يوجد في المشاريع القديمة. */
   completedAt?: string
+  /** 1.0.81 (د3): التسوية الختامية المعتمدة التي أقفلت المشروع — أو أُثبّتت بعد إقفاله بتحصيل المحتجز. */
+  finalSettlementId?: number | null
   notes: string
   /* بيانات تشغيلية موسعة (أمر التعديل: نماذج احترافية) — كلها اختيارية */
   contractNumber?: string // رقم العقد الرسمي مع الجهة
@@ -72,6 +74,139 @@ export interface Project {
   actualHandoverDate?: string | null
   /** مدة فترة الضمان/الصيانة بالشهور بعد التسليم — بعدها يستحق الإفراج عن المحتجز المتبقي */
   defectsLiabilityMonths?: number | null
+  /**
+   * البند 5 (IFRS 15): أساس الاعتراف بالإيراد كما يحدده العقد — يُختار صراحة ولا
+   * يُستنتج من القيود. غيابه = «غير محدد» فتُحجب أرقام مركز العقد ولا تُخمَّن.
+   */
+  revenueRecognition?: RevenueRecognitionBasis | null
+  /** دليل الأساس من العقد (بند/صفحة/طبيعة الأعمال) — مطلوب عند تحديد الأساس. */
+  revenueRecognitionEvidence?: string
+  /** قيمة العقد كما وردت في العقد شاملة الضريبة (إن كان العقد شاملاً) — للتوثيق فقط. */
+  contractGrossMinor?: number | null
+  /** نسبة الضريبة التي فُكّت من القيمة الشاملة؛ contractValueMinor هو الصافي دائماً. */
+  contractVatPercent?: number | null
+  /**
+   * نوع العقد (2026-12-07): كيف تُقاس الأعمال وتُفوَّط. غيابه = قياسي (السلوك التاريخي).
+   * انظر ContractType.
+   */
+  contractType?: ContractType | null
+  /**
+   * هامش تجاوز كميات العقد المسموح استخلاصه دون أمر تغيير (٪، 0–50) — للعقد القياسي
+   * فقط؛ الكميات في BOQ تقديرية ويُعاد قياسها. المقطوعية لا تُسعَّر بالكميات ⇒ 0.
+   */
+  quantityTolerancePercent?: number | null
+  /**
+   * هوامش فئات التكلفة لعقد «تكلفة + هامش» (cost_plus، البند 2 — 2026-12-07): نسبة
+   * صحيحة 0–200 لكل فئة (مواد/عمالة/معدات/باطن/أخرى)؛ الفئة الغائبة = 0٪. لا تُقرأ
+   * إلا لنوع cost_plus — قراءة فقط، لا تخمين.
+   */
+  costPlusMargins?: Partial<Record<CostKind, number>> | null
+  /** سقف اختياري (صافي بلا ضريبة، بالملّي) للمستحق التراكمي لعقد التكلفة + هامش — null = بلا سقف. */
+  costPlusCeilingMinor?: number | null
+}
+
+/**
+ * نوع العقد — يحدد كيف تُقاس الأعمال وتُفوَّط (سد فجوة «أنواع العقود» 2026-12-07):
+ * • unit_rate  قياسي / إعادة قياس: كميات BOQ تقديرية؛ يُحصر المنفَّذ ويُفوَّط بسعر
+ *   الوحدة. يُسمح بتجاوز كمية العقد حتى quantityTolerancePercent دون أمر تغيير
+ *   (ممارسة FIDIC والعقود الحكومية: «الكميات تقديرية»)، وفوق الهامش يلزم أمر تغيير
+ *   معتمد. المستخلص بالكميات هو الطبيعي، وبالنسب متاح.
+ * • lump_sum  مقطوعية: القيمة ثابتة؛ يُقاس التقدم بنسبة الإنجاز ولا يُعاد تسعير
+ *   الكميات. المستخلص بالنسب فقط؛ أوامر تغيير الكمية غير متاحة (نطاق جديد بقيمة فقط).
+ * • cost_plus  تكلفة + هامش (البند 2 — 2026-12-07): لا يُسعَّر ببنود BOQ ولا بنِسب؛
+ *   المستخلص = Σ التكاليف المؤهلة على المشروع (ح/ 5110) حتى تاريخه × (1 + هامش فئتها)
+ *   تراكمياً − المستخلصات السابقة الصافية. التكلفة الموسومة «غير قابل للفوترة» تُستبعد.
+ *   سقف اختياري costPlusCeilingMinor لا يتجاوزه التراكمي. الإيراد يُعترف به على مدى
+ *   الزمن بطريقة التكلفة-إلى-التكلفة (IFRS 15) — انظر core/costPlus.ts.
+ * غياب الحقل = قياسي — لا يُخمَّن لنفسه نوع آخر.
+ */
+export type ContractType = 'unit_rate' | 'lump_sum' | 'cost_plus'
+export const CONTRACT_TYPE_LABELS: Record<ContractType, string> = {
+  unit_rate: 'قياسي (إعادة قياس)',
+  lump_sum: 'مقطوعية',
+  cost_plus: 'تكلفة + هامش (Cost-Plus)',
+}
+export const QUANTITY_TOLERANCE_MAX_PERCENT = 50
+/** أقصى هامش فئة لعقد التكلفة + هامش (٪) — هامش أعلى منه ليس تكلفة + هامش بل تسعير حر. */
+export const COST_PLUS_MARGIN_MAX_PERCENT = 200
+export const COST_KINDS: readonly CostKind[] = ['materials', 'labor', 'equipment', 'subcontract', 'other']
+
+/** تحقق حقلي نوع العقد وهامش الكميات وهوامش التكلفة — يُستدعى من الإنشاء/التعديل/تعديل البنود وحارس اللقطة. */
+export function validateContractTypeFields(p: Pick<Project, 'contractType' | 'quantityTolerancePercent' | 'costPlusMargins' | 'costPlusCeilingMinor'>): string[] {
+  const errors: string[] = []
+  if (p.contractType != null && p.contractType !== 'unit_rate' && p.contractType !== 'lump_sum' && p.contractType !== 'cost_plus') errors.push('نوع العقد غير معروف')
+  const tol = p.quantityTolerancePercent ?? 0
+  if (!Number.isInteger(tol) || tol < 0 || tol > QUANTITY_TOLERANCE_MAX_PERCENT) errors.push(`هامش تجاوز الكميات بين 0 و${QUANTITY_TOLERANCE_MAX_PERCENT}٪`)
+  if (p.contractType === 'lump_sum' && tol !== 0) errors.push('العقد المقطوعي لا يُسعَّر بالكميات — اترك هامش التجاوز صفراً')
+  if (p.contractType === 'cost_plus' && tol !== 0) errors.push('عقد التكلفة + هامش لا يُسعَّر بالكميات — اترك هامش التجاوز صفراً')
+  const margins = p.costPlusMargins ?? null
+  if (margins && typeof margins === 'object') {
+    let nonzero = false
+    for (const [kind, pct] of Object.entries(margins) as [string, number | undefined][]) {
+      if (!(COST_KINDS as readonly string[]).includes(kind)) { errors.push('فئة هامش غير معروفة'); continue }
+      if (pct == null) continue
+      nonzero = nonzero || pct !== 0
+      if (!Number.isInteger(pct) || pct < 0 || pct > COST_PLUS_MARGIN_MAX_PERCENT) errors.push(`هامش فئة «${COST_KIND_LABELS[kind as CostKind].nameAr}» بين 0 و${COST_PLUS_MARGIN_MAX_PERCENT}٪`)
+    }
+    if (p.contractType !== 'cost_plus' && nonzero) errors.push('هوامش الفئات تُدخل لعقد «تكلفة + هامش» فقط — اختر النوع أولاً أو أدخل صفراً')
+  } else if (margins != null) errors.push('هوامش الفئات غير صالحة')
+  const ceiling = p.costPlusCeilingMinor ?? null
+  if (ceiling != null && (!Number.isSafeInteger(ceiling) || ceiling < 0)) errors.push('سقف عقد التكلفة + هامش غير صالح')
+  if (p.contractType !== 'cost_plus' && (ceiling ?? 0) > 0) errors.push('السقف التعاقدي يُدخل لعقد «تكلفة + هامش» فقط')
+  return errors
+}
+
+/** نوع العقد الفعلي: الغياب يعني قياسياً (سلوك تاريخي) — دالة قراءة لا تخمين نوع آخر. */
+export function projectContractType(p: Pick<Project, 'contractType'>): ContractType {
+  return p.contractType ?? 'unit_rate'
+}
+
+/** هامش تجاوز الكميات الفعلي للمشروع: القياسي فقط؛ المقطوعي صفر دائماً (لا يُسعَّر بالكميات). */
+export function projectQuantityTolerancePercent(p: Pick<Project, 'contractType' | 'quantityTolerancePercent'>): number {
+  return projectContractType(p) === 'unit_rate' ? (p.quantityTolerancePercent ?? 0) : 0
+}
+
+/**
+ * هوامش فئات التكلفة الفعلية — لعقد التكلفة + هامش فقط؛ غيره أصفار (لا تُقرأ هوامش
+ * محفوظة لنوع آخر). الفئة الغائبة = 0٪.
+ */
+export function projectCostPlusMargins(p: Pick<Project, 'contractType' | 'costPlusMargins'>): Record<CostKind, number> {
+  const zero: Record<CostKind, number> = { materials: 0, labor: 0, equipment: 0, subcontract: 0, other: 0 }
+  if (projectContractType(p) !== 'cost_plus') return zero
+  const m = p.costPlusMargins ?? {}
+  for (const kind of COST_KINDS) zero[kind] = Number.isInteger(m[kind]) ? (m[kind] as number) : 0
+  return zero
+}
+
+/** السقف التعاقدي الفعلي لعقد التكلفة + هامش (صافي بالملّي) — null حين لا سقف أو لا نوع cost_plus. */
+export function projectCostPlusCeilingMinor(p: Pick<Project, 'contractType' | 'costPlusCeilingMinor'>): number | null {
+  if (projectContractType(p) !== 'cost_plus') return null
+  const cap = p.costPlusCeilingMinor ?? null
+  return cap != null && Number.isSafeInteger(cap) && cap > 0 ? cap : null
+}
+
+/**
+ * التحقق من أمر السقف (cost_plus) قبل إنشائه: لعقد تكلفة + هامش فقط، والسقف الجديد مبلغ صحيح
+ * موجب يختلف عن السقف الحالي. أما «لا يهبط تحت المستخلصات التراكمية» فيُتحقق عند الاعتماد في
+ * المخزن (يحتاج قراءة المستخلصات). نقية — ترمي عند نوع غير معروف في المشروع فقط.
+ */
+export function validateCostPlusCeilingChange(project: Pick<Project, 'contractType' | 'costPlusCeilingMinor'>, toMinor: number): string[] {
+  const errors: string[] = []
+  if (projectContractType(project) !== 'cost_plus') errors.push('أمر السقف لعقد تكلفة + هامش فقط')
+  if (!Number.isSafeInteger(toMinor) || toMinor <= 0) errors.push('السقف الجديد مبلغ صحيح موجب بالوحدة الصغرى')
+  else if (projectCostPlusCeilingMinor(project) === toMinor) errors.push('السقف الجديد يطابق السقف الحالي')
+  return errors
+}
+
+/** قيمة هامش فئة على تكلفة مؤهلة: التكلفة × النسبة ÷ 100 بأقرب وحدة صغرى (سالب يبقى سالباً). */
+export function costPlusMarkupMinor(eligibleMinor: number, marginPercent: number): number {
+  return Math.round((eligibleMinor * marginPercent) / 100)
+}
+
+/** سقف الكمية التراكمية (بالملّي) المسموح استخلاصه لبند دون أمر تغيير: كمية العقد × (1 + الهامش). */
+export function quantityCeilingMilli(contractQty: number, tolerancePercent: number | null | undefined): number {
+  const tol = tolerancePercent ?? 0
+  return Math.round(contractQty * 1000 * (100 + tol) / 100)
 }
 
 export function validateProject(p: Pick<Project, 'nameAr' | 'contractValueMinor' | 'retentionPercent'>): string[] {
@@ -80,6 +215,146 @@ export function validateProject(p: Pick<Project, 'nameAr' | 'contractValueMinor'
   if (!Number.isInteger(p.contractValueMinor) || p.contractValueMinor <= 0) errors.push('قيمة العقد يجب أن تكون موجبة')
   if (p.retentionPercent < 0 || p.retentionPercent > 20) errors.push('نسبة المحتجز بين 0 و20٪')
   return errors
+}
+
+/* ─── البند 5 — IFRS 15: أساس الاعتراف بالإيراد ومركز العقد (عرض إفصاح لا يُرحّل) ───
+   القيود المعتمدة تبقى قيود المستخلصات (4107/1104/1105/2102)؛ ما هنا **قراءة** تجيب:
+   ماذا يجب أن يُظهر المركز المالي وفق الأساس التعاقدي المختار؟ إن خالف ما رُحّل،
+   يظهر الفرق صراحة للتسوية اليدوية — لا تُنشأ قيود تلقائية ولا تُعدَّل مستندات. */
+
+export type RevenueRecognitionBasis = 'over_time' | 'point_in_time'
+
+export const REVENUE_RECOGNITION_LABELS: Record<RevenueRecognitionBasis, string> = {
+  over_time: 'على مدى الزمن',
+  point_in_time: 'عند نقطة زمنية (التسليم)',
+}
+
+export const REVENUE_RECOGNITION_EVIDENCE_MAX = 300
+
+export type ContractPositionStatus = 'unspecified' | 'aligned' | 'before_handover' | 'after_handover'
+
+export interface ContractPosition {
+  basis: RevenueRecognitionBasis | null
+  status: ContractPositionStatus
+  /** الأعمال المفوترة صافية الإشعارات الدائنة، قبل الضريبة — من المستخلصات المثبتة. */
+  billedNetMinor: Minor
+  /** الإيراد الذي يقتضيه الأساس حتى تاريخه؛ null حين لا أساس. */
+  recognizedRevenueMinor: Minor | null
+  /** أصل العقد = إيراد معترف به لم يُفوتر (recognized − billed) موجباً. */
+  contractAssetMinor: Minor | null
+  /** التزام العقد = مفوتر لم يُعترف به (billed − recognized) موجباً. */
+  contractLiabilityMinor: Minor | null
+  handoverDate: string | null
+  /** ملاحظة حدود بالعربية تُعرض كما هي في الشاشة والطباعة. */
+  note: string
+}
+
+export function validateRevenueRecognition(input: {
+  basis: RevenueRecognitionBasis | null | undefined
+  evidence: string | undefined
+}): string[] {
+  const errors: string[] = []
+  const basis = input.basis ?? null
+  if (basis != null && basis !== 'over_time' && basis !== 'point_in_time') errors.push('أساس الاعتراف بالإيراد غير صالح')
+  const evidence = (input.evidence ?? '').trim()
+  if (basis != null && !evidence) errors.push('دليل أساس الاعتراف من العقد مطلوب (بند/طبيعة الأعمال)')
+  if (evidence.length > REVENUE_RECOGNITION_EVIDENCE_MAX) errors.push(`دليل أساس الاعتراف بحد أقصى ${REVENUE_RECOGNITION_EVIDENCE_MAX} حرف`)
+  if (basis == null && evidence) errors.push('اختر أساس الاعتراف أولاً أو احذف دليله')
+  return errors
+}
+
+export interface ContractPositionInput {
+  project: Pick<Project, 'revenueRecognition' | 'actualHandoverDate'> & Partial<Pick<Project, 'contractType'>> & { contractEffectiveMinor: Minor }
+  billedNetMinor: Minor
+  extractsCount: number
+}
+
+export function contractPosition(input: ContractPositionInput): ContractPosition {
+  const { project, billedNetMinor, extractsCount } = input
+  const basis = project.revenueRecognition ?? null
+  const handover = project.actualHandoverDate ?? null
+  if (basis == null) {
+    return {
+      basis: null, status: 'unspecified', billedNetMinor, recognizedRevenueMinor: null, contractAssetMinor: null, contractLiabilityMinor: null,
+      handoverDate: handover,
+      note: 'أساس الاعتراف بالإيراد غير محدد في العقد — تُحجب أرقام أصل/التزام العقد ولا تُخمَّن. حدّده من بيانات المشروع مع دليل العقد.',
+    }
+  }
+  if (basis === 'over_time' && projectContractType(project) === 'cost_plus') {
+    // البند 2 — عقد تكلفة + هامش: التكلفة-إلى-تكلفة تعطي إيراداً معترفاً به = المؤهلة × (1+هامش) = المفوتر؛
+    // لا WIP غير مستخلص ما دام المستخلص يُبنى من التكاليف (الفارق فقط تكاليف لم تُستخلص بعد — تُذكر).
+    return {
+      basis, status: 'aligned', billedNetMinor, recognizedRevenueMinor: billedNetMinor, contractAssetMinor: 0, contractLiabilityMinor: 0,
+      handoverDate: handover,
+      note: 'عقد تكلفة + هامش على مدى الزمن بطريقة التكلفة-إلى-التكلفة (IFRS 15): الإيراد المعترف به = التكلفة المؤهلة × (1 + هامش فئتها) وهو ما تُرخّله المستخلصات (4107)؛ نسبة الإنجاز = المؤهلة ÷ موازنة الفئات (إن أُدخلت) وتُعرض في محرر المستخلص. التكاليف المؤهلة التي لم تُستخلص بعد أصل عقد محتمل يُقاس بإصدار المستخلص.',
+    }
+  }
+  if (basis === 'over_time') {
+    // النظام يعترف بالإيراد بالمستخلصات المعتمدة (4107) — أي الإيراد المعترف به = المفوتر الصافي.
+    // الأعمال المنفذة غير المستخلصة (WIP) لا تُقاس هنا بنسبة إنجاز مستقلة؛ يُذكر صراحة.
+    return {
+      basis, status: 'aligned', billedNetMinor, recognizedRevenueMinor: billedNetMinor, contractAssetMinor: 0, contractLiabilityMinor: 0,
+      handoverDate: handover,
+      note: 'على مدى الزمن: الإيراد المعترف به = المستخلصات المعتمدة صافية الإشعارات (4107)، فلا أصل ولا التزام عقد من الفوترة. الأعمال المنفذة غير المستخلصة (WIP) لا تُقاس بنسبة إنجاز مستقلة هنا — سجّلها بتسوية يدوية موثقة إن لزم.',
+    }
+  }
+  // point_in_time: لا إيراد قبل التسليم؛ المفوتر قبله التزام عقد (إيراد غير مكتسب)، وبعده يُعترف بالعقد الفعلي كاملاً.
+  if (!handover) {
+    return {
+      basis, status: 'before_handover', billedNetMinor, recognizedRevenueMinor: 0, contractAssetMinor: 0, contractLiabilityMinor: billedNetMinor,
+      handoverDate: null,
+      note: extractsCount > 0
+        ? 'نقطة زمنية قبل التسليم: الإيراد المعترف به صفر وفق الأساس التعاقدي، وكل المفوتر التزام عقد (إيراد غير مكتسب) — بينما قيود المستخلصات رحّلته إيراداً (4107). تسوية الفرق يدوية موثقة عند إعداد القوائم.'
+        : 'نقطة زمنية قبل التسليم: لا فوترة بعد — لا أصل ولا التزام عقد.',
+    }
+  }
+  const recognized = project.contractEffectiveMinor
+  const diff = recognized - billedNetMinor
+  return {
+    basis, status: 'after_handover', billedNetMinor, recognizedRevenueMinor: recognized,
+    contractAssetMinor: diff > 0 ? diff : 0, contractLiabilityMinor: diff < 0 ? -diff : 0, handoverDate: handover,
+    note: diff > 0
+      ? 'بعد التسليم: الإيراد المعترف به = قيمة العقد الفعلية؛ ما لم يُفوتر بعد أصل عقد (مستحق غير مفوتر) حتى إصدار مستخلصه.'
+      : diff < 0
+        ? 'بعد التسليم: المفوتر يزيد على قيمة العقد الفعلية — الفائق التزام عقد (أو مستخلص زائد) يحتاج مراجعة/أمر تغيير.'
+        : 'بعد التسليم: المفوتر = قيمة العقد الفعلية — لا أصل ولا التزام عقد.',
+  }
+}
+
+/**
+ * فكّ ضريبة شاملة من قيمة عقد: الصافي = الإجمالي × 100 ÷ (100 + النسبة)، بأقرب وحدة صغرى.
+ * الإجمالي سالب أو نسبة خارج [0, 100] تُرفض — لا تُخمَّن قيمة عقد.
+ */
+export function netFromInclusiveVat(grossMinor: Minor, vatPercent: number): Minor {
+  if (!Number.isSafeInteger(grossMinor) || grossMinor < 0) throw new FinancialDataReviewError('قيمة العقد الشاملة', 'قيمة غير صحيحة')
+  if (!Number.isFinite(vatPercent) || vatPercent < 0 || vatPercent > 100) throw new FinancialDataReviewError('نسبة الضريبة', 'نسبة غير صالحة')
+  return Math.round((grossMinor * 100) / (100 + vatPercent))
+}
+
+export const CONTRACT_VAT_PERCENTS = [0, 5, 15] as const
+
+/**
+ * حارس اللقطة (الدمج/الاستعادة/المزامنة): القيمة الشاملة لا تنفصل عن صافيها ونسبتها،
+ * وأساس الاعتراف لا ينفصل عن دليله. السجلات القديمة بلا هذه الحقول تمرّ كما هي — لا
+ * يُختلق لها شيء؛ والمتناقض يُرفض كاملاً لا يُصحَّح جزئياً.
+ */
+export function assertProjectContractFieldsSafe(snapshot: Record<string, unknown>): void {
+  const projects = snapshot.projects
+  if (!Array.isArray(projects)) return
+  for (const row of projects as unknown[]) {
+    if (!row || typeof row !== 'object') continue
+    const project = row as Record<string, unknown>
+    const gross = project.contractGrossMinor ?? null
+    const percent = project.contractVatPercent ?? null
+    if (gross != null || percent != null) {
+      if (typeof gross !== 'number' || !Number.isSafeInteger(gross) || typeof percent !== 'number' || !Number.isInteger(percent)) throw new Error('قيمة العقد الشاملة ونسبة ضريبتها يُحفظان معاً — لقطة غير متطابقة')
+      if (netFromInclusiveVat(gross, percent) !== project.contractValueMinor) throw new Error('قيمة العقد (الصافي) لا تطابق القيمة الشاملة بعد فك الضريبة — لقطة غير متطابقة')
+    }
+    if (project.revenueRecognition != null && (project.revenueRecognition !== 'over_time' && project.revenueRecognition !== 'point_in_time')) throw new Error('أساس الاعتراف بالإيراد غير صالح — لقطة غير متطابقة')
+    const typeErrors = validateContractTypeFields(project as unknown as Pick<Project, 'contractType' | 'quantityTolerancePercent'>)
+    if (typeErrors.length) throw new Error(`${typeErrors[0]} — لقطة غير متطابقة`)
+    if (project.revenueRecognition != null && (typeof project.revenueRecognitionEvidence !== 'string' || !project.revenueRecognitionEvidence.trim())) throw new Error('أساس الاعتراف بالإيراد بلا دليل من العقد — لقطة غير متطابقة')
+  }
 }
 
 /** نهاية تقويمية استرشادية فقط: لا تثبت التسليم أو حق التحصيل التعاقدي. */
@@ -290,21 +565,31 @@ export function buildRetentionReleaseEntry(amountMinor: Minor, label: string, tr
 
 export interface ProjectProfit {
   extractedMinor: Minor // إجمالي المستخلصات (قيمة الأعمال)
+  /** صافي إيراد الفواتير البيع الإضافية المرتبطة بالمشروع ومرتجعاتها — من الدفتر بعد مطابقة كل مستند بقيدة */
+  additionalRevenueMinor: Minor
   costsMinor: Minor
+  /** تكلفة الفواتير الإضافية (5101 والمصروفات الداخلية لها) ومرتجعاتها — من الدفتر؛ منفصلة عن تكاليف المشروع */
+  additionalCostMinor: Minor
+  additionalSalesCount: number
+  additionalReturnsCount: number
   costsByKind: Record<CostKind, Minor>
-  profitMinor: Minor
-  marginPercent: number // هامش الربح ٪ من المستخلصات
-  progressPercent: number // نسبة الإنجاز = المستخلصات ÷ قيمة العقد
+  profitMinor: Minor // المستخلصات + إيراد الإضافيات − التكاليف − تكلفة الإضافيات
+  marginPercent: number // هامش الربح ٪ من إجمالي الإيراد (المستخلصات + الإضافيات)
+  progressPercent: number // نسبة الإنجاز = المستخلصات ÷ قيمة العقد (الإضافيات لا تُعدّ إنجاز أعمال)
   retentionHeldMinor: Minor // محتجزات لم يُفرج عنها بعد
 }
+
+/** الفواتير الإضافية المدرَجة في الربح — ناتج `projectAdditionalSales` المطابَق بالدفتر؛ غيابه = لا إضافيات. */
+export interface ProjectProfitAdditional { revenueMinor: Minor; costMinor: Minor; salesCount: number; returnsCount: number }
 
 export function projectProfit(
   project: Pick<Project, 'contractValueMinor'>,
   extracts: readonly { grossMinor: Minor; retentionMinor: Minor }[],
   costs: readonly { kind: CostKind; amountMinor: Minor }[],
   releasedRetentionMinor: Minor,
+  additional?: ProjectProfitAdditional | null,
 ): ProjectProfit {
-  let extracted: number, retained: number, total = 0, profit: number
+  let extracted: number, retained: number, total = 0, profit: number, revenue = 0, additionalCost = 0
   const byKind: Record<CostKind, Minor> = { materials: 0, labor: 0, equipment: 0, subcontract: 0, other: 0 }
   try {
     extracted = extracts.reduce((a, e) => addMinor(a, e.grossMinor), 0)
@@ -314,17 +599,23 @@ export function projectProfit(
       byKind[c.kind] = addMinor(byKind[c.kind], c.amountMinor)
       total = addMinor(total, c.amountMinor)
     }
-    profit = addMinor(extracted, -total)
+    revenue = addMinor(extracted, additional?.revenueMinor ?? 0)
+    additionalCost = additional?.costMinor ?? 0
+    profit = addMinor(addMinor(revenue, -total), -additionalCost)
     addMinor(retained, -releasedRetentionMinor)
   } catch {
     throw new FinancialDataReviewError('تكاليف وربحية المشروع', 'قيمة غير صحيحة أو مجموع خارج النطاق الآمن')
   }
   return {
     extractedMinor: extracted,
+    additionalRevenueMinor: additional?.revenueMinor ?? 0,
     costsMinor: total,
+    additionalCostMinor: additionalCost,
+    additionalSalesCount: additional?.salesCount ?? 0,
+    additionalReturnsCount: additional?.returnsCount ?? 0,
     costsByKind: byKind,
     profitMinor: profit,
-    marginPercent: extracted > 0 ? Math.round((profit / extracted) * 1000) / 10 : 0,
+    marginPercent: revenue > 0 ? Math.round((profit / revenue) * 1000) / 10 : 0,
     progressPercent: project.contractValueMinor > 0 ? Math.min(100, Math.round((extracted / project.contractValueMinor) * 1000) / 10) : 0,
     retentionHeldMinor: Math.max(0, retained - releasedRetentionMinor),
   }
@@ -351,17 +642,22 @@ export interface ProjectReportCard extends ProjectProfit {
   advancesReceivedMinor: Minor
   advancesRecoveredMinor: Minor
   advancesRemainingMinor: Minor
+  /** البند 5 (IFRS 15): مركز العقد وفق الأساس التعاقدي — عرض إفصاح لا يُرحّل. */
+  contractPosition: ContractPosition
+  /** الحساب الختامي: العقد الفعلي × المنفَّذ × غير المنفَّذ/الزائد — قراءة لا تُرحّل. */
+  finalAccount: ProjectFinalAccount
 }
 
 export function projectReportCard(
-  project: Pick<Project, 'contractValueMinor'>,
+  project: Pick<Project, 'contractValueMinor' | 'revenueRecognition' | 'actualHandoverDate'> & Partial<Pick<Project, 'contractType'>>,
   extracts: readonly { grossMinor: Minor; vatMinor: Minor; retentionMinor: Minor; date: string }[],
   costs: readonly { kind: CostKind; amountMinor: Minor }[],
   releasedRetentionMinor: Minor,
   orders: readonly ChangeOrder[],
   advances: readonly { amountMinor: Minor; recoveredMinor: Minor }[],
+  additional?: ProjectProfitAdditional | null,
 ): ProjectReportCard {
-  const base = projectProfit(project, extracts, costs, releasedRetentionMinor)
+  const base = projectProfit(project, extracts, costs, releasedRetentionMinor, additional)
   const pending = orders.filter((o) => o.status === 'draft').reduce((a, o) => a + o.amountMinor, 0)
   const received = advances.reduce((a, x) => a + x.amountMinor, 0)
   const recovered = advances.reduce((a, x) => a + x.recoveredMinor, 0)
@@ -378,6 +674,19 @@ export function projectReportCard(
     advancesReceivedMinor: received,
     advancesRecoveredMinor: recovered,
     advancesRemainingMinor: received - recovered,
+    contractPosition: contractPosition({
+      project: { ...project, contractEffectiveMinor: effectiveContractValue(project.contractValueMinor, orders) },
+      billedNetMinor: base.extractedMinor,
+      extractsCount: extracts.length,
+    }),
+    finalAccount: finalAccountStatement({
+      contractOriginalMinor: project.contractValueMinor,
+      contractEffectiveMinor: effectiveContractValue(project.contractValueMinor, orders),
+      executedNetMinor: base.extractedMinor,
+      retentionHeldMinor: base.retentionHeldMinor,
+      retentionReleasedMinor: releasedRetentionMinor,
+      advancesRemainingMinor: received - recovered,
+    }),
   }
 }
 
@@ -386,22 +695,114 @@ export function projectReportCard(
 /**
  * عرض السعر/المناقصة: مستند غير محاسبي (لا قيد) يسبق العقد —
  * draft → submitted → won | lost، والفائز يتحول لمشروع بضغطة واحدة.
+ * إعادة الفتح (طلب المالك 2026-12-06 — سد فجوة «نهائية won/lost»): won → submitted
+ * بشرط ألا يكون تحوّل لمشروع، وlost → submitted بسبب إلزامي؛ أما lost → won مباشرة
+ * فتبقى مرفوضة (قرار البوابة الموثّق): يُعاد الفتح ثم يُعلن الفوز بخطوتين.
  */
 export type QuotationStatus = 'draft' | 'submitted' | 'won' | 'lost'
 
 export const QUOTATION_STATUS_LABELS: Record<QuotationStatus, { nameAr: string; icon: string }> = {
   draft: { nameAr: 'مسودة', icon: '📝' },
-  submitted: { nameAr: 'مقدَّم', icon: '📤' },
+  submitted: { nameAr: 'مُقدَّم', icon: '📤' },
   won: { nameAr: 'فائز ✓', icon: '🏆' },
   lost: { nameAr: 'خاسر', icon: '❌' },
 }
 
+/** أسباب خسارة العرض (نمط pro-acc lost_reason) — إلزامي عند التسجيل كخاسر أو إعادة فتح خاسر */
+export const QUOTATION_LOST_REASONS = ['price', 'competitor', 'cancelled', 'no_response', 'scope', 'qualified_out', 'other'] as const
+export type QuotationLostReason = (typeof QUOTATION_LOST_REASONS)[number]
+export const QUOTATION_LOST_REASON_LABELS: Record<QuotationLostReason, string> = {
+  price: 'السعر أعلى من المنافسين',
+  competitor: 'فاز منافس آخر',
+  cancelled: 'أُلغي المشروع / طلب العميل',
+  no_response: 'لا استجابة من العميل',
+  scope: 'تغيّر نطاق الأعمال وأُعيد التسعير',
+  qualified_out: 'استُبعد تأهيلياً',
+  other: 'سبب آخر',
+}
+export function isQuotationLostReason(value: unknown): value is QuotationLostReason {
+  return typeof value === 'string' && (QUOTATION_LOST_REASONS as readonly string[]).includes(value)
+}
+
+/** قنوات قبول العميل للعرض */
+export const QUOTATION_ACCEPTANCE_CHANNELS = ['signature', 'email', 'whatsapp', 'phone', 'portal'] as const
+export type QuotationAcceptanceChannel = (typeof QUOTATION_ACCEPTANCE_CHANNELS)[number]
+export const QUOTATION_ACCEPTANCE_CHANNEL_LABELS: Record<QuotationAcceptanceChannel, string> = {
+  signature: 'توقيع على نسخة العرض', email: 'بريد إلكتروني', whatsapp: 'واتساب', phone: 'تأكيد هاتفي', portal: 'بوابة العميل',
+}
+
+/** قناة إرسال/إخراج نسخة العرض */
+export const QUOTATION_SEND_CHANNELS = ['whatsapp', 'pdf', 'print'] as const
+export type QuotationSendChannel = (typeof QUOTATION_SEND_CHANNELS)[number]
+export const QUOTATION_SEND_CHANNEL_LABELS: Record<QuotationSendChannel, string> = { whatsapp: 'واتساب (PDF)', pdf: 'PDF', print: 'طباعة' }
+
+/** لقطة محتوى العرض لحظة حدث — مرجع «ما أُرسل للعميل» و«ما عُدّل» */
+export interface QuotationSnapshot {
+  titleAr: string
+  validUntil: string
+  notes: string
+  discountPercent: number
+  lines: QuotationLine[]
+}
+/** حدث في سجل العرض: تعديل محتوى · تغيير حالة · إرسال نسخة · قبول العميل */
+export interface QuotationEvent {
+  at: string
+  by: string
+  kind: 'edit' | 'status' | 'send' | 'acceptance'
+  from?: QuotationStatus
+  to?: QuotationStatus
+  /** سبب التعديل/الخسارة/إعادة الفتح — إلزامي بعد التقديم */
+  reason?: string
+  note?: string
+  channel?: QuotationSendChannel | QuotationAcceptanceChannel
+  /** الإجمالي شامل الضريبة قبل الحدث وبعده */
+  beforeMinor?: number
+  afterMinor?: number
+  /** لقطة المحتوى **قبل** التعديل أو **عند** الإرسال */
+  snapshot?: QuotationSnapshot
+}
+/** عملات العروض الأجنبية القابلة للاختيار (العملة الأساسية للمنشأة تُستبعد في الواجهة) — رمز ورمز عملة وخانات عشرية */
+export const QUOTATION_CURRENCIES: { code: string; symbol: string; decimals: number; nameAr: string }[] = [
+  { code: 'USD', symbol: '$', decimals: 2, nameAr: 'دولار أمريكي' },
+  { code: 'EUR', symbol: '€', decimals: 2, nameAr: 'يورو' },
+  { code: 'GBP', symbol: '£', decimals: 2, nameAr: 'جنيه إسترليني' },
+  { code: 'SAR', symbol: 'ر.س', decimals: 2, nameAr: 'ريال سعودي' },
+  { code: 'AED', symbol: 'د.إ', decimals: 2, nameAr: 'درهم إماراتي' },
+  { code: 'QAR', symbol: 'ر.ق', decimals: 2, nameAr: 'ريال قطري' },
+  { code: 'KWD', symbol: 'د.ك', decimals: 3, nameAr: 'دينار كويتي' },
+  { code: 'BHD', symbol: 'د.ب', decimals: 3, nameAr: 'دينار بحريني' },
+  { code: 'OMR', symbol: 'ر.ع', decimals: 3, nameAr: 'ريال عماني' },
+  { code: 'EGP', symbol: 'ج.م', decimals: 2, nameAr: 'جنيه مصري' },
+]
+/** إعدادات عملة العرض بالكود — undefined للعملة الأساسية/كود مجهول */
+export function quotationCurrency(code: string | null | undefined): { code: string; symbol: string; decimals: number; nameAr: string } | undefined {
+  const normalized = code?.trim().toUpperCase()
+  return normalized ? QUOTATION_CURRENCIES.find((c) => c.code === normalized) : undefined
+}
+
+/** قالب شروط جاهز يُدرج في عرض السعر بضغطة (طلب المالك 2026-12-06 — قوالب شروط متعددة) */
+export interface QuotationTermsTemplate {
+  id: string
+  nameAr: string
+  text: string
+}
+
+/** نسبة خصم مقيدة 0–100 (قيمة غير عددية = 0) */
+export function normalizeDiscountPercent(value: unknown): number {
+  const n = typeof value === 'number' ? value : Number(value)
+  return Number.isFinite(n) ? Math.min(100, Math.max(0, n)) : 0
+}
+
 export interface QuotationLine {
+  /** صنف الكتالوج الذي أُدرج منه البند (سد فجوة «بنود حرّة بلا كتالوج» 2026-12-06) — اختياري: البند النصي الحر يبقى جائزاً */
+  itemId?: number
   nameAr: string // اسم البند المختصر
   descriptionAr: string // وصف تفصيلي للأعمال
   qty: number
   unitAr: string // م2، م.ط، مقطوعية…
   unitPriceMinor: Minor
+  /** خصم البند ٪ (طلب المالك 2026-12-06) — يُخصم من كمية × سعر الوحدة قبل الضريبة */
+  discountPercent?: number
   /** نسبة ضريبة البند (طلب المالك: العرض كالفاتورة) — 0 = بلا ضريبة */
   vatPercent?: number
   /** السعر شامل الضريبة؟ true = مستخرجة من السعر، false/غياب = مضافة عليه */
@@ -410,9 +811,21 @@ export interface QuotationLine {
   estCostMinor: Minor
 }
 
-/** صافي البند قبل الضريبة (يستخرجها إن كان السعر شاملاً) */
+/** إجمالي البند قبل أي خصم = كمية × سعر وحدة (مقرَّب) */
+export function quotationLineListMinor(line: QuotationLine): Minor {
+  return Math.round(line.qty * line.unitPriceMinor)
+}
+/** خصم البند بالقرش — 0 بلا نسبة أو لقيمة غير عددية (الأقدم لا يرمي) */
+export function quotationLineDiscountMinor(line: QuotationLine): Minor {
+  const percent = normalizeDiscountPercent(line.discountPercent)
+  if (!percent) return 0
+  const gross = quotationLineListMinor(line)
+  if (!Number.isSafeInteger(gross) || gross < 0) return 0
+  return exactNonNegativePercent(gross, percent)
+}
+/** صافي البند بعد خصم البند وقبل خصم المستند والضريبة (يستخرج الضريبة إن كان السعر شاملاً) */
 export function quotationLineNetMinor(line: QuotationLine): Minor {
-  const gross = Math.round(line.qty * line.unitPriceMinor)
+  const gross = quotationLineListMinor(line) - quotationLineDiscountMinor(line)
   const percent = line.vatPercent ?? 0
   if (!percent) return gross
   return line.taxIncluded ? Math.round(gross * 100 / (100 + percent)) : gross
@@ -423,25 +836,86 @@ export function quotationLineTaxMinor(line: QuotationLine): Minor {
   if (!percent) return 0
   const net = quotationLineNetMinor(line)
   // السعر الشامل ثابت؛ التقريب يُطبَّق مرة واحدة على الصافي والضريبة هي الباقي.
-  return line.taxIncluded ? Math.round(line.qty * line.unitPriceMinor) - net : Math.round(net * percent / 100)
+  return line.taxIncluded ? quotationLineListMinor(line) - quotationLineDiscountMinor(line) - net : Math.round(net * percent / 100)
 }
-/** إجمالي البند شاملاً الضريبة */
+/** إجمالي البند (بعد خصمه) شاملاً الضريبة */
 export function quotationLineGrossMinor(line: QuotationLine): Minor {
   return quotationLineNetMinor(line) + quotationLineTaxMinor(line)
 }
-/** إجماليات العرض: صافٍ · ضريبة · شامل (طلب المالك: كالفاتورة) */
-export function quotationTotals(lines: QuotationLine[]): { netMinor: Minor; taxMinor: Minor; grossMinor: Minor } {
-  return lines.reduce((sum, line) => ({
-    netMinor: sum.netMinor + quotationLineNetMinor(line),
-    taxMinor: sum.taxMinor + quotationLineTaxMinor(line),
-    grossMinor: sum.grossMinor + quotationLineGrossMinor(line),
-  }), { netMinor: 0, taxMinor: 0, grossMinor: 0 })
+
+/** نصيب كل بند من الإجماليات بعد خصم البند وخصم المستند — نفس تقريب محرك الفاتورة (computeTotals v2) */
+export interface QuotationLineAllocation {
+  /** كمية × سعر الوحدة قبل الخصم */
+  listMinor: Minor
+  /** خصم البند + نصيبه من خصم المستند */
+  discountMinor: Minor
+  netMinor: Minor
+  taxMinor: Minor
+  totalMinor: Minor
+}
+/**
+ * توزيع خصم المستند على البنود نسبياً بصافي كل بند بعد خصمه، بتقريب تراكمي (المجموع مضمون)،
+ * ثم ضريبة كل بند بنسبته — تطابقاً حرفياً لمحرك الفاتورة حتى يُنقل العرض لفاتورة بالقرش.
+ */
+export function quotationLineAllocations(lines: readonly QuotationLine[], discountPercent = 0): QuotationLineAllocation[] {
+  const docDiscount = normalizeDiscountPercent(discountPercent)
+  const bases = lines.map((line) => quotationLineListMinor(line) - quotationLineDiscountMinor(line))
+  const baseTotal = bases.reduce((a, b) => a + b, 0)
+  const docDiscountMinor = baseTotal > 0 && docDiscount > 0 ? exactNonNegativePercent(baseTotal, docDiscount) : 0
+  let processed = 0
+  return lines.map((line, index) => {
+    const list = quotationLineListMinor(line)
+    const base = bases[index] ?? 0
+    const previous = processed
+    processed += base
+    const share = docDiscountMinor > 0 && baseTotal > 0
+      ? roundNonNegativeRatio(docDiscountMinor, processed, baseTotal) - roundNonNegativeRatio(docDiscountMinor, previous, baseTotal)
+      : 0
+    const afterDocument = base - share
+    const percent = line.vatPercent ?? 0
+    if (!percent || afterDocument <= 0) return { listMinor: list, discountMinor: list - afterDocument, netMinor: afterDocument, taxMinor: 0, totalMinor: afterDocument }
+    if (line.taxIncluded) {
+      const [net, tax] = splitExactInclusiveTax(afterDocument, percent)
+      return { listMinor: list, discountMinor: list - afterDocument, netMinor: net, taxMinor: tax, totalMinor: afterDocument }
+    }
+    const tax = exactNonNegativePercent(afterDocument, percent)
+    return { listMinor: list, discountMinor: list - afterDocument, netMinor: afterDocument, taxMinor: tax, totalMinor: afterDocument + tax }
+  })
 }
 
-/** إجمالي بند = كمية × سعر وحدة (مقرَّب) */
+/** إجماليات العرض: صافٍ · ضريبة · شامل (طلب المالك: كالفاتورة) — بعد خصوم البنود وخصم المستند */
+export function quotationTotals(lines: readonly QuotationLine[], discountPercent = 0): { listMinor: Minor; discountMinor: Minor; netMinor: Minor; taxMinor: Minor; grossMinor: Minor } {
+  const hasDiscounts = normalizeDiscountPercent(discountPercent) > 0 || lines.some((line) => normalizeDiscountPercent(line.discountPercent) > 0)
+  if (!hasDiscounts) {
+    /* بلا خصومات: المعادلة التاريخية كما هي بالقرش (لا تغيير في سلوك العروض القائمة) */
+    const list = lines.reduce((s, l) => s + quotationLineListMinor(l), 0)
+    const netMinor = lines.reduce((s, l) => s + quotationLineNetMinor(l), 0)
+    const taxMinor = lines.reduce((s, l) => s + quotationLineTaxMinor(l), 0)
+    return { listMinor: list, discountMinor: 0, netMinor, taxMinor, grossMinor: netMinor + taxMinor }
+  }
+  const allocations = quotationLineAllocations(lines, discountPercent)
+  const netMinor = allocations.reduce((s, a) => s + a.netMinor, 0)
+  const taxMinor = allocations.reduce((s, a) => s + a.taxMinor, 0)
+  return {
+    listMinor: allocations.reduce((s, a) => s + a.listMinor, 0),
+    discountMinor: allocations.reduce((s, a) => s + a.discountMinor, 0),
+    netMinor,
+    taxMinor,
+    grossMinor: netMinor + taxMinor,
+  }
+}
+
 /** إجمالي التكلفة التقديرية لبنود عرض */
 export function quotationEstCost(lines: readonly QuotationLine[]): Minor {
   return lines.reduce((s, l) => s + Math.round(l.qty * l.estCostMinor), 0)
+}
+
+/** لقطة محتوى العرض لسجله */
+export function quotationSnapshot(q: Pick<Quotation, 'titleAr' | 'validUntil' | 'notes' | 'discountPercent' | 'lines'>): QuotationSnapshot {
+  return {
+    titleAr: q.titleAr, validUntil: q.validUntil, notes: q.notes ?? '', discountPercent: normalizeDiscountPercent(q.discountPercent),
+    lines: q.lines.map((line) => ({ ...line, discountPercent: normalizeDiscountPercent(line.discountPercent) })),
+  }
 }
 
 export interface Quotation {
@@ -457,8 +931,11 @@ export interface Quotation {
   /** لقطات جهة التواصل وقت إنشاء الربط أو تغييره، وليست بطاقة العميل الحالية. */
   customerContactHistory?: CustomerContactEvent[]
   titleAr: string
+  /** تاريخ العرض — يُدخل صراحةً (افتراضياً اليوم) ويُطبع على المستند */
   date: string
   validUntil: string
+  /** خصم على العرض كله ٪ — يُوزَّع على البنود نسبياً (طلب المالك 2026-12-06) */
+  discountPercent?: number
   lines: QuotationLine[]
   status: QuotationStatus
   notes: string
@@ -467,13 +944,58 @@ export interface Quotation {
   winProbability: number
   /** التأمين الابتدائي المطلوب لدخول العطاء (bid bond) — للمتابعة؛ إصداره من خطابات الضمان */
   bidBondMinor: Minor
+  /** سجل العرض: تعديلات (بلقطة ما قبلها وتغييرات الحالة والإرسال والقبول) — يُقرأ ولا يُحرر */
+  events?: QuotationEvent[]
+  /** سبب الخسارة — إلزامي عند lost */
+  lostReason?: QuotationLostReason
+  lostNote?: string
+  /** تواريخ المراحل — أساس تقارير «متوسط أيام البت» والفوز بالشهر */
+  submittedAt?: string
+  wonAt?: string
+  lostAt?: string
+  /** المندوب/الموظف المسؤول عن العرض (طلب المالك 2026-12-06) — إسناد إداري بلا أثر مالي */
+  salesRepEmployeeId?: number | null
+  /** عرض مصدر النسخة عند «نسخ عرض» */
+  copiedFromId?: number | null
+  /** قبول العميل المسجَّل */
+  acceptance?: { at: string; by: string; channel: QuotationAcceptanceChannel; note?: string }
+  /**
+   * عملة العرض (طلب المالك 2026-12-06): الأسعار تُحفظ دائماً بالعملة الأساسية للمنشأة (مصدر
+   * حقيقة واحد لكل التقارير والتحويل)، وتُعرض وتُطبع بالعملة الأجنبية بسعر صرف العرض؛
+   * أي أسعار تُدخل بالعملة الأجنبية تُحوَّل للأساسية عند الحفظ.
+   */
+  currency?: { code: string; rate: number }
+}
+
+/** انتهت صلاحية العرض؟ — مسودة أو مُقدَّم فقط (الفائز/الخاسر أُقفلوا بقرار) */
+export function quotationExpired(q: Pick<Quotation, 'status' | 'validUntil'>, today: string): boolean {
+  return (q.status === 'draft' || q.status === 'submitted') && !!q.validUntil && q.validUntil < today
+}
+/** تنتهي صلاحيته خلال أيام محددة (بما فيه المنتهي) */
+export function quotationExpiringWithin(q: Pick<Quotation, 'status' | 'validUntil'>, today: string, days: number): boolean {
+  if (q.status !== 'draft' && q.status !== 'submitted') return false
+  if (!q.validUntil) return false
+  const limit = addCalendarDays(today, days)
+  return q.validUntil <= limit
+}
+/** فهرس العروض التي فُوّرت بفاتورة بيع — المفتاح معرّف العرض */
+export function invoicedQuotationIds(sales: readonly { sourceQuotationId?: number | null }[]): Set<number> {
+  const ids = new Set<number>()
+  for (const sale of sales) if (sale.sourceQuotationId != null) ids.add(sale.sourceQuotationId)
+  return ids
+}
+/* تاريخ مجرّد يُحسب بـUTC عمداً (تقويم لا لحظة) — calendarDateIso مخرجه المعتمد؛ لا قص UTC خام */
+function addCalendarDays(iso: string, days: number): string {
+  const [y, m, d] = iso.split('-').map(Number)
+  if (![y, m, d].every(Number.isInteger)) return iso
+  return calendarDateIso(new Date(Date.UTC(y, m - 1, d + days)))
 }
 
 /** خط أنابيب المناقصات: القيمة الشاملة للضريبة × احتمالية الفوز (للمقدَّمة فقط). */
 export function quotationPipeline(quotes: readonly Quotation[]): { submittedCount: number; submittedMinor: Minor; expectedMinor: Minor } {
   const submitted = quotes.filter((q) => q.status === 'submitted')
-  const submittedMinor = submitted.reduce((a, q) => a + quotationTotals(q.lines).grossMinor, 0)
-  const expectedMinor = submitted.reduce((a, q) => a + Math.round(quotationTotals(q.lines).grossMinor * q.winProbability / 100), 0)
+  const submittedMinor = submitted.reduce((a, q) => a + quotationTotals(q.lines, q.discountPercent).grossMinor, 0)
+  const expectedMinor = submitted.reduce((a, q) => a + Math.round(quotationTotals(q.lines, q.discountPercent).grossMinor * q.winProbability / 100), 0)
   return { submittedCount: submitted.length, submittedMinor, expectedMinor }
 }
 
@@ -481,7 +1003,14 @@ export function quotationTotal(lines: readonly QuotationLine[]): Minor {
   return lines.reduce((a, l) => a + Math.round(l.qty * l.unitPriceMinor), 0)
 }
 
-export function validateQuotation(q: Pick<Quotation, 'titleAr' | 'clientName' | 'lines'> & { clientId?: number | null }): string[] {
+/** تاريخ صالح YYYY-MM-DD ليس في المستقبل */
+export function isValidQuotationDate(value: unknown, today: string): boolean {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false
+  const parsed = new Date(`${value}T00:00:00Z`)
+  return !Number.isNaN(parsed.getTime()) && calendarDateIso(parsed) === value && value <= today
+}
+
+export function validateQuotation(q: Pick<Quotation, 'titleAr' | 'clientName' | 'lines'> & { clientId?: number | null; date?: string; discountPercent?: number; today?: string }): string[] {
   const errors: string[] = []
   if (!q.titleAr.trim()) errors.push('عنوان العرض مطلوب')
   if (!q.clientName.trim()) errors.push('اسم العميل/الجهة مطلوب')
@@ -492,16 +1021,20 @@ export function validateQuotation(q: Pick<Quotation, 'titleAr' | 'clientName' | 
   if (meaningful.length === 0) errors.push('بند واحد على الأقل بكمية موجبة')
   for (const l of meaningful) {
     if (!Number.isInteger(l.unitPriceMinor) || l.unitPriceMinor < 0) errors.push(`سعر بند «${l.descriptionAr}» غير صحيح`)
+    if (l.discountPercent !== undefined && (!Number.isFinite(l.discountPercent) || l.discountPercent < 0 || l.discountPercent > 100)) errors.push(`خصم بند «${l.descriptionAr}» يجب أن يكون بين 0 و100٪`)
   }
+  if (q.discountPercent !== undefined && (!Number.isFinite(q.discountPercent) || q.discountPercent < 0 || q.discountPercent > 100)) errors.push('خصم العرض يجب أن يكون بين 0 و100٪')
+  /* تاريخ العرض قابل للإدخال (طلب المالك 2026-12-06) لكن ليس في المستقبل — كالمستندات المحاسبية */
+  if (q.date !== undefined && q.today !== undefined && !isValidQuotationDate(q.date, q.today)) errors.push('تاريخ العرض غير صالح أو في المستقبل')
   return [...new Set(errors)]
 }
 
-/** انتقالات حالة العرض المسموحة */
+/** انتقالات حالة العرض المسموحة — إعادة الفتح قرار صريح (طلب المالك 2026-12-06): won/lost → submitted فقط */
 export const QUOTATION_TRANSITIONS: Record<QuotationStatus, QuotationStatus[]> = {
   draft: ['submitted'],
   submitted: ['won', 'lost'],
-  won: [],
-  lost: [],
+  won: ['submitted'], // بشرط ألا يكون تحوّل لمشروع — يُفحص في المستودع
+  lost: ['submitted'], // بسبب إلزامي؛ lost → won مباشرة مرفوضة
 }
 
 /* ─── العُهد ─── */
@@ -624,12 +1157,88 @@ export interface BudgetVarianceRow {
    * تبقى التكلفة ظاهرة في التقرير بلا حكم تجاوز، ولا تُرفع إلى جرس التنبيهات إطلاقاً.
    */
   status: 'ok' | 'warning' | 'over' | 'no-budget'
+  /** التزامات المتعهدَين (2026-12-07): أوامر شراء مؤكدة غير مستلمة + عقود باطن معتمدة لم تُعتمد شهاداتها — 0 إن لم تُمرَّر. */
+  committedMinor: Minor
+  /** المتاح للالتزام بعد الفعلي والملتزم = الموازنة − الفعلي − الملتزم (قد يكون سالباً عند التجاوز). */
+  availableMinor: Minor
+}
+
+/* ─── التزامات المتعهدَين (Committed costs) — 2026-12-07، قرار المالك: الالتزام ينشأ بالاعتماد ───
+   • أمر شراء مرتبط بمشروع، حالته sent/partial: المفتوح لكل سطر = (الكمية − المستلم) × السعر ⇒ فئة «مواد».
+     المسودة ليست التزامًا (لم تُعتمد)، والمكتمل/الملغى صفر. الجزء المستلم يخرج من الالتزام ويصبح فعليًا
+     بالمسار الطبيعي (إضافة للمخزون ثم صرف للمشروع أو فوترة مباشرة على 5110).
+   • عقد مقاول باطن نشط: المفتوح = قيمة العقد − مجموع شهادات الاعتماد ⇒ فئة «مقاولون». الشهادة تحوّل
+     الالتزام إلى فعلي بقيد 5110 عند اعتمادها.
+   القراءة فقط — لا قيد؛ تُعرض في الموازنة كأعمدة «ملتزم» و«المتاح» وتحرس الاعتمادات الجديدة. */
+/** اعتماد التزام (أمر شراء/عقد باطن) يستهلك فوق موازنة فئته — يُطلب تأكيد صريح، لا قصّّ ولا تجاهل. */
+export class CommitmentOverBudgetError extends Error {
+  label: string
+  kind: CostKind
+  consumedMinor: Minor
+  budgetMinor: Minor
+  constructor(label: string, kind: CostKind, consumedMinor: Minor, budgetMinor: Minor) {
+    super(`اعتماد ${label} يرفع استهلاك فئة «${COST_KIND_LABELS[kind].nameAr}» فوق موازنتها — الفعلي والملتزم بعد الاعتماد ${consumedMinor} والموازنة ${budgetMinor}؛ أكد الالتزام فوق الموازنة أو عاين الموازنة`)
+    this.name = 'CommitmentOverBudgetError'
+    this.label = label; this.kind = kind; this.consumedMinor = consumedMinor; this.budgetMinor = budgetMinor
+  }
+}
+
+export interface CommitmentSource {
+  id: number
+  number: string
+  label: string
+  kind: CostKind
+  openMinor: Minor
+  totalMinor: Minor
+}
+export interface ProjectCommitments {
+  rows: Record<CostKind, Minor>
+  totalMinor: Minor
+  purchaseOrdersMinor: Minor
+  subcontractsMinor: Minor
+  sources: CommitmentSource[]
+}
+const COMMITMENT_KINDS: CostKind[] = ['materials', 'labor', 'equipment', 'subcontract', 'other']
+
+export function projectCommitments(input: {
+  purchaseOrders: readonly { id: number; orderNumber: string; status: string; projectId?: number | null; supplierName?: string; lines: readonly { nameAr: string; qty: number; receivedQty?: number; unitPriceMinor: Minor }[] }[]
+  subcontracts: readonly { id: number; contractNumber: string; status: string; projectId: number; contractorName: string; scopeAr: string; contractValueMinor: Minor }[]
+  certificates: readonly { contractId: number; amountMinor: Minor }[]
+  projectId: number
+}): ProjectCommitments {
+  const rows = Object.fromEntries(COMMITMENT_KINDS.map((kind) => [kind, 0])) as Record<CostKind, Minor>
+  const sources: CommitmentSource[] = []
+  for (const order of input.purchaseOrders) {
+    if (order.projectId !== input.projectId || (order.status !== 'sent' && order.status !== 'partial')) continue
+    let open = 0, total = 0
+    for (const line of order.lines) {
+      const lineTotal = addMinor(0, Math.round(line.qty * line.unitPriceMinor))
+      const openQty = Math.max(0, Math.round((line.qty - (line.receivedQty ?? 0)) * 1000) / 1000)
+      open = addMinor(open, Math.round(openQty * line.unitPriceMinor)); total = addMinor(total, lineTotal)
+    }
+    if (open <= 0) continue
+    rows.materials = addMinor(rows.materials, open)
+    sources.push({ id: order.id, number: order.orderNumber, label: `أمر شراء — ${order.supplierName ?? ''}`.trim(), kind: 'materials', openMinor: open, totalMinor: total })
+  }
+  const certifiedByContract = new Map<number, Minor>()
+  for (const cert of input.certificates) certifiedByContract.set(cert.contractId, addMinor(certifiedByContract.get(cert.contractId) ?? 0, cert.amountMinor))
+  for (const sc of input.subcontracts) {
+    if (sc.projectId !== input.projectId || sc.status !== 'active') continue
+    const open = Math.max(0, addMinor(sc.contractValueMinor, -(certifiedByContract.get(sc.id) ?? 0)))
+    if (open <= 0) continue
+    rows.subcontract = addMinor(rows.subcontract, open)
+    sources.push({ id: sc.id, number: sc.contractNumber, label: `مقاول باطن — ${sc.contractorName}${sc.scopeAr ? ` (${sc.scopeAr})` : ''}`, kind: 'subcontract', openMinor: open, totalMinor: sc.contractValueMinor })
+  }
+  const purchaseOrdersMinor = rows.materials, subcontractsMinor = rows.subcontract
+  const totalMinor = COMMITMENT_KINDS.reduce((a, kind) => addMinor(a, rows[kind]), 0)
+  return { rows, totalMinor, purchaseOrdersMinor, subcontractsMinor, sources: sources.sort((a, b) => a.number.localeCompare(b.number, 'en')) }
 }
 
 export function budgetVarianceReport(
   budgets: readonly ProjectBudgetLine[],
   costs: readonly { kind: CostKind; amountMinor: Minor }[],
-): { rows: BudgetVarianceRow[]; totalBudgetMinor: Minor; totalActualMinor: Minor } {
+  commitments?: readonly { kind: CostKind; amountMinor: Minor }[],
+): { rows: BudgetVarianceRow[]; totalBudgetMinor: Minor; totalActualMinor: Minor; totalCommittedMinor: Minor } {
   const kinds: CostKind[] = ['materials', 'labor', 'equipment', 'subcontract', 'other']
   const rows: BudgetVarianceRow[] = []
   try {
@@ -637,20 +1246,26 @@ export function budgetVarianceReport(
     for (const kind of kinds) {
       const budget = budgets.filter((b) => b.kind === kind).reduce((a, b) => addMinor(a, b.amountMinor), 0)
       const actual = costs.filter((c) => c.kind === kind).reduce((a, c) => addMinor(a, c.amountMinor), 0)
-      if (budget === 0 && actual === 0) continue
-      const usage = budget > 0 ? Math.round((actual / budget) * 100) : 0
+      const committed = (commitments ?? []).filter((c) => c.kind === kind).reduce((a, c) => addMinor(a, c.amountMinor), 0)
+      if (budget === 0 && actual === 0 && committed === 0) continue
+      // الاستهلاك والحالة يحسبان على الفعلي + الملتزم: الالتزام يستهلك من الموازنة لحظة اعتماده
+      const consumed = addMinor(actual, committed)
+      const usage = budget > 0 ? Math.round((consumed / budget) * 100) : 0
       rows.push({
         kind, budgetMinor: budget, actualMinor: actual,
         varianceMinor: addMinor(budget, -actual),
         usagePercent: usage,
         // بلا موازنة موجبة لا مقارنة ولا إشعار، وفق قرار المالك.
-        status: budget <= 0 ? 'no-budget' : actual > budget ? 'over' : usage >= 85 ? 'warning' : 'ok',
+        status: budget <= 0 ? 'no-budget' : consumed > budget ? 'over' : usage >= 85 ? 'warning' : 'ok',
+        committedMinor: committed,
+        availableMinor: addMinor(addMinor(budget, -actual), -committed),
       })
     }
     const totalBudgetMinor = rows.reduce((a, r) => addMinor(a, r.budgetMinor), 0)
     const totalActualMinor = rows.reduce((a, r) => addMinor(a, r.actualMinor), 0)
+    const totalCommittedMinor = rows.reduce((a, r) => addMinor(a, r.committedMinor), 0)
     addMinor(totalBudgetMinor, -totalActualMinor) // يستخدم الإجمالي في الواجهة لحساب الانحراف.
-    return { rows, totalBudgetMinor, totalActualMinor }
+    return { rows, totalBudgetMinor, totalActualMinor, totalCommittedMinor }
   } catch { throw new FinancialDataReviewError('موازنة المشروع', 'المبالغ أو المجاميع غير صالحة') }
 }
 
@@ -665,6 +1280,12 @@ export interface ChangeOrder {
   amountMinor: Minor
   /** زيادة كمية بسعر البند الأصلي؛ الأساس لقفل المسودة، والبند الجديد يُنشأ عند الاعتماد فقط. */
   quantityChange?: { originalBoqItemId: number; qty: number; originalQty: number; unitPriceMinor: number; unit: string; generatedBoqItemId?: number }
+  /**
+   * أمر سقف (1.0.79 — قرار المالك المُفوَّض): تعديل السقف التعاقدي لعقد «تكلفة + هامش» بعد
+   * الاستخلص. المبلغ صفر (قيمة العقد التقديرية لا تتغير)؛ يُطبَّق السقف الجديد على المشروع
+   * عند **الاعتماد** فقط — المسودة لا تؤثر، و`fromMinor` يثبت السقف وقت الإنشاء ليرفض الأمر المتقادم.
+   */
+  ceilingChange?: { fromMinor: number | null; toMinor: number }
   status: ChangeOrderStatus
   /** تاريخ المستند الذي أدخله المستخدم، وليس وقت الإنشاء أو الاعتماد. */
   date: string
@@ -684,6 +1305,64 @@ export const CHANGE_ORDER_STATUS_LABELS: Record<ChangeOrderStatus, { nameAr: str
 export function effectiveContractValue(baseMinor: Minor, orders: readonly ChangeOrder[]): Minor {
   // «مُستخلَص» = معتمد سبق فوترته — يبقى ضمن قيمة العقد الفعلية
   return baseMinor + orders.filter((o) => o.status === 'approved' || o.status === 'invoiced').reduce((a, o) => a + o.amountMinor, 0)
+}
+
+/* ─── الحساب الختامي (Final Account) — سد فجوة «الحساب الختامي كوثيقة» 2026-12-07 ───
+   يجيب عمّا يسأله المقاول والعميل عند الإقفال: ما قيمة العقد النهائية بأوامر التغيير،
+   وما الذي نُفِّذ فعلًا، وما الذي لم يُنفَّذ (نقص الكميات) أو تجاوز العقد (زيادة
+   بلا أمر تغيير)، وكم المحتجز القائم، وكم بقي من الدفعات المقدمة. **قراءة فقط** —
+   لا قيد ولا تعديل؛ الأرقام من المستخلصات الصافية (بعد الإشعارات الدائنة). */
+export interface ProjectFinalAccount {
+  contractOriginalMinor: Minor
+  /** صافي أوامر التغيير المعتمدة/المستخلصة (قد يكون سالباً لتخفيض نطاق). */
+  changeOrdersMinor: Minor
+  contractEffectiveMinor: Minor
+  /** صافي الأعمال المستخلصة بعد الإشعارات الدائنة — كما في projectProfit. */
+  executedNetMinor: Minor
+  /** نسبة المنفَّذ من العقد الفعلي (منزلة عشرية واحدة، بلا سقف 100). */
+  executedPercent: number
+  /** max(0, الفعلي − المنفَّذ): أعمال في العقد لم تُنفَّذ — «نقص الكميات» في الحساب الختامي. */
+  unexecutedMinor: Minor
+  /** max(0, المنفَّذ − الفعلي): منفَّذ فوق العقد الفعلي — يتطلب أمر تغيير أو مراجعة. */
+  overExecutedMinor: Minor
+  retentionHeldMinor: Minor
+  retentionReleasedMinor: Minor
+  advancesRemainingMinor: Minor
+  /** balanced = المنفَّذ يطابق الفعلي · over_executed = فوق الفعلي · under_executed = دون الفعلي · not_started = لا مستخلصات */
+  status: 'not_started' | 'balanced' | 'over_executed' | 'under_executed'
+}
+
+export function finalAccountStatement(input: {
+  contractOriginalMinor: Minor
+  contractEffectiveMinor: Minor
+  executedNetMinor: Minor
+  retentionHeldMinor: Minor
+  retentionReleasedMinor: Minor
+  advancesRemainingMinor: Minor
+}): ProjectFinalAccount {
+  const { contractOriginalMinor: original, contractEffectiveMinor: effective, executedNetMinor: executed } = input
+  const unexecutedMinor = Math.max(0, effective - executed)
+  const overExecutedMinor = Math.max(0, executed - effective)
+  const status: ProjectFinalAccount['status'] =
+    executed === 0 && unexecutedMinor > 0 ? 'not_started'
+    : overExecutedMinor > 0 ? 'over_executed'
+    : unexecutedMinor === 0 ? 'balanced'
+    : 'under_executed'
+  return {
+    ...input,
+    changeOrdersMinor: effective - original,
+    executedPercent: effective > 0 ? Math.round((executed / effective) * 1000) / 10 : 0,
+    unexecutedMinor,
+    overExecutedMinor,
+    status,
+  }
+}
+
+export const FINAL_ACCOUNT_STATUS_LABELS: Record<ProjectFinalAccount['status'], string> = {
+  not_started: 'لم يُستخلص بعد',
+  balanced: 'مطابق للعقد الفعلي',
+  over_executed: 'منفَّذ فوق العقد الفعلي — يلزم أمر تغيير',
+  under_executed: 'منفَّذ دون العقد الفعلي (أعمال غير منفَّذة)',
 }
 
 /* ─── حارس فوترة المشاريع — النموذج (أ) المعتمد من المالك (2026-10-22) ───
@@ -811,44 +1490,9 @@ export function computeProjectBillingGuard(input: {
 }
 
 /* ─── الدفعات المقدمة من العملاء — التزام 2109 يُسترد تدريجياً من المستخلصات ─── */
-
-/**
- * قيد استلام دفعة مقدمة: نقدية مدين ← 2109 دائن.
- * لماذا التزام لا إيراد؟ لأن الأعمال لم تُنفَّذ بعد — الاعتراف بالإيراد
- * يكون بالمستخلصات فقط، والدفعة تُستهلك منها (المعيار الدولي IFRS 15).
- */
-export function buildClientAdvanceEntry(amountMinor: Minor, treasury: string, projectLabel: string): JournalLine[] {
-  if (!Number.isInteger(amountMinor) || amountMinor <= 0) throw new Error('قيمة الدفعة المقدمة يجب أن تكون موجبة')
-  const lines: JournalLine[] = [
-    { accountCode: treasury, debit: amountMinor, credit: 0, note: `دفعة مقدمة — ${projectLabel}` },
-    { accountCode: '2109', debit: 0, credit: amountMinor, note: 'التزام حتى تنفيذ الأعمال' },
-  ]
-  assertBalanced(lines)
-  return lines
-}
-
-/**
- * قيد مستخلص باسترداد دفعة مقدمة (يوسّع buildExtractEntry):
- *   مدين: نقدية|عملاء (المستحق بعد الاسترداد) + 1105 محتجز + 2109 استرداد الدفعة
- *   دائن: 4107 إجمالي الأعمال + 2102 الضريبة
- */
-export function buildExtractEntryWithAdvance(
-  totals: ExtractTotals, payment: 'cash' | 'credit', extractNumber: string,
-  treasury: string, advanceRecoveryMinor: Minor,
-): JournalLine[] {
-  if (!Number.isInteger(advanceRecoveryMinor) || advanceRecoveryMinor < 0) throw new Error('استرداد الدفعة لا يكون سالباً')
-  if (advanceRecoveryMinor === 0) return buildExtractEntry(totals, payment, extractNumber, treasury)
-  if (advanceRecoveryMinor > totals.dueMinor) throw new Error('استرداد الدفعة أكبر من مستحق المستخلص')
-  const netDue = totals.dueMinor - advanceRecoveryMinor
-  const lines: JournalLine[] = []
-  if (netDue > 0) lines.push({ accountCode: payment === 'cash' ? treasury : '1104', debit: netDue, credit: 0, note: `مستخلص ${extractNumber} بعد استرداد الدفعة` })
-  if (totals.retentionMinor > 0) lines.push({ accountCode: '1105', debit: totals.retentionMinor, credit: 0, note: 'محتجز ضمان' })
-  lines.push({ accountCode: '2109', debit: advanceRecoveryMinor, credit: 0, note: 'استرداد من الدفعة المقدمة' })
-  lines.push({ accountCode: '4107', debit: 0, credit: totals.grossMinor, note: 'إيراد أعمال المستخلص' })
-  if (totals.vatMinor > 0) lines.push({ accountCode: '2102', debit: 0, credit: totals.vatMinor, note: 'ض.ق.م' })
-  assertBalanced(lines)
-  return lines
-}
+/* بناء القيود (قبض الدفعة بخريطتها الضريبية، مستخلص يسترد دفعة، رد دفعة) في
+   projectAdvanceTax.ts: buildClientAdvanceTaxEntry / buildExtractEntryWithAdvanceTax /
+   buildAdvanceRefundEntry — بلا واقعة ضريبية تنتج القيد القديم نفسه. */
 
 /* ─── مقاولو الباطن: عقد ← شهادات (مستخلصات باطن) بمحتجز ← دفعات ← إفراج ─── */
 export type SubContractStatus = 'active' | 'completed' | 'cancelled'
@@ -1107,8 +1751,10 @@ export interface DailyWorkRecord {
   date: string
   days: number // يوم أو نصف يوم (0.5)
   wageMinor: Minor // أجر هذا السجل = days × اليومية (قابل للتعديل)
+  notes?: string // بيان العمل، اختياري للسجلات السابقة
   settled: boolean
   settlementId: number | null
+  payments?: { entryId: number; amountMinor: Minor }[] // تخصيصات الدفعات؛ السجل القديم المسدد بلا تخصيصات يبقى مسدداً
 }
 
 /** قيد تسوية أجور يومية على مشروع: 5110 مدين ← نقدية دائن */

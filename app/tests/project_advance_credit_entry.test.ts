@@ -12,6 +12,17 @@ describe('قيد تجريبي لتوزيع إشعار المقدمة', () => {
     expect(amounts(result.lines)).toEqual({ '4102': [4000, 0], '2102': [600, 0], '1105': [0, 400], '2109': [0, 1200], '1104': [0, 3000] })
     expect(() => assertBalanced(result.lines)).not.toThrow(); expect(basis).toEqual(before)
   })
+  it('دفعة خاضعة: المعاد يعود 2109 بالصافي و2102 بحصته الضريبية، والضريبة مدينة بضريبة الإشعار فقط', () => {
+    const result = planProjectAdvanceCreditEntry({ ...basis, restoredAdvanceMinor: 1200, restoredVatMinor: 157 })
+    expect(result.settlementMinor).toBe(3000)
+    const { '2102': vat, ...rest } = amounts(result.lines)
+    expect(rest).toEqual({ '4102': [4000, 0], '1105': [0, 400], '2109': [0, 1043], '1104': [0, 3000] })
+    expect(result.lines.filter((row) => row.accountCode === '2102').map((row) => [row.debit, row.credit])).toEqual([[600, 0], [0, 157]])
+    void vat
+    expect(() => assertBalanced(result.lines)).not.toThrow()
+    for (const restoredVatMinor of [-1, 1201, 1.5]) expect(() => planProjectAdvanceCreditEntry({ ...basis, restoredVatMinor })).toThrow(/غير صالح/)
+    expect(planProjectAdvanceCreditEntry({ ...basis, restoredVatMinor: 1200 }).lines.filter((row) => row.accountCode === '2109')).toEqual([])
+  })
   it('يفصل تسوية الخزينة عن المقدمة ولا يولد حركة ماكينة', () => {
     const result = planProjectAdvanceCreditEntry({ ...basis, mode: 'cash', treasury: '1121' })
     expect(result.settlementMinor).toBe(3000); expect(amounts(result.lines)['1121']).toEqual([0, 3000]); expect(amounts(result.lines)['1104']).toBeUndefined()

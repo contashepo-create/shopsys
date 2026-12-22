@@ -3,6 +3,8 @@
  * المرسل/المرسل إليه، المسار، المركبة والسائق، الحاويات، أجرة النقلة،
  * ومصاريف الطريق «على حساب العميل» فقط (ما يُطالَب به) — بلا تكلفة ولا ربح.
  */
+import { currentPrintBackground, printBackgroundFragments, type PrintBackgroundArg } from '../../core/printBackgroundHtml.ts'
+
 const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
 
 export function renderWaybillHtml(args: {
@@ -23,7 +25,9 @@ export function renderWaybillHtml(args: {
   grandTotal: string // المستحق على العميل
   payment: 'cash' | 'credit'
   notes: string
-}): string {
+} & PrintBackgroundArg): string {
+  const pb = printBackgroundFragments(args.print ?? currentPrintBackground())
+
   const containers = args.containerNumbers.filter(Boolean)
   const expRows = args.customerExpenses
     .map((e) => `<tr><td>${esc(e.nameAr)} <span class="tag">على حساب العميل</span></td><td class="money" dir="ltr">${esc(e.amount)}</td></tr>`)
@@ -48,8 +52,9 @@ export function renderWaybillHtml(args: {
     .sigs { display: flex; justify-content: space-between; margin-top: 18px; font-size: 11px; font-weight: 700; }
     .sig .line { border-top: 1px solid #334155; padding-top: 3px; min-width: 120px; text-align: center; }
   </style></head><body>
+    ${pb.pageBackground}${pb.headerImage}
     <div class="head">
-      <div><h1>${esc(args.shopName)}</h1><div style="font-size:10px;color:#64748b">بوليصة نقل — Waybill</div></div>
+      ${pb.identityHidden ? '<div style="font-size:10px;color:#64748b">بوليصة نقل — Waybill</div>' : `<div><h1>${esc(args.shopName)}</h1><div style="font-size:10px;color:#64748b">بوليصة نقل — Waybill</div></div>`}
       <div class="badge">${esc(args.tripNumber)}</div>
     </div>
     <div class="route"><span>${esc(args.fromLoc) || '—'}</span><span class="arrow">⟵</span><span>${esc(args.toLoc) || '—'}</span></div>
@@ -71,6 +76,7 @@ export function renderWaybillHtml(args: {
       <div class="sig"><div class="line">السائق</div></div>
       <div class="sig"><div class="line">المستلم</div></div>
     </div>
+    ${pb.footerImage}
     <script>window.onload = () => { window.print() }</script>
   </body></html>`
 }

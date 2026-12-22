@@ -241,8 +241,11 @@ describe('تحديثات اللوجستيات وسندات القبض للمشا
     expect(S().getCustomerBalance(cust.id)).toBe(150_000) // 120,000 النقلة + 30,000 مصروف العميل
     expect(S().getDriverDueBalance(drv.id)).toBe(8_000)
 
-    // عكس مصروف النقلة المحمّل على العميل (reverseTripExpense)
-    const revExp = S().reverseTripExpense(expCust.id)
+    // عكس مصروف النقلة المحمّل على العميل (reverseTripExpense) — السبب إلزامي (مراجعة ممنهجة 6)
+    expect(() => S().reverseTripExpense(expCust.id, '  ')).toThrow(/سبب العكس إلزامي/)
+    expect(S().tripExpenses.find((row) => row.id === expCust.id)?.reversedByEntryId).toBeFalsy()
+    const revExp = S().reverseTripExpense(expCust.id, 'سُجّل مرتين بالخطأ')
+    expect(S().journal.find((row) => row.id === revExp.reversedByEntryId)?.description).toContain('سُجّل مرتين بالخطأ')
     expect(revExp.reversedByEntryId).toBeTruthy()
     expect(S().getCustomerBalance(cust.id)).toBe(120_000) // عاد رصيد العميل إلى 120,000 بعد عكس المصروف
   })

@@ -8,7 +8,8 @@ import { FinancialEntitiesSettings } from './FinancialEntitiesSettings.tsx'
  * - حد الفروع من الرخصة الموقعة (القرار 24) — الزيادة بمفتاح من المطوّر
  */
 import { useEffect, useMemo, useState } from 'react'
-import { GitBranch, Plus, Trash2, Star, PenLine, BarChart3, Wallet2, Package, ArrowLeftRight, Phone, MapPin, UserCircle2, Layers, CheckCircle2, Building2, AlertTriangle, BadgeCheck } from 'lucide-react'
+import { GitBranch, Plus, Trash2, Star, PenLine, BarChart3, Wallet2, Package, ArrowLeftRight, Phone, MapPin, UserCircle2, Layers, CheckCircle2, Building2, AlertTriangle, BadgeCheck, Eraser } from 'lucide-react'
+import type { BranchWipePreview } from '../../core/branchWipe.ts'
 import { Link, useNavigate } from 'react-router-dom'
 import { useDataStore } from '../../data/repo.ts'
 import { branchIdentityMissingFields, resolveBranchAppSettings, useAppStore } from '../../stores/app.store.ts'
@@ -42,6 +43,20 @@ export function BranchesPage() {
     if (branch.isMain) return []
     const resolved = resolveBranchAppSettings(appState, branch)
     return branchIdentityMissingFields(resolved.setup, resolved.einvoice)
+  }
+  const openWipe = (b: Branch) => {
+    setWipeName(''); setWipePin(''); setWipeReason(''); setWipePreview(null); setWipeFor(b)
+    try { setWipePreview(useDataStore.getState().previewBranchWipe(b.id)) } catch (e) { toast.show((e as Error).message, 'error') }
+  }
+  const confirmWipe = async () => {
+    if (!wipeFor || !wipePreview || wipePending) return
+    if (wipeName.trim() !== wipeFor.nameAr.trim()) { toast.show('اكتب اسم الفرع كما هو تماماً للتأكيد', 'error'); return }
+    setWipePending(true)
+    try {
+      const record = await useDataStore.getState().wipeBranchData(wipeFor.id, { reason: wipeReason, ownerPin: wipePin, expectedTotalRows: wipePreview.totalRows })
+      toast.show(`صُفِّرت بيانات فرع «${wipeFor.nameAr}» — حُذف ${record.totalRows} سجلًا وسجل الفرع محفوظ ✅`)
+      setWipeFor(null)
+    } catch (e) { toast.show((e as Error).message, 'error') } finally { setWipePending(false) }
   }
   const openBranchIdentity = (branch: Branch) => {
     setActiveBranchId(branch.id)
@@ -83,6 +98,13 @@ export function BranchesPage() {
   /* ─── إنشاء/تعديل فرع ─── */
   const [open, setOpen] = useState(false)
   const [editing, setEditing] = useState<Branch | null>(null)
+  /* 1.0.80 — تصفير بيانات فرع: معاينة ما يُمسح/يُحفظ/يُمنع، ثم تأكيد باسم الفرع وسبب ورقم المالك */
+  const [wipeFor, setWipeFor] = useState<Branch | null>(null)
+  const [wipePreview, setWipePreview] = useState<BranchWipePreview | null>(null)
+  const [wipeName, setWipeName] = useState('')
+  const [wipePin, setWipePin] = useState('')
+  const [wipeReason, setWipeReason] = useState('')
+  const [wipePending, setWipePending] = useState(false)
   const [name, setName] = useState('')
   const [address, setAddress] = useState('')
   const [phone, setPhone] = useState('')
@@ -298,6 +320,11 @@ export function BranchesPage() {
                   <button onClick={() => openEdit(b)} className="p-2 rounded-lg text-slate-300 hover:text-teal-500 hover:bg-teal-500/10 transition-all">
                     <PenLine size={15} />
                   </button>
+                  {canManageAllBranches && (
+                    <button onClick={() => openWipe(b)} title="تصفير بيانات الفرع: حذف العمليات والقيود والعملاء والموظفين مع حفظ سجل الفرع" data-branch-wipe={b.id} className="p-2 rounded-lg text-slate-300 hover:text-amber-600 hover:bg-amber-500/10 transition-all">
+                      <Eraser size={15} />
+                    </button>
+                  )}
                   {!b.isMain && canManageAllBranches && (
                     <button
                       onClick={async () => {
@@ -405,6 +432,48 @@ export function BranchesPage() {
       )}
 
       {/* ─── نافذة إنشاء/تعديل ─── */}
+      <Modal open={!!wipeFor} onClose={() => { if (!wipePending) setWipeFor(null) }} title={wipeFor ? `تصفير بيانات فرع «${wipeFor.nameAr}»` : ''} subtitle="حذف العمليات والقيود والعملاء والموظفين والمشتريات والمبيعات — ويبقى سجل الفرع والمستخدمون والإعدادات">
+        {wipeFor && (
+          <div className="space-y-3" data-branch-wipe-dialog>
+            <div className="text-[12px] bg-amber-500/10 text-amber-800 dark:text-amber-200 rounded-xl p-3" data-branch-wipe-warning>
+              <b>إجراء نهائي:</b> تُحذف عمليات الفرع وقيوده نهائيًا؛ لا تراجع إلا بنسخة احتياطية سابقة — خذ نسخة من «النسخ الاحتياطي» قبل المتابعة.
+              إن كانت القيود حقيقية في فترة قُدِّم إقرارها الضريبي فالأصح محاسبيًا <b>إقفال السنة</b> لا الحذف.
+            </div>
+            {wipePreview ? (
+              <>
+                {wipePreview.blockers.length > 0 && (
+                  <div role="alert" className="text-[12px] font-bold text-rose-700 dark:text-rose-300 bg-rose-500/10 rounded-xl p-3 space-y-1" data-branch-wipe-blockers>
+                    {wipePreview.blockers.map((line) => <div key={line}>⛔ {line}</div>)}
+                  </div>
+                )}
+                <div className="text-[12px]">
+                  <div className="font-bold mb-1">ما سيُحذف ({wipePreview.totalRows} سجلًا):</div>
+                  {wipePreview.rows.length === 0 ? (
+                    <div className="text-slate-500">لا سجلات تشغيلية لهذا الفرع{wipePreview.openingBalancesPresent ? ' — التصفير يحذف أرصده الافتتاحية فقط' : ''}.</div>
+                  ) : (
+                    <div className="flex flex-wrap gap-1.5" data-branch-wipe-rows>
+                      {wipePreview.rows.map((row) => <span key={row.key} className="px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-[11px]" data-branch-wipe-row={row.key}>{row.label} <b>{row.count}</b></span>)}
+                    </div>
+                  )}
+                </div>
+                <div className="text-[11.5px] text-slate-500 dark:text-slate-400" data-branch-wipe-kept>
+                  يبقى: سجل الفرع (الاسم/العنوان/الهاتف/المدير) · المستودع والخزينة كمَعْرِفَين · المستخدمون المرتبطون · شجرة الحسابات والإعدادات وسجل التدقيق
+                  {wipePreview.openingBalancesPresent && ' · الأرصدة الافتتاحية للفرع تُحذف فيبدأ بصفر'}
+                  {wipePreview.keptSharedPartyIds.customers.length > 0 && ` · ${wipePreview.keptSharedPartyIds.customers.length} عميل لهم مستندات في فرع آخر يُحفظون`}
+                  {wipePreview.keptSharedPartyIds.suppliers.length > 0 && ` · ${wipePreview.keptSharedPartyIds.suppliers.length} مورد لهم مستندات في فرع آخر يُحفظون`}
+                </div>
+                <Field label={`اكتب اسم الفرع «${wipeFor.nameAr}» للتأكيد`}><input aria-label="تأكيد اسم الفرع" data-branch-wipe-name value={wipeName} onChange={(e) => setWipeName(e.target.value)} className={inputCls} /></Field>
+                <Field label="سبب التصفير (يُسجَّل في سجل التدقيق)"><input aria-label="سبب تصفير الفرع" data-branch-wipe-reason value={wipeReason} onChange={(e) => setWipeReason(e.target.value)} className={inputCls} /></Field>
+                <Field label="الرقم السري للمالك"><input type="password" inputMode="numeric" aria-label="الرقم السري للمالك" data-branch-wipe-pin value={wipePin} onChange={(e) => setWipePin(e.target.value)} className={inputCls} /></Field>
+                <div data-branch-wipe-confirm-wrap>
+                  <Btn onClick={() => void confirmWipe()} variant="danger" className="w-full" disabled={wipePending || wipePreview.blockers.length > 0 || wipeName.trim() !== wipeFor.nameAr.trim() || !wipeReason.trim() || !wipePin}>{wipePending ? 'جارٍ التصفير…' : `تصفير بيانات الفرع (${wipePreview.totalRows} سجلًا)`}</Btn>
+                </div>
+              </>
+            ) : <div className="text-xs text-slate-500">جارٍ احتساب المعاينة…</div>}
+          </div>
+        )}
+      </Modal>
+
       <Modal open={open} onClose={() => setOpen(false)} title={editing ? `تعديل فرع «${editing.nameAr}»` : 'فرع جديد'}>
         <div className="space-y-4">
           <Field label="اسم الفرع *">

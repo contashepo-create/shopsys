@@ -8,6 +8,8 @@ import type { Minor } from './money.ts'
 import type { Account, JournalEntry, JournalLine } from './ledger.ts'
 import { assertBalanced, accountBalance } from './ledger.ts'
 import { eliminatePairedInterBranchLines } from './branchAccounting.ts'
+import { closingMechanismIds } from './fiscal.ts'
+import { economicSourceResolver } from './journalSource.ts'
 
 /* ─── ميزان المراجعة ─── */
 
@@ -71,17 +73,31 @@ export interface IncomeStatement {
   netIncome: Minor // موجب = ربح، سالب = خسارة
 }
 
-/** قائمة دخل من دفتر الأستاذ (اختيارياً ضمن فترة تواريخ شاملة) */
+/**
+ * قائمة دخل من دفتر الأستاذ (اختيارياً ضمن فترة تواريخ شاملة).
+ * مراجعة 2026-12-16 — توحيد مع المحرك الفعلي `financialReports.incomeStatement`:
+ * تُستثنى آلية الإقفال (قيود `year_closing` وعكوسها — عرض محاسبي لا أداء) والمصدر
+ * الاقتصادي «افتتاحي» (يثبت أرصدة سابقة فلا يصير أداء الفترة — AUDIT-006) إلا بطلب
+ * صريح، وتُزال أطراف التحويل بين الفروع المتقابلة. قبل هذا كانت سنة مقفلة تُظهر
+ * قائمة دخل صفرية لأن قيد الإقفال يصفّر 4xxx/5xxx.
+ */
 export function computeIncomeStatement(
   journal: JournalEntry[],
   coa: Account[],
   from?: string,
   to?: string,
+  options: { includeOpeningBalances?: boolean } = {},
 ): IncomeStatement {
   const inRange = (d: string) => (!from || d >= from) && (!to || d <= to)
+  const visible = journal.filter((e) => inRange(e.date))
+  const closingIds = closingMechanismIds(visible)
+  const sourceOf = economicSourceResolver(visible)
+  const openingRelatedIds = options.includeOpeningBalances
+    ? null
+    : new Set(visible.filter((e) => sourceOf(e) === 'opening').map((e) => e.id))
   const totals = new Map<string, { d: Minor; c: Minor }>()
-  for (const e of journal) {
-    if (!inRange(e.date)) continue
+  for (const e of eliminatePairedInterBranchLines(visible)) {
+    if (closingIds.has(e.id) || (openingRelatedIds && openingRelatedIds.has(e.id))) continue
     for (const l of e.lines) {
       const t = totals.get(l.accountCode) ?? { d: 0, c: 0 }
       t.d += l.debit

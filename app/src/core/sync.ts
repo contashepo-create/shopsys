@@ -109,6 +109,28 @@ export function validateRemoteRow(row: RemoteRow): string[] {
 }
 
 /**
+ * شريحة `sync` بعد استعادة نسخة احتياطية (مراجعة الويب والمزامنة 2026-12-15 — W-2).
+ *
+ * النسخة تحمل شريحة المزامنة كما كانت لحظة أخذها: `lastKnownRev` قديم و`dirty` غالباً false
+ * (النسخ الساعية تُؤخذ بعد مزامنة). استعادتها حرفيًا على جهاز مُزامَد كان يعني: خلال ≤60 ثانية
+ * ترى الدورة أن السحابة أحدث ⇒ تسحب فوق الاستعادة ⇒ **تُلغى الاستعادة بصمت**.
+ * القاعدة:
+ *  - الجهاز مُعدّ للمزامنة (enabled + url): نحتفظ بإعدادات اتصاله الحالية (السر/الاعتماد/المعرّف
+ *    وآخر مراجعة يعرفها) ونُعلّم الحالة المستعادة `dirty` — فإن كانت السحابة أقدم أو مساوية
+ *    دُفعت إليها الحالة المستعادة (هذا معنى الاستعادة على متجر مُزامَد)، وإن كانت أحدث
+ *    أوقفت الدورة لمراجعة المالك مع لقطة تعارض بدل الإلغاء الصامت.
+ *  - الجهاز غير المعدّ (جهاز جديد يُقلَّم عبر نسخة): تبقى إعدادات المزامنة من النسخة كما هي.
+ * تُعيد `undefined` حين لا تغيير مطلوب.
+ */
+export function syncSliceAfterRestore(live: unknown, backupSync: unknown): Record<string, unknown> | undefined {
+  const liveRec = (live && typeof live === 'object' ? live : {}) as Record<string, unknown>
+  const configured = liveRec.enabled === true && typeof liveRec.url === 'string' && liveRec.url.trim() !== ''
+  if (!configured) return undefined
+  void backupSync
+  return { ...liveRec, dirty: true, lastResult: null }
+}
+
+/**
  * سياسة إعادة المحاولة عند التعارض: تراجع أُسّي بسيط (300ms، 600، 1200…)
  * بعد maxAttempts يُخطَر المستخدم بدل الدوران الأبدي.
  */

@@ -14,11 +14,12 @@ import { useDataStore } from '../../data/repo.ts'
 import { useAppStore } from '../../stores/app.store.ts'
 import { getCountry } from '../../core/countries.ts'
 import { addMinor, formatMinor } from '../../core/money.ts'
-import { COST_KIND_LABELS, type CostKind, projectReportCard, clientContractingCard, type ClientProjectRow } from '../../core/contracting.ts'
+import { COST_KIND_LABELS, REVENUE_RECOGNITION_LABELS, FINAL_ACCOUNT_STATUS_LABELS, CONTRACT_TYPE_LABELS, projectContractType, type CostKind, type Project, projectReportCard, type ProjectReportCard, clientContractingCard, type ClientProjectRow } from '../../core/contracting.ts'
 import { netProjectExtractTotals } from '../../core/projectExtractRefundIntegrity.ts'
+import { computeCostPlusBreakdown } from '../../core/costPlus.ts'
 import { creditedProjectRetention } from '../../core/projectExtractNet.ts'
 import { toCsv } from '../../core/security.ts'
-import { buildProjectExpenseLedger } from '../../core/projectExpenseLedger.ts'
+import { buildProjectExpenseLedger, projectCostCreditorLabel } from '../../core/projectExpenseLedger.ts'
 import { ProjectExpenseLedgerCard } from '../contracting/ProjectExpenseLedgerCard.tsx'
 import { AnalyticalProjectReportView } from '../contracting/AnalyticalProjectReportView.tsx'
 import { projectReportBasis } from '../contracting/projectReportBasis.ts'
@@ -49,7 +50,9 @@ export function ContractingReportsPage() {
     try {
       getRemainingRetention(project.id)
       const result = getProjectProfit(project.id)
-      try { costs = addMinor(costs, result.costsMinor); profits = addMinor(profits, result.profitMinor) }
+      try {
+        costs = addMinor(costs, result.costsMinor + result.additionalCostMinor); profits = addMinor(profits, result.profitMinor)
+      }
       catch { throw new FinancialDataReviewError('إجماليات المشاريع', 'المجموع خارج النطاق الآمن') }
     } catch (error) {
       if (!(error instanceof FinancialDataReviewError)) throw error
@@ -63,8 +66,8 @@ export function ContractingReportsPage() {
 function ReviewedContractingReportsPage() {
   const {
     projects, projectExtracts, projectCosts, retentionReleases, changeOrders, customers, clientAdvances,
-    suppliers, treasuries, custodyFiles, boqItems, journal,
-    getOpenClientInvoices, getProjectCostBreakdown, getProjectPayrollCosts, assertProjectExtractRefunds, assertProjectExtractOriginals,
+    suppliers, treasuries, custodyFiles, boqItems, journal, purchases, subContracts, subCertificates,
+    getOpenClientInvoices, getProjectCostBreakdown, getProjectPayrollCosts, assertProjectExtractRefunds, assertProjectExtractOriginals, getProjectAdditionalSales,
   } = useDataStore()
   const { setup } = useAppStore()
   const toast = useToast()
@@ -113,7 +116,9 @@ function ReviewedContractingReportsPage() {
       ...bd.purchaseReturns.map((r) => ({ kind: 'materials' as CostKind, amountMinor: -r.totalMinor })),
       ...payroll.map((row) => ({ kind: 'labor' as CostKind, amountMinor: row.amountMinor })),
     ]
-    return { project: p, card: projectReportCard(p, flat, fullCosts, released, orders, advances), breakdown: bd, payroll, payrollTotal }
+    /* البند 2: الفواتير الإضافية ومرتجعاتها من الدفتر (getProjectAdditionalSales تطابق كل مستند بقیده)؛
+       أي فاتورة لا تطابق قيدها توقف التقرير برسالة المراجعة — لا أرقام مُخمَّنة. */
+    return { project: p, card: projectReportCard(p, flat, fullCosts, released, orders, advances, getProjectAdditionalSales(p.id)), breakdown: bd, payroll, payrollTotal }
   })
   const guardedDownloadCsv = (rows: readonly Record<string, unknown>[], filename: string) => {
     try {
@@ -132,10 +137,13 @@ function ReviewedContractingReportsPage() {
   const unlinkedReceivables = new Set(projects.filter(p => (p.clientId == null || !customers.some(c => c.id === p.clientId)) && projectExtracts.some(e => e.projectId === p.id && e.payment === 'credit' && e.totals.dueMinor > (e.advanceRecoveryMinor ?? 0))).map(p => p.id))
   const openProjectLabel = (id: number) => unlinkedReceivables.has(id) ? 'تتطلب مراجعة ربط العميل والتحصيلات' : fmt(openByProject.get(id) ?? 0)
 
+  /* عرض شامل (مستخلصات/مشروع + الإضافيات) مع تفصيل في السطر تحته؛ الربح والهامش من البطاقة نفسها */
+  const inclusiveExtracted = (c: ProjectReportCard) => c.additionalSalesCount > 0 ? `${fmt(c.extractedMinor + c.additionalRevenueMinor)} (إضافيات ${fmt(c.additionalRevenueMinor)})` : fmt(c.extractedMinor)
+  const inclusiveCosts = (c: ProjectReportCard) => c.additionalSalesCount > 0 ? `${fmt(c.costsMinor + c.additionalCostMinor)} (إضافيات ${fmt(c.additionalCostMinor)})` : fmt(c.costsMinor)
   const totals = ({
     contract: cards.reduce((a, r) => a + r.card.contractEffectiveMinor, 0),
-    extracted: cards.reduce((a, r) => a + r.card.extractedMinor, 0),
-    costs: cards.reduce((a, r) => a + r.card.costsMinor, 0),
+    extracted: cards.reduce((a, r) => a + r.card.extractedMinor + r.card.additionalRevenueMinor, 0),
+    costs: cards.reduce((a, r) => a + r.card.costsMinor + r.card.additionalCostMinor, 0),
     profit: cards.reduce((a, r) => a + r.card.profitMinor, 0),
     retention: cards.reduce((a, r) => a + r.card.retentionHeldMinor, 0),
     advances: cards.reduce((a, r) => a + r.card.advancesRemainingMinor, 0),
@@ -155,6 +163,14 @@ function ReviewedContractingReportsPage() {
     custodyLabel: (fileId) => { const f = custodyFiles.find((x) => x.id === fileId); return f ? `عهدة ${f.fileNumber}` : 'عهدة موظف' },
     boqLabel: (id) => { const b = boqItems.find((x) => x.id === id); return b ? `${b.code} — ${b.descriptionAr}` : '' },
     journalEntryNumber: (entryId) => journal.find((e) => e.id === entryId)?.entryNumber ?? entryId,
+    // أعمدة الضريبة والسداد من قيد المستند في الدفتر (الطبقة ⑥) — لا من لقطة المستند
+    journalEntry: (entryId) => journal.find((e) => e.id === entryId),
+    payAccounts: treasuries.map((t) => t.code),
+    // الجهة الدائنة للمستندات التي لا تحمل المورد (فاتورة شراء مربوطة/شهادة باطن) — من مصدر القيد
+    creditorLabel: (entryId) => projectCostCreditorLabel(journal.find((e) => e.id === entryId), {
+      purchases, subContracts, subCertificates,
+      supplierName: (id) => (id == null ? '—' : suppliers.find((x) => x.id === id)?.nameAr ?? `#${id}`),
+    }),
   })
   const selectedOrders = selected ? changeOrders.filter((o) => o.projectId === selected.project.id) : []
   const selectedOpenDocs = selected?.project.clientId != null && customers.some(c => c.id === selected.project.clientId)
@@ -246,13 +262,66 @@ function ReviewedContractingReportsPage() {
     numCols: [2, 3, 4, 5, 6, 7, 8, 9],
     rows: cards.map(({ project: p, card: c }) => [
       `${p.code} — ${p.nameAr}`, p.clientName || '—', fmt(c.contractEffectiveMinor), `${c.progressPercent}٪`,
-      fmt(c.extractedMinor), fmt(c.costsMinor), `${fmt(c.profitMinor)} (${c.marginPercent}٪)`,
+      inclusiveExtracted(c), inclusiveCosts(c), `${fmt(c.profitMinor)} (${c.marginPercent}٪)`,
       fmt(c.retentionHeldMinor), fmt(c.advancesRemainingMinor), openProjectLabel(p.id),
       projectSystemStatusLabel(p.status),
     ]),
     totalRow: ['الإجمالي', '', fmt(totals.contract), '', fmt(totals.extracted), fmt(totals.costs), fmt(totals.profit), fmt(totals.retention), fmt(totals.advances), totalOpenLabel, ''],
   }))
 
+  /** البند 5 (IFRS 15): صفوف مركز العقد — تُحجب الأرقام حين لا أساس معلن؛ لا تُخمَّن. */
+  const contractPositionRows = (c: ReturnType<typeof projectReportCard>): (readonly (string | number)[])[] => {
+    const pos = c.contractPosition
+    const money = (v: number | null) => (v == null ? '— محجوب' : fmt(v))
+    return [
+      ['أساس الاعتراف بالإيراد (IFRS 15)', pos.basis ? REVENUE_RECOGNITION_LABELS[pos.basis] : 'غير محدد — راجع العقد'],
+      ['الأعمال المفوترة صافية الإشعارات (قبل الضريبة)', money(pos.billedNetMinor)],
+      ['الإيراد المعترف به وفق الأساس', money(pos.recognizedRevenueMinor)],
+      ['أصل العقد (إيراد معترف به غير مفوتر)', money(pos.contractAssetMinor)],
+      ['التزام العقد (مفوتر غير معترف به)', money(pos.contractLiabilityMinor)],
+      ['ملاحظة الإفصاح', pos.note],
+    ]
+  }
+  /** البند 2: صفوف عقد «تكلفة + هامش» في تقرير الحساب الختامي — هوامش الفئات، المؤهلة، الهامش، التراكمي، السقف. */
+  const costPlusRows = (project: Project): (readonly (string | number)[])[] => {
+    let cp: ReturnType<typeof computeCostPlusBreakdown>
+    try {
+      cp = computeCostPlusBreakdown({ project, costs: projectCosts.filter((row) => row.projectId === project.id), extracts: projectExtracts.filter((row) => row.projectId === project.id), asOfDate: todayLocalIso() })
+    } catch {
+      return [['عقد التكلفة + هامش', 'تعذر الاحتساب — راجع بنود التكلفة']]
+    }
+    const margins = cp.categories.map((row) => `${row.label} ${row.marginPercent}٪`).join(' · ')
+    return [
+      ['هوامش فئات التكلفة', margins],
+      ['تكاليف مؤهلة حتى اليوم (ح/ 5110)', fmt(cp.eligibleMinor)],
+      ['قيمة الهامش', fmt(cp.markupMinor)],
+      ['المستحق التراكمي قبل السقف', fmt(cp.billableMinor)],
+      ['السقف التعاقدي', cp.capMinor != null ? fmt(cp.capMinor) : 'بلا سقف'],
+      ['خفّضه السقف بقدر', fmt(cp.capAppliedMinor)],
+      ['المستخلصات السابقة الصافية', fmt(cp.priorClaimedMinor)],
+      ['المستحق الحالي غير المستخلص', fmt(Math.max(0, cp.currentMinor))],
+      ['تكاليف موسومة «غير قابل للفوترة»', fmt(cp.excludedNonBillableMinor)],
+    ]
+  }
+  /** الحساب الختامي: العقد الفعلي × المنفَّذ × غير المنفَّذ/الزائد — قراءة لا تُرحّل. */
+  const finalAccountRows = (c: ReturnType<typeof projectReportCard>, project: Project): (readonly (string | number)[])[] => {
+    const f = c.finalAccount
+    return [
+      ['نوع العقد', CONTRACT_TYPE_LABELS[projectContractType(project)]],
+      ...(projectContractType(project) === 'cost_plus' ? costPlusRows(project) : []),
+      ['العقد الأصلي', fmt(f.contractOriginalMinor)],
+      ['أوامر التغيير المعتمدة (صافي)', fmt(f.changeOrdersMinor)],
+      ['العقد الفعلي', fmt(f.contractEffectiveMinor)],
+      ['المنفَّذ صافي (مستخلصات − إشعارات)', fmt(f.executedNetMinor)],
+      ['نسبة المنفَّذ ٪', f.executedPercent],
+      ['غير المنفَّذ (نقص كميات)', fmt(f.unexecutedMinor)],
+      ['منفَّذ فوق العقد الفعلي (يلزم أمر تغيير)', fmt(f.overExecutedMinor)],
+      ['محتجز قائم', fmt(f.retentionHeldMinor)],
+      ['محتجز مُفرج عنه', fmt(f.retentionReleasedMinor)],
+      ['دفعات مقدمة متبقية', fmt(f.advancesRemainingMinor)],
+      ['حالة الحساب الختامي', FINAL_ACCOUNT_STATUS_LABELS[f.status]],
+    ]
+  }
   const printProjectCard = () => {
     if (!selected) return
     const c = selected.card
@@ -264,9 +333,14 @@ function ReviewedContractingReportsPage() {
       ['أوامر تغيير معلقة (مسودات)', fmt(c.changeOrdersPendingMinor)],
       ['المستخلصات (عدد)', c.extractsCount],
       ['قيمة الأعمال المستخلصة', fmt(c.extractedMinor)],
+      ...(c.additionalSalesCount > 0 ? [
+        ['فواتير بيع إضافية مربوطة بالمشروع', `${c.additionalSalesCount} فاتورة${c.additionalReturnsCount ? ` · ${c.additionalReturnsCount} مرتجع` : ''}`],
+        ['إيراد الإضافيات (4xxx من قيودها بعد المطابقة)', fmt(c.additionalRevenueMinor)],
+        ['تكلفة الإضافيات (5xxx من قيودها بعد المطابقة)', fmt(c.additionalCostMinor)],
+      ] as const : []),
       ['ض.ق.م محمّلة على العميل', fmt(c.vatChargedMinor)],
       ['نسبة الإنجاز ٪', `${c.progressPercent}٪`],
-      ['التكاليف', fmt(c.costsMinor)],
+      ['التكاليف (بما فيها الإضافيات)', fmt(c.costsMinor + c.additionalCostMinor)],
       ...(Object.keys(COST_KIND_LABELS) as CostKind[]).map((k) => [`تكاليف — ${COST_KIND_LABELS[k].nameAr}`, fmt(c.costsByKind[k])] as const),
       ['الربح', fmt(c.profitMinor)],
       ['الهامش ٪', `${c.marginPercent}٪`],
@@ -275,6 +349,8 @@ function ReviewedContractingReportsPage() {
       ['دفعات مقدمة مستردة', fmt(c.advancesRecoveredMinor)],
       ['دفعات مقدمة متبقية', fmt(c.advancesRemainingMinor)],
       ['ذمم مفتوحة (مستخلصات)', openProjectLabel(selected.project.id)],
+      ...contractPositionRows(c),
+      ...finalAccountRows(c, selected.project),
     ]
     const body = [
       htmlTableHtml({ headers: ['مؤشرات البطاقة', 'القيمة'], numCols: [1], rows: kpiRows }),
@@ -289,8 +365,9 @@ function ReviewedContractingReportsPage() {
           ['أذون صرف مواد من المخزن', fmt(bd.totals.materialIssuesMinor)],
           ['مرتجعات شراء (خافضة)', fmt(-bd.totals.returnsMinor)],
           ['تخصيص قسائم الرواتب المثبت (5102)', fmt(selected.payrollTotal)],
+          ...(selected.card.additionalSalesCount > 0 ? [['تكلفة الفواتير الإضافية (5xxx من قيودها)', fmt(selected.card.additionalCostMinor)]] : []),
         ],
-        totalRow: ['إجمالي تكاليف المشروع', fmt(selected.card.costsMinor)],
+        totalRow: ['إجمالي تكاليف المشروع', fmt(selected.card.costsMinor + selected.card.additionalCostMinor)],
       }),
       ...(selected.payroll.length ? [sectionHtml('تفصيل التوزيع المثبت من 5102'), htmlTableHtml({
         headers: ['التاريخ', 'القسيمة', 'قيد الاستحقاق', 'النسبة ٪', 'نصيب المشروع'], numCols: [2, 3, 4],
@@ -326,7 +403,7 @@ function ReviewedContractingReportsPage() {
             r.date, r.expenseNumber, r.invoiceRef || '—', r.supplierName, r.lineDescription, r.categoryName,
             `${r.qty} × ${fmt(r.unitPriceMinor)}`, fmt(r.netMinor), fmt(r.vatMinor), fmt(r.grossMinor),
           ]),
-          totalRow: ['', '', '', '', `الإجمالي (المدفوع ${fmt(selectedLedger.totals.paidMinor)} · الآجل ${fmt(selectedLedger.totals.dueMinor)})`, '', '', fmt(selectedLedger.totals.netMinor), fmt(selectedLedger.totals.vatMinor), fmt(selectedLedger.totals.grossMinor)],
+          totalRow: ['', '', '', '', `الإجمالي (المدفوع ${fmt(selectedLedger.totals.paidMinor)} · الآجل ${fmt(selectedLedger.totals.dueMinor)}${selectedLedger.totals.withheldMinor > 0 ? ` · محتجز/مستقطع ${fmt(selectedLedger.totals.withheldMinor)}` : ''}${selectedLedger.totals.stockMinor > 0 ? ` · من المخزون ${fmt(selectedLedger.totals.stockMinor)}` : ''})`, '', '', fmt(selectedLedger.totals.netMinor), fmt(selectedLedger.totals.vatMinor), fmt(selectedLedger.totals.grossMinor)],
         }),
       ] : []),
     ].join('')
@@ -417,8 +494,12 @@ function ReviewedContractingReportsPage() {
                   'الكود': r.project.code, 'المشروع': r.project.nameAr, 'العميل': r.project.clientName || '—',
                   'قيمة العقد الفعلية': fmt(r.card.contractEffectiveMinor), 'أوامر معلقة': fmt(r.card.changeOrdersPendingMinor),
                   'المستخلصات': fmt(r.card.extractedMinor), 'الإنجاز ٪': r.card.progressPercent,
+                  'فواتير إضافية (عدد)': r.card.additionalSalesCount, 'مرتجعاتها (عدد)': r.card.additionalReturnsCount, 'إيراد الإضافيات': fmt(r.card.additionalRevenueMinor), 'تكلفة الإضافيات': fmt(r.card.additionalCostMinor),
                   'التكاليف': fmt(r.card.costsMinor), 'الربح': fmt(r.card.profitMinor), 'الهامش ٪': r.card.marginPercent,
                   'محتجز قائم': fmt(r.card.retentionHeldMinor), 'دفعات مقدمة متبقية': fmt(r.card.advancesRemainingMinor),
+                  'أساس الاعتراف (IFRS 15)': r.card.contractPosition.basis ? REVENUE_RECOGNITION_LABELS[r.card.contractPosition.basis] : 'غير محدد',
+                  'أصل العقد': r.card.contractPosition.contractAssetMinor == null ? 'محجوب' : fmt(r.card.contractPosition.contractAssetMinor),
+                  'التزام العقد': r.card.contractPosition.contractLiabilityMinor == null ? 'محجوب' : fmt(r.card.contractPosition.contractLiabilityMinor),
                   'ذمم مفتوحة': openProjectLabel(r.project.id), 'الحالة': projectSystemStatusLabel(r.project.status),
                 })), `تقرير-مشاريع-المقاولات-${todayLocalIso()}.csv`)}
                   className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 text-white text-[12px] font-bold hover:bg-emerald-700 transition-all"><FileSpreadsheet size={14} /> تصدير اللوحة CSV</button>
@@ -440,8 +521,8 @@ function ReviewedContractingReportsPage() {
                             <span className="text-[11px] font-bold">{c.progressPercent}٪</span>
                           </div>
                         </td>
-                        <td className="px-3 py-2.5 text-orange-600 font-bold whitespace-nowrap">{fmt(c.extractedMinor)}</td>
-                        <td className="px-3 py-2.5 text-rose-600 font-bold whitespace-nowrap">{fmt(c.costsMinor)}</td>
+                        <td className="px-3 py-2.5 text-orange-600 font-bold whitespace-nowrap">{fmt(c.extractedMinor + c.additionalRevenueMinor)}{c.additionalSalesCount > 0 && <span className="block text-[10px] font-bold opacity-70">إضافيات {fmt(c.additionalRevenueMinor)}</span>}</td>
+                        <td className="px-3 py-2.5 text-rose-600 font-bold whitespace-nowrap">{fmt(c.costsMinor + c.additionalCostMinor)}{c.additionalSalesCount > 0 && <span className="block text-[10px] font-bold opacity-70">إضافيات {fmt(c.additionalCostMinor)}</span>}</td>
                         <td className={`px-3 py-2.5 font-black whitespace-nowrap ${c.profitMinor >= 0 ? 'text-emerald-600' : 'text-rose-600'}`}>{fmt(c.profitMinor)}<span className="block text-[10px] font-bold opacity-70">{c.marginPercent}٪</span></td>
                         <td className="px-3 py-2.5 text-amber-600 font-bold whitespace-nowrap">{fmt(c.retentionHeldMinor)}</td>
                         <td className="px-3 py-2.5 font-bold whitespace-nowrap">{unlinkedReceivables.has(p.id) ? <span className="text-amber-700">{openProjectLabel(p.id)}</span> : openByProject.get(p.id) ? <span className="text-rose-600">{openProjectLabel(p.id)}</span> : <span className="text-emerald-600">✓</span>}</td>
@@ -478,6 +559,12 @@ function ReviewedContractingReportsPage() {
                       { 'البند': 'أوامر تغيير معلقة (مسودات)', 'القيمة': fmt(selected.card.changeOrdersPendingMinor) },
                       { 'البند': 'المستخلصات (عدد)', 'القيمة': selected.card.extractsCount },
                       { 'البند': 'قيمة الأعمال المستخلصة', 'القيمة': fmt(selected.card.extractedMinor) },
+                      ...(selected.card.additionalSalesCount > 0 ? [
+                        { 'البند': 'فواتير بيع إضافية مربوطة بالمشروع (عدد)', 'القيمة': selected.card.additionalSalesCount },
+                        { 'البند': 'مرتجعات الفواتير الإضافية (عدد)', 'القيمة': selected.card.additionalReturnsCount },
+                        { 'البند': 'إيراد الإضافيات (4xxx من قيودها بعد المطابقة)', 'القيمة': fmt(selected.card.additionalRevenueMinor) },
+                        { 'البند': 'تكلفة الإضافيات (5xxx من قيودها بعد المطابقة)', 'القيمة': fmt(selected.card.additionalCostMinor) },
+                      ] : []),
                       { 'البند': 'ض.ق.م محمّلة على العميل', 'القيمة': fmt(selected.card.vatChargedMinor) },
                       { 'البند': 'نسبة الإنجاز ٪', 'القيمة': selected.card.progressPercent },
                       { 'البند': 'التكاليف', 'القيمة': fmt(selected.card.costsMinor) },
@@ -489,6 +576,7 @@ function ReviewedContractingReportsPage() {
                       { 'البند': 'دفعات مقدمة مستردة', 'القيمة': fmt(selected.card.advancesRecoveredMinor) },
                       { 'البند': 'دفعات مقدمة متبقية', 'القيمة': fmt(selected.card.advancesRemainingMinor) },
                       { 'البند': 'ذمم مفتوحة (مستخلصات)', 'القيمة': openProjectLabel(selected.project.id) },
+                      ...[...contractPositionRows(selected.card), ...finalAccountRows(selected.card, selected.project)].map(([k, v]) => ({ 'البند': String(k), 'القيمة': String(v) })),
                     ], `تقرير-${selected.project.code}.csv`)}
                       className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-emerald-600 text-white text-[12px] font-bold hover:bg-emerald-700 transition-all"><FileSpreadsheet size={14} /> تصدير بطاقة المشروع</button>
                     </div>
@@ -503,7 +591,7 @@ function ReviewedContractingReportsPage() {
                   <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-6 gap-2">
                     {kpi('العقد الفعلي', fmt(selected.card.contractEffectiveMinor))}
                     {kpi('أوامر معلقة', fmt(selected.card.changeOrdersPendingMinor), 'text-violet-600')}
-                    {kpi('المستخلصات', `${fmt(selected.card.extractedMinor)}`, 'text-orange-600')}
+                    {kpi(selected.card.additionalSalesCount > 0 ? 'المستخلصات + الإضافيات' : 'المستخلصات', `${fmt(selected.card.extractedMinor + selected.card.additionalRevenueMinor)}`, 'text-orange-600')}
                     {kpi('ض.ق.م محمّلة', fmt(selected.card.vatChargedMinor))}
                     {kpi('إنجاز', `${selected.card.progressPercent}٪`)}
                     {kpi('التكاليف', fmt(selected.card.costsMinor), 'text-rose-600')}
@@ -514,6 +602,38 @@ function ReviewedContractingReportsPage() {
                     {kpi('مقدمة متبقية', fmt(selected.card.advancesRemainingMinor), 'text-sky-600')}
                     {kpi('ذمم مفتوحة', openProjectLabel(selected.project.id), 'text-rose-600')}
                   </div>
+                  {/* البند 5: مركز العقد وفق الأساس التعاقدي — عرض إفصاح لا يُرحّل؛ الأرقام تُحجب بلا أساس معلن */}
+                  <div className="rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-500/5 p-3 text-xs space-y-1" data-project-contract-position data-basis={selected.card.contractPosition.basis ?? ''} data-status={selected.card.contractPosition.status}>
+                    <div className="flex flex-wrap gap-x-4 gap-y-1 font-bold">
+                      <span>مركز العقد (IFRS 15): {selected.card.contractPosition.basis ? REVENUE_RECOGNITION_LABELS[selected.card.contractPosition.basis] : 'الأساس غير محدد — راجع العقد'}</span>
+                      <span>المفوتر الصافي: {fmt(selected.card.contractPosition.billedNetMinor)}</span>
+                      <span>المعترف به: {selected.card.contractPosition.recognizedRevenueMinor == null ? 'محجوب' : fmt(selected.card.contractPosition.recognizedRevenueMinor)}</span>
+                      <span className="text-emerald-700">أصل العقد: {selected.card.contractPosition.contractAssetMinor == null ? 'محجوب' : fmt(selected.card.contractPosition.contractAssetMinor)}</span>
+                      <span className="text-amber-700">التزام العقد: {selected.card.contractPosition.contractLiabilityMinor == null ? 'محجوب' : fmt(selected.card.contractPosition.contractLiabilityMinor)}</span>
+                    </div>
+                    <p className="text-slate-500">{selected.card.contractPosition.note}</p>
+                  </div>
+                  {/* الحساب الختامي: ما يُسوَّى به المشروع مع الجهة — قراءة من المستخلصات الصافية؛ لا قيد */}
+                  <div className="rounded-xl border border-indigo-300/60 dark:border-indigo-700/60 bg-indigo-500/5 p-3 text-xs space-y-1" data-project-final-account data-status={selected.card.finalAccount.status}>
+                    <div className="flex flex-wrap gap-x-4 gap-y-1 font-bold">
+                      <span>الحساب الختامي: {FINAL_ACCOUNT_STATUS_LABELS[selected.card.finalAccount.status]}</span>
+                      <span>العقد الفعلي (بأوامر التغيير): {fmt(selected.card.finalAccount.contractEffectiveMinor)}</span>
+                      <span>المنفَّذ: {fmt(selected.card.finalAccount.executedNetMinor)} ({selected.card.finalAccount.executedPercent}٪)</span>
+                      <span className={selected.card.finalAccount.unexecutedMinor > 0 ? 'text-amber-700' : ''}>غير المنفَّذ: {fmt(selected.card.finalAccount.unexecutedMinor)}</span>
+                      <span className={selected.card.finalAccount.overExecutedMinor > 0 ? 'text-rose-700' : ''}>فوق العقد: {fmt(selected.card.finalAccount.overExecutedMinor)}</span>
+                    </div>
+                    <p className="text-slate-500">«غير المنفَّذ» = أعمال في العقد لم تُنفَّذ (نقص الكميات) — تُسقط من الحساب الختامي ولا تحتاج أمر تغيير · «فوق العقد» = منفَّذ بلا أمر تغيير معتمد — يُستبدل بأمر تغيير أو يُراجع · المحتجز القائم {fmt(selected.card.finalAccount.retentionHeldMinor)} · الدفعات المقدمة المتبقية {fmt(selected.card.finalAccount.advancesRemainingMinor)}</p>
+                  </div>
+
+                  {/* البند 2: عقد تكلفة + هامش — المؤهلة والهوامش والسقف والمستحق غير المستخلص؛ قراءة من 5110 والمستخلصات، لا قيد */}
+                  {projectContractType(selected.project) === 'cost_plus' && (
+                    <div className="rounded-xl border border-orange-300/60 dark:border-orange-700/60 bg-orange-500/5 p-3 text-xs space-y-1" data-project-cost-plus-report>
+                      <div className="flex flex-wrap gap-x-4 gap-y-1 font-bold"><span>عقد تكلفة + هامش — التكاليف المؤهلة والمستحق حتى اليوم</span></div>
+                      <div className="grid grid-cols-2 sm:grid-cols-3 gap-x-4 gap-y-1">
+                        {costPlusRows(selected.project).map(([k, v]) => <span key={String(k)}><span className="text-slate-500">{k}:</span> {v}</span>)}
+                      </div>
+                    </div>
+                  )}
 
                   <div className="grid grid-cols-5 gap-1.5 text-center">
                     {(Object.keys(COST_KIND_LABELS) as CostKind[]).map((k) => (
@@ -575,6 +695,11 @@ function ReviewedContractingReportsPage() {
                         ['قيمة العقد الأصلية', mny(selected.card.contractOriginalMinor)],
                         ['قيمة العقد الفعلية (بأوامر التغيير)', mny(selected.card.contractEffectiveMinor)],
                         ['الأعمال المستخلصة', mny(selected.card.extractedMinor)],
+                        ...(selected.card.additionalSalesCount > 0 ? [
+                          ['فواتير بيع إضافية مربوطة بالمشروع', `${selected.card.additionalSalesCount} فاتورة${selected.card.additionalReturnsCount ? ` · ${selected.card.additionalReturnsCount} مرتجع` : ''}`],
+                          ['إيراد الإضافيات (4xxx من قيودها)', mny(selected.card.additionalRevenueMinor)],
+                          ['تكلفة الإضافيات (5xxx من قيودها)', mny(selected.card.additionalCostMinor)],
+                        ] : []),
                         ['ضريبة القيمة المضافة المحمّلة على العميل', mny(selected.card.vatChargedMinor)],
                         ['نسبة الإنجاز ٪', selected.card.progressPercent],
                         ['الاحتفاظ المحتجَز لدى العميل', mny(selected.card.retentionHeldMinor)],

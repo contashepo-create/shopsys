@@ -15,12 +15,13 @@ import { withInvoiceCommitLock } from '../../data/invoiceCommitLock.ts'
 import { useAppStore } from '../../stores/app.store.ts'
 import { getCountry } from '../../core/countries.ts'
 import { formatMinor, toMinor } from '../../core/money.ts'
-import { cumulativeSaleReturnTotals, remainingByLine, returnLineCostMinor, returnCashRefundMinor, allocationOf, validateRefundAllocation, RETURN_REASONS, returnReasonName, type ReturnLineSpec, type ReturnCondition, type RefundAllocation } from '../../core/returns.ts'
+import { cumulativeSaleReturnTotals, remainingByLine, returnLineCostMinor, returnCashRefundMinor, allocationOf, validateRefundAllocation, RETURN_REASONS, returnReasonName, saleReturnCreditNote, saleReturnCreditNoteNumber, type ReturnLineSpec, type ReturnCondition, type RefundAllocation } from '../../core/returns.ts'
 import { computeTotals } from '../../core/pos.ts'
 import { normalizeSerial } from '../../core/serials.ts'
 import { partyCode } from '../../core/partyCodes.ts'
 import { deriveTaxConfig } from '../../core/returns.ts'
 import { buildReceiptModel } from '../../core/receipt.ts'
+import { invoiceCustomerLines } from '../../core/customerProfile.ts'
 import { printModelWithTemplate } from '../print/printDoc.ts'
 import { documentTaxBarcodePayload, resolveDocumentPrintSettings } from '../print/branchPrint.ts'
 import { shareDocPdfViaWhatsapp } from '../print/shareDoc.ts'
@@ -304,6 +305,7 @@ export function SaleReturnsPage() {
       paidMinor: r.refund === 'cash' ? r.totals.totalMinor : 0,
       operatorName: printOperatorName,
       customerName: orig?.customerId ? customers.find((c) => c.id === orig.customerId)?.nameAr ?? null : null,
+      customerLines: invoiceCustomerLines(orig?.customerId ? customers.find((c) => c.id === orig.customerId) : null, documentSettings.receipt), thermalCustomerLines: invoiceCustomerLines(orig?.customerId ? customers.find((c) => c.id === orig.customerId) : null, { ...documentSettings.receipt, showCustomerDetails: true }),
       /* معدل الضريبة ونمطها من الفاتورة الأصلية — لا من إعدادات اليوم.
          إشعار الدائن يجب أن يعرض نفس نسبة الفاتورة التي يعدّلها، ولو تغيّر
          المعدل العام بعد إصدارها؛ الإجماليات تأتي من المرتجع نفسه أصلاً. */
@@ -314,6 +316,27 @@ export function SaleReturnsPage() {
       settings: documentSettings.receipt,
     })
     model.docTitle = 'مرتجع مبيعات'
+    /* D-2 (قرار المالك 2026-12-16): المرتجع «بلا رد» يصدر **إشعارًا دائنًا تلقائيًا** — المستند الضريبي الذي يجيز
+       تخفيض ضريبة المخرجات عن البضاعة المعادة بلا مقابل. لا قيد ولا مخزون إضافي: القيد قيد المرتجع نفسه،
+       والبضاعة تعود مرة واحدة من مستند المرتجع؛ الإشعار يُعدِّل الفاتورة الأصلية ويُفصح عن المبلغ المتنازَل عنه. */
+    const creditNote = orig ? saleReturnCreditNote(r, { invoiceNumber: orig.invoiceNumber, date: orig.date }) : null
+    if (creditNote) {
+      model.docTitle = creditNote.refundedMinor > 0 ? 'إشعار دائن — مرتجع بتنازل جزئي عن الرد' : 'إشعار دائن — مرتجع بلا رد'
+      /* لا صف «طريقة الدفع» ولا مبالغ مدفوعة/متبقية: المستند إشعار ضريبي لا سند قبض/صرف */
+      model.paymentLabel = ''
+      model.paidMinor = 0
+      model.remainingMinor = 0
+      model.meta = [
+        ...(model.meta ?? []),
+        { label: 'رقم الإشعار الدائن', value: creditNote.number },
+        { label: 'الفاتورة الأصلية', value: `${creditNote.originalInvoiceNumber} بتاريخ ${creditNote.originalInvoiceDate}` },
+        { label: 'قيمة البضاعة المعادة', value: fmt(creditNote.totalMinor) },
+        { label: 'المتنازل عن ردّه', value: fmt(creditNote.waivedRefundMinor) },
+        ...(creditNote.refundedMinor > 0 ? [{ label: 'المسترد للعميل', value: fmt(creditNote.refundedMinor) }] : []),
+        { label: 'تخفيض ض.ق.م', value: fmt(creditNote.taxMinor) },
+      ]
+      model.footerText = `أُصدر هذا الإشعار الدائن تلقائيًا مع المرتجع ${r.returnNumber} تخفيضًا لضريبة القيمة المضافة عن البضاعة المعادة التي تنازل العميل عن مقابلها`
+    }
     /* الرمز الضريبي لإشعار الدائن: إجمالي المرتجع وضريبته بتاريخه هو.
        إعادة الطباعة تقرأ الحمولة المجمّدة وقت أول طباعة (إن وُجدت) فلا يتغير
        الرمز لو تغيّر اسم المنشأة أو رقمها الضريبي لاحقاً. */
@@ -428,9 +451,14 @@ export function SaleReturnsPage() {
                           : waived > 0 ? '🤝 تنازل — بلا رد'
                           : r.refund === 'store_credit' ? '🏦 رصيد في حسابه' : '👥 خصم من حساب العميل'
                         return (
+                          <>
                           <span className={`text-[11px] px-2 py-0.5 rounded-full font-bold ${credit === 0 ? 'bg-emerald-500/10 text-emerald-600' : cash === 0 ? 'bg-violet-500/10 text-violet-600' : 'bg-amber-500/10 text-amber-600'}`}>
                             {label}
                           </span>
+                          {(r.waivedRefundMinor ?? 0) > 0 && (
+                            <span className="mr-1 text-[10px] px-1.5 py-0.5 rounded-full font-bold bg-amber-500/10 text-amber-700 dark:text-amber-400" title="إشعار دائن تلقائي — يخفّض ضريبة المخرجات عن الجزء المتنازَل عنه">إشعار دائن {saleReturnCreditNoteNumber(r.refCode)}</span>
+                          )}
+                          </>
                         )
                       })()}
                     </td>

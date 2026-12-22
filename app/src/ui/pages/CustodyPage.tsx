@@ -119,13 +119,12 @@ export function CustodyPage() {
   const [expVatEnabled, setExpVatEnabled] = useState(false)
   const [expVat, setExpVat] = useState('')
   const [expTaxRef, setExpTaxRef] = useState('')
-  const [expVatConfirmed, setExpVatConfirmed] = useState(false)
   const doExpense = () => {
     if (!viewing) return
     const id = viewing.id, projectId = expProjectId ? Number(expProjectId) : null
     void runCustodyCommit(id, () => useRawDataStore.getState().postCustodyExpense({
       fileId: id, amountMinor: toMinor(expAmount || '0', cur.decimals), description: expDesc, projectId, allowExcess: expAllowExcess,
-      ...(expVatEnabled ? { inputVatMinor: toMinor(expVat || '0', cur.decimals), taxInvoiceRef: expTaxRef, confirmRecoverableVat: expVatConfirmed } : {}),
+      ...(expVatEnabled ? { inputVatMinor: toMinor(expVat || '0', cur.decimals), taxInvoiceRef: expTaxRef } : {}),
     }), tx => {
       toast.show(tx.excessMinor > 0
         ? `سُجل المصروف — منه ${fmt(tx.excessMinor)} زيادة مستحقة للموظف تُصرف مع راتبه ✅`
@@ -258,7 +257,7 @@ export function CustodyPage() {
             {viewing.status === 'open' ? (
               <div className="flex gap-2 flex-wrap">
                 <Btn onClick={() => { prepareCommit(viewing.id); setFundTreasury('1101'); setFundOpen(true) }}><Wallet size={14} /> تعزيز العهدة</Btn>
-                <Btn variant="soft" onClick={() => { prepareCommit(viewing.id); setExpProjectId(viewing.projectId ? String(viewing.projectId) : ''); setExpVatEnabled(false); setExpVat(''); setExpTaxRef(''); setExpVatConfirmed(false); setExpOpen(true) }}><Receipt size={14} /> تسجيل مصروف</Btn>
+                <Btn variant="soft" onClick={() => { prepareCommit(viewing.id); setExpProjectId(viewing.projectId ? String(viewing.projectId) : ''); setExpVatEnabled(false); setExpVat(''); setExpTaxRef(''); setExpOpen(true) }}><Receipt size={14} /> تسجيل مصروف</Btn>
                 <Btn variant="ghost" onClick={() => { prepareCommit(viewing.id); setReturnAmount(String(viewSummary.remainingMinor / 10 ** cur.decimals)); setSettleTreasury('1101'); setSettleOpen(true) }}><Scale size={14} /> تسوية وإغلاق</Btn>
               </div>
             ) : (
@@ -376,7 +375,7 @@ export function CustodyPage() {
         {viewing && (() => {
           const amountMinor = toMinorSafe(expAmount)
           const vatMinor = expVatEnabled ? toMinorSafe(expVat) : 0
-          const vatInvalid = expVatEnabled && (vatMinor <= 0 || vatMinor >= amountMinor || !expTaxRef.trim() || !expVatConfirmed)
+          const vatInvalid = expVatEnabled && (vatMinor <= 0 || vatMinor >= amountMinor || !expTaxRef.trim())
           const excess = Math.max(0, amountMinor - viewSummary.remainingMinor)
           return (
             <div dir="rtl" className="overflow-hidden rounded-3xl doc-sheet">
@@ -426,7 +425,7 @@ export function CustodyPage() {
                   {expVatEnabled && <div className="mt-3 space-y-2">
                     <Field label={`مبلغ الضريبة القابلة للاسترداد (${cur.symbol})`}><input aria-label="مبلغ الضريبة القابلة للاسترداد" type="number" min={0} step="any" value={expVat} onChange={e => setExpVat(e.target.value)} className={inputCls} dir="ltr" /></Field>
                     <Field label="مرجع الفاتورة الضريبية"><input aria-label="مرجع الفاتورة الضريبية" value={expTaxRef} onChange={e => setExpTaxRef(e.target.value)} className={inputCls} /></Field>
-                    <label className="flex items-center gap-2 text-[12px]"><input type="checkbox" checked={expVatConfirmed} onChange={e => setExpVatConfirmed(e.target.checked)} /> أؤكد مراجعة أهلية الخصم والمستند وعدم تسجيله مسبقاً</label>
+                    <p className="text-[12px] text-amber-700">راجع أهلية خصم الضريبة وصلاحية المستند وعدم تكرار تسجيله.</p>
                     <p className="text-[11px] text-amber-700">المرجع إقرار يدوي ولا يثبت صلاحية الفاتورة أو يمنع تكرارها. راجع المختص والمستند الأصلي.</p>
                   </div>}
                 </DocSection>

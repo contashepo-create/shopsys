@@ -66,8 +66,11 @@ mem.clear()
 mem.set('shopsys-app', JSON.stringify({ state: { setup: { requireOpenShiftForSales: false,  done: true, countryCode: 'SA', activityId: 'butcher', vatPercent: 15, taxInclusive: true, allowNegativeTreasury: false }, license: { plan: 'pro' } }, version: 0 }))
 const repoUrl = pathToFileURL(join(root, 'src/data/repo.ts')).href
 const { useDataStore } = await import(`${repoUrl}?ulogin=1`)
+const { registerSupervisorApproval } = await import(pathToFileURL(join(root, 'src/core/supervisorApproval.ts')).href)
 const st = () => useDataStore.getState()
 st().seed([])
+/* الرصيد الافتتاحي عمل محاسبي (acc.coa.manage) لا يملكه الكاشير — يُنشأ بجلسة المالك قبل دخول الجزار */
+st().setOpeningBalance({ kind: 'treasury', refId: '1101', amountMinor: 1000000, label: 'خزينة' })
 
 /* ═══ ب) الحساب مبني على موظف ═══ */
 const ownerHash = await hashPin('999999')
@@ -80,7 +83,9 @@ const inactiveEmp = st().employees.at(-1)
 const pin1 = await hashPin('123456')
 throws(() => st().addAppUser({ nameAr: 'x', roleId: 'cashier', pinHash: pin1, employeeId: 999 }), 'رفض موظف غير موجود')
 throws(() => st().addAppUser({ nameAr: 'x', roleId: 'cashier', pinHash: pin1, employeeId: inactiveEmp.id }), 'رفض موظف غير نشط')
-const user = st().addAppUser({ nameAr: emp.nameAr, roleId: 'cashier', pinHash: pin1, employeeId: emp.id, phone: emp.phone, email: emp.email, initialPin: '123456', mustChangePin: true })
+/* سير عمل الجزار (شراء ذبيحة + معالجة + بيع) — قرار 2026-12-15: دور نظام صريح «butcher» بدل
+   «كاشير + استثناءين يدويين». الدور cashier لم يُمسّ (لا يزال يُرفض في postPurchase — يفحصه tests/financial_action_permissions) */
+const user = st().addAppUser({ nameAr: emp.nameAr, roleId: 'butcher', pinHash: pin1, employeeId: emp.id, phone: emp.phone, email: emp.email, initialPin: '123456', mustChangePin: true })
 eq(user.employeeId, emp.id, 'الحساب مربوط بالموظف')
 eq(user.initialPin, '123456', 'الرقم المبدئي محفوظ للمدير')
 eq(user.mustChangePin, true, 'إجبار تغيير الرقم مفعل')
@@ -112,10 +117,11 @@ const purchaseEntry = st().journal.at(-1)
 eq(purchaseEntry.createdBy, 'أحمد الجزار', 'قيد الشراء باسم المنفذ الفعلي لا «المالك»')
 
 /* ═══ ح) الاستبدال بوزن عشري ═══ */
-st().setOpeningBalance({ kind: 'treasury', refId: '1101', amountMinor: 1000000, label: 'خزينة' })
 st().postProcessing({ kind: 'butcher', sourceItemId: carcass.id, sourceQty: 10, outputs: [{ itemId: leg.id, qty: 6 }], overheadMinor: 0, wasteQty: 4 })
 // بيع وزني 2.35 كجم ثم استبدال جزء عشري 1.15 كجم بقطعة أخرى وزنها 0.9
 const legCost = st().items.find((i) => i.id === leg.id).costMinor
+/* D-3: الاسم المجرد لم يعد يكفي — يعتمد المشرف (اعتماد حيّ للجلسة والصلاحية) ثم يُختم باسمه */
+registerSupervisorApproval({ approvedBy: 'اختبار الترحيل', byUserId: null, requesterId: st().currentUserId ?? null, permId: 'sales.price.edit' })
 st().postSale({ lines: [{ itemId: leg.id, nameAr: 'فخذ', qty: 2.35, unitPriceMinor: 6000, unitCostMinor: legCost, discountPercent: 0, soldByWeight: true }], customerId: null, payment: 'cash', invoiceDiscountPercent: 0, taxPercent: 15, taxInclusive: true, treasury: '1101', priceFloorOverrideBy: 'اختبار الترحيل' })
 const sale = st().sales.at(-1)
 const exch = st().postExchange({
@@ -146,15 +152,16 @@ throws(() => st().setUserPermExceptions(user.id, ['rep.sales'], ['sales.return.c
 st().logout()
 await st().login(null, '999999')
 st().setUserPermExceptions(user.id, ['rep.sales'], ['sales.return.create'])
-const rolesBefore = rolesWithOverrides(st().roleOverrides)
+const rolesBefore = rolesWithOverrides(st().roleOverrides, [], 'butcher')
 const permsBefore = effectivePermissionsFor(st().appUsers.find((u) => u.id === user.id), rolesBefore)
 ok(permsBefore.has('rep.sales'), 'الاستثناء الممنوح يعمل (فوق الدور)')
 ok(!permsBefore.has('sales.return.create'), 'الاستثناء المحجوب يعمل (رغم الدور)')
 ok(permsBefore.has('sales.pos.open'), 'صلاحية الدور الأساسية موجودة')
 // تغيير صلاحيات مجموعة الكاشير: نحذف sales.pos.open — يسري فوراً على كل مستخدمي الدور
-const cashierPerms = rolesBefore.find((r) => r.id === 'cashier').permissions.filter((x) => x !== 'sales.pos.open')
-st().setRolePermissions('cashier', cashierPerms)
-const rolesAfter = rolesWithOverrides(st().roleOverrides)
+// المستخدم الآن دوره butcher (قرار 2026-12-15) — تعديل الدور يُختبر على دوره هو
+const butcherPerms = rolesBefore.find((r) => r.id === 'butcher').permissions.filter((x) => x !== 'sales.pos.open')
+st().setRolePermissions('butcher', butcherPerms)
+const rolesAfter = rolesWithOverrides(st().roleOverrides, [], 'butcher')
 const permsAfter = effectivePermissionsFor(st().appUsers.find((u) => u.id === user.id), rolesAfter)
 ok(!permsAfter.has('sales.pos.open'), 'تغيير المجموعة يسري فوراً على مستخدميها (لا نسخ منفصلة)')
 ok(permsAfter.has('rep.sales'), 'الاستثناء الفردي الممنوح يبقى بعد تغيير المجموعة')

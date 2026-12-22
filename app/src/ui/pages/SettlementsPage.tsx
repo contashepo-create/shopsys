@@ -55,7 +55,7 @@ export function SettlementsPage() {
       const details = htmlTableHtml({ headers: ['البيان', 'القيمة'], rows: [['رقم المستند', row.settlementNumber], ['التاريخ', row.date.slice(0, 10)], ['نوع التسوية', SECTIONS.find(item => item.id === row.section)?.nameAr ?? row.section], ['الجهة', row.refNameAr], ['الرصيد الدفتري', money(row.bookMinor)], ['الرصيد الفعلي', money(row.actualMinor)], ['الفرق (الفعلي − الدفتري)', money(row.varianceMinor)], ['السبب', row.reason], ['المعتمد', row.approvedBy ?? 'غير مسجل']] })
       const entry = entries[0]
       const ledger = entry ? htmlTableHtml({ headers: ['الحساب', 'مدين', 'دائن'], rows: entry.lines.map(line => [`${line.accountCode} — ${ACCOUNT_NAMES[line.accountCode] ?? ''}`, line.debit ? money(line.debit) : '—', line.credit ? money(line.credit) : '—']) }) : '<p>مطابقة تامة — لا يوجد قيد فرق.</p>'
-      return renderReportShell({ title: `مستند تسوية ${row.settlementNumber}`, subtitle: 'تفاصيل التسوية المسجلة والقيد المرتبط', companyName: app.setup.shopName || 'المنشأة', logoDataUrl: app.receipt.logoDataUrl, settings: app.reportPrint, bodyHtml: `${details}<h2>القيد المحاسبي</h2>${ledger}` })
+      return renderReportShell({ settingsId: 'settlement-document', title: `مستند تسوية ${row.settlementNumber}`, subtitle: 'تفاصيل التسوية المسجلة والقيد المرتبط', companyName: app.setup.shopName || 'المنشأة', logoDataUrl: app.receipt.logoDataUrl, settings: app.reportPrint, bodyHtml: `${details}<h2>القيد المحاسبي</h2>${ledger}` })
     }
     try { openPrintPreview({ html: build(), rebuild: build, wide: true, title: 'معاينة مستند التسوية قبل الطباعة' }) } catch (error) { toast.show(error instanceof Error ? error.message : 'تعذرت معاينة التسوية', 'error') }
   }

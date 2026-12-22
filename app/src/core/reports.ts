@@ -440,9 +440,13 @@ export function sizeCurveAnalysis(
 ): SizeCurveRow[] {
   const soldBySize = new Map<string, number>() // itemId⁞size → كمية
   const totalByItem = new Map<number, number>()
+  // البند 7 (متابعة 3): تاريخ الفاتورة طابع ISO كامل (`2026-12-04T23:24:44`) وحدود الفترة `YYYY-MM-DD` —
+  // المقارنة النصية الخامة كانت تُسقط فواتير آخر يوم في الفترة؛ نقصّ إلى اليوم كما يفعل `inPeriod` وكما
+  // يُرحَّل قيدها في الدفتر (`now.slice(0, 10)`).
   for (const s of sales) {
-    if (fromDate && s.date < fromDate) continue
-    if (toDate && s.date > toDate) continue
+    const day = s.date.slice(0, 10)
+    if (fromDate && day < fromDate) continue
+    if (toDate && day > toDate) continue
     for (const l of s.lines) {
       const size = (l.variantSize ?? '').trim()
       if (!size) continue

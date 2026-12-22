@@ -33,15 +33,15 @@ function example() {
  }
  const updated = { ...extract, quantityCreditVersion: 3, refunds, refundedMinor: refunds.reduce((n, row) => n + row.amountMinor, 0), refundedTaxMinor: refunds.reduce((n, row) => n + row.taxShareMinor, 0) }
  const advances = initial.clientAdvances.map(row => ({ ...row, recoveredMinor: 0 }))
- const check = (ex = updated, entries = journal) => assertProjectExtractRefundIntegrity([ex], new Map(entries.map(row => [row.id, row])), { experimentalAdvanceReplay: true })
+ const check = (ex = updated, entries = journal) => assertProjectExtractRefundIntegrity([ex], new Map(entries.map(row => [row.id, row])))
  return { p, updated, journal, advances, check }
 }
-it('يدقق تجريبياً إشعارين كميين مع إعادة المقدمة والضريبة والمحتجز وقيدي التسوية، دون تفعيل الترحيل', () => {
+it('يدقق إشعارين كميين مع إعادة المقدمة والضريبة والمحتجز وقيدي التسوية — مسار تشغيلي (1.0.82)', () => {
  const x = example()
  expect(() => x.check()).not.toThrow()
- expect(() => assertAdvanceRecoveryBasis(x.p.id, x.advances, [x.updated], new Map(x.journal.map(row => [row.id, row])), new Set(['1101']), { experimentalCreditReplay: true })).not.toThrow()
- expect(() => assertProjectExtractRefundIntegrity([x.updated], new Map(x.journal.map(row => [row.id, row])))).toThrow(/مراجعة/)
- expect(() => assertAdvanceRecoveryBasis(x.p.id, x.advances, [x.updated], new Map(x.journal.map(row => [row.id, row])), new Set(['1101']))).toThrow(/مراجعة/)
+ expect(() => assertAdvanceRecoveryBasis(x.p.id, x.advances, [x.updated], new Map(x.journal.map(row => [row.id, row])), new Set(['1101']))).not.toThrow()
+ expect(() => assertProjectExtractRefundIntegrity([x.updated], new Map(x.journal.map(row => [row.id, row])))).not.toThrow()
+ expect(() => assertAdvanceRecoveryBasis(x.p.id, x.advances, [x.updated], new Map(x.journal.map(row => [row.id, row])), new Set(['1101']))).not.toThrow()
 })
 it('يرفض اختيار مقدمة أو توزيعا أو كميات أو أطراف قيد معدلة ولو بقي القيد متزناً', () => {
  const x = example()

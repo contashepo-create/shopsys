@@ -38,6 +38,8 @@ export interface PurchaseOrder {
   date: string // YYYY-MM-DD
   expectedDate: string
   warehouseId: number | null
+  /** مشروع المقاولات الذي يُنفَّق الأمر من أجله (اختياري) — أساس احتسابه التزامًا في موازنة المشروع عند الإرسال للمورد. */
+  projectId?: number | null
   status: PurchaseOrderStatus
   /** الحالة قبل أول استلام، لتجنب اختلاق حالة إرسال عند رد الكمية كلها. */
   statusBeforeReceipt?: 'draft' | 'sent'

@@ -1,4 +1,4 @@
-import type { JournalEntry, JournalLine } from './ledger.ts'
+import { assertBalanced, type JournalEntry, type JournalLine } from './ledger.ts'
 
 /** Restricted clearing accounts used only by balanced inter-branch transfer pairs. */
 export const INTERBRANCH_RECEIVABLE = '1114'
@@ -47,6 +47,10 @@ export function buildInterBranchTransferLines(args: {
   }
   if (feeMinor > 0) sourceLines.push({ accountCode: '5108', debit: feeMinor, credit: 0, note: 'رسوم تحويل بين الفروع' })
   sourceLines.push({ accountCode: sourceTreasury, debit: 0, credit: amountMinor + feeMinor, note })
+  /* مراجعة 2026-12-16: تحقق محلي إلزامي لكلا الطرفين — كان التوازن مضمونًا بالبناء فقط،
+     والحارس المركزي يفحصه لاحقًا؛ الفشل هنا يكشف عيبًا في البناء قبل الوصول للدفتر. */
+  assertBalanced(sourceLines)
+  assertBalanced(destinationLines)
   return { sourceLines, destinationLines }
 }
 

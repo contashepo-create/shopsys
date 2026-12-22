@@ -8,6 +8,7 @@ import type { CurrencyConfig } from '../../core/money.ts'
 import { formatMinor } from '../../core/money.ts'
 import type { StatementRow } from '../../core/statements.ts'
 import { todayLocalIso } from '../../core/time.ts'
+import { currentPrintBackground, printBackgroundFragments, type PrintBackgroundArg } from '../../core/printBackgroundHtml.ts'
 
 const esc = (x: string) => x.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
 
@@ -25,7 +26,8 @@ export interface StatementPrintArgs {
   cur: CurrencyConfig
 }
 
-export function renderStatementHtml(a: StatementPrintArgs): string {
+export function renderStatementHtml(a: StatementPrintArgs & PrintBackgroundArg): string {
+  const pb = printBackgroundFragments(a.print ?? currentPrintBackground())
   const fmt = (m: number) => formatMinor(m, a.cur, false)
   const totalDebit = a.rows.reduce((s, r) => s + r.debitMinor, 0)
   const totalCredit = a.rows.reduce((s, r) => s + r.creditMinor, 0)
@@ -46,6 +48,11 @@ export function renderStatementHtml(a: StatementPrintArgs): string {
     )
     .join('')
 
+  /* بيانات المنشأة (الاسم/السطور) — تُخفى مع الترويسة المصوَّرة ما لم يعكس المالك الإخفاء */
+  const identity = pb.identityHidden ? '' : `<div>
+    <div class="shop">${esc(a.shopName || 'تَحَكَّم')}</div>
+    ${a.headerLines.filter((l) => l.trim()).map((l) => `<div class="hl">${esc(l)}</div>`).join('')}
+  </div>`
   return `<!doctype html>
 <html lang="ar" dir="rtl"><head><meta charset="utf-8"><title>${esc(a.title)} — ${esc(a.partyName)}</title>
 <style>
@@ -78,11 +85,9 @@ export function renderStatementHtml(a: StatementPrintArgs): string {
   .sig .st { font-weight: 800; font-size: 11px; }
   .sig .sl { margin-top: 26px; border-top: 1.5px dotted #94a3b8; padding-top: 4px; color: #94a3b8; font-size: 9.5px; }
 </style></head><body>
+  ${pb.pageBackground}${pb.headerImage}
   <div class="head">
-    <div>
-      <div class="shop">${esc(a.shopName || 'تَحَكَّم')}</div>
-      ${a.headerLines.filter((l) => l.trim()).map((l) => `<div class="hl">${esc(l)}</div>`).join('')}
-    </div>
+    ${identity}
     <div class="tbox">
       <div class="tb">${esc(a.title)}</div>
       <div class="pd">تاريخ الطباعة: ${today}</div>
@@ -119,5 +124,6 @@ export function renderStatementHtml(a: StatementPrintArgs): string {
     <div class="sig"><div class="st">المدير المالي</div><div class="sl">الاسم والتوقيع</div></div>
     <div class="sig"><div class="st">الختم والتوقيع</div><div class="sl">خاتم المنشأة</div></div>
   </div>
+  ${pb.footerImage}
 </body></html>`
 }

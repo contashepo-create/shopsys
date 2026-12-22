@@ -4,6 +4,8 @@
  * لوحة-شاسيه/عداد)، الثمن كتابةً ورقماً غير قابل، إقرارات المعاينة
  * ونقل الملكية، وتوقيعان — بلا تكلفة ولا ربح (سرّيان).
  */
+import { currentPrintBackground, printBackgroundFragments, type PrintBackgroundArg } from '../../core/printBackgroundHtml.ts'
+
 const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
 
 export function renderCarSaleContractHtml(args: {
@@ -20,7 +22,9 @@ export function renderCarSaleContractHtml(args: {
   payment: 'cash' | 'credit'
   consignment: boolean // سيارة أمانة (بيع بالعمولة لصالح مالكها)
   notes: string
-}): string {
+} & PrintBackgroundArg): string {
+  const pb = printBackgroundFragments(args.print ?? currentPrintBackground())
+
   return `<!doctype html><html dir="rtl" lang="ar"><head><meta charset="utf-8"><style>
     @page { size: A4 portrait; margin: 18mm; }
     body { font-family: 'Segoe UI', Tahoma, sans-serif; color: #0f172a; margin: 0; font-size: 13.5px; line-height: 1.8; }
@@ -37,9 +41,10 @@ export function renderCarSaleContractHtml(args: {
     .sig { text-align: center; font-weight: 700; }
     .sig .line { border-top: 1.5px solid #334155; padding-top: 6px; min-width: 180px; }
   </style></head><body>
+    ${pb.pageBackground}${pb.headerImage}
     <div class="head">
       <h1>عقد بيع سيارة</h1>
-      <div class="sub">${esc(args.shopName)} — تحريراً في ${esc(args.dateIso.slice(0, 10))}</div>
+      <div class="sub">${pb.identityHidden ? '' : `${esc(args.shopName)} — `}تحريراً في ${esc(args.dateIso.slice(0, 10))}</div>
     </div>
     <p>إنه في التاريخ الموضح أعلاه، تم البيع بين <b>${esc(args.shopName)}</b> (البائع${args.consignment ? ' — بصفته وكيلاً بالعمولة عن المالك' : ''}) والسيد/ <b>${esc(args.buyerName) || '—'}</b> (المشتري) على السيارة الموضحة:</p>
     <table>
@@ -59,6 +64,7 @@ export function renderCarSaleContractHtml(args: {
       <div class="sig"><div class="line">البائع</div></div>
       <div class="sig"><div class="line">المشتري</div></div>
     </div>
+    ${pb.footerImage}
     <script>window.onload = () => { window.print() }</script>
   </body></html>`
 }

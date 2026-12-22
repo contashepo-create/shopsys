@@ -69,7 +69,7 @@ for (const page of ['projects', 'extracts'] as const) {
   })
   it(`${page}: يرفض أساساً تغير بعد فتح نافذة الإشعار حتى لو تغير قبل طلب الموافقة`, async () => {
     open(page)
-    act(() => { useRawDataStore.setState({ treasuries: [...S().treasuries, { code: '1199', nameAr: 'جديدة', kind: 'cash', isDefault: false }] }) })
+    act(() => { useRawDataStore.setState({ treasuries: [...S().treasuries, { code: '1121', nameAr: 'جديدة', kind: 'cash', isDefault: false }] }) })
     requestApproval(); act(() => control.approve?.('المشرف'))
     await act(async () => { control.release?.() })
     await waitFor(() => expect(useToast.getState().msg).toContain('تغير أساس إشعار المستخلص'))

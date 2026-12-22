@@ -37,7 +37,7 @@ console.log('① التفضيلات لكل مستخدم — فصل صارم')
   assert.ok(/String\(currentUserId \?\? 'owner'\)/.test(prefs), 'المفتاح ليس هوية المستخدم الحالي')
   assert.ok(/userPrefs: Record<string, UserPreferences>/.test(repo) && /updateMyPreferences: \(patch: Partial<UserPreferences>\) => void/.test(repo),
     'حالة التفضيلات أو الدالة مفقودة من المخزن')
-  assert.ok(/const key = userPrefsKey\(get\(\)\.currentUserId\)/.test(repo) && /\[key\]: \{ \.\.\.get\(\)\.userPrefs\[key\], \.\.\.patch \}/.test(repo),
+  assert.ok(/const key = userPrefsKey\((?:get\(\)|state)\.currentUserId\)/.test(repo) && /\[key\]: \{ \.\.\.(?:get\(\)|state)\.userPrefs\[key\], \.\.\.patch \}/.test(repo),
     'التحديث لا يُخزن بمفتاح المستخدم الحالي (دمج عام يكسر الفصل)')
   assert.ok(/data-pref-sales-mode/.test(profile) && /data-pref-purchase-mode/.test(profile) && /data-pref-print-template/.test(profile) && /data-user-preferences/.test(profile),
     'صفحة الملف الشخصي بلا قسم تفضيلات العمل الثلاثة')

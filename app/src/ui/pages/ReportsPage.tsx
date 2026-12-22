@@ -36,6 +36,7 @@ import { expensesSummary, expenseDetails, expenseSourceTypes, invoiceExpensesByC
 import { accountName } from './accountNames.ts'
 import { inputCls, useToast } from '../components/ui.tsx'
 import { FinancialReportsTab } from './FinancialReportsTab.tsx'
+import { LegacyDataAuditSection } from './LegacyDataAuditSection.tsx'
 import { RepresentativeSalesTab } from './RepresentativeSalesTab.tsx'
 import { FxTreasuryTab } from './FxTreasuryTab.tsx'
 import { PurchasesInvoicesReportTab, SalesInvoicesReportTab } from './InvoiceReportsTabs.tsx'
@@ -355,6 +356,7 @@ export function ReportsPage() {
           ${expSummary.rows.map((r) => `<tr><td class="num">${r.accountCode}</td><td>${esc(r.accountName)}</td><td class="num">${r.txCount}</td><td class="num">${r.sharePercent}%</td><td class="num">${fmt(r.totalMinor)}</td></tr>`).join('')}
           <tr class="total"><td colspan="4">إجمالي مصروفات الفترة</td><td class="num">${fmt(expSummary.grandTotalMinor)}</td></tr></tbody></table>`
     printHtml(renderReportShell({
+      settingsId: expAccount ? 'expense-detail' : 'expense-summary',
       title: expAccount ? `تقرير مصروفات تفصيلي — ${accountName(expAccount)}` : 'تقرير المصروفات المجمّع',
       subtitle: `الفترة ${period.from} → ${period.to}${expSource ? ` · المصدر: ${EXP_SOURCE_LABELS[expSource] ?? expSource}` : ''}`,
       companyName: setup.shopName || '',
@@ -383,6 +385,7 @@ export function ReportsPage() {
     const body = `<table><thead><tr><th>الصنف</th><th>التشغيلة</th><th>تاريخ الانتهاء</th><th>الكمية</th><th>المتبقي لنهاية نافذة الإرجاع</th></tr></thead><tbody>${rows.map((r) => `<tr><td>${esc(r.nameAr)}</td><td class="num">${esc(r.lotNumber ?? '—')}</td><td class="num">${r.expiryDate}</td><td class="num">${r.qty}</td><td class="num">${r.daysLeft} يوم</td></tr>`).join('')}</tbody></table>`
     const { reportPrint, receipt } = useAppStore.getState()
     printHtml(renderReportShell({
+      settingsId: 'supplier-return-claim',
       title: `مطالبة إرجاع — ${esc(supplierName)}`,
       subtitle: `${rows.length} بند — نافذة الإرجاع ${rows[0]?.returnWindowDays ?? ''} يوماً قبل الانتهاء`,
       companyName: setup.shopName || '',
@@ -661,7 +664,7 @@ export function ReportsPage() {
                     </td>
                     <td className="px-4 py-2 text-left">
                       {job.status === 'scheduled' && <button type="button" onClick={() => setDeliveryStatus(job.id, 'in_progress')} className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-500/10 text-amber-600 hover:bg-amber-500/20 ml-1">بدء التنفيذ</button>}
-                      <button type="button" onClick={() => setDeliveryStatus(job.id, 'done')} className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-600 hover:bg-emerald-500/20">تم التسليم</button>
+                      <Link to="/sales/delivery-tasks" className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-600 hover:bg-emerald-500/20">تأكيد التسليم (بتوقيع العميل)</Link>
                     </td>
                   </tr>
                 ))}
@@ -1718,7 +1721,11 @@ export function ReportsPage() {
 
       {tab === 'representatives' && <RepresentativeSalesTab period={period} cur={cur} />}
       {tab === 'financial' && (
-        <FinancialReportsTab period={period} cur={cur} companyName={setup.shopName || 'المنشأة'} />
+        <>
+          <FinancialReportsTab period={period} cur={cur} companyName={setup.shopName || 'المنشأة'} />
+          {/* البند 10: جرد البيانات التاريخية — قراءة فقط، مستقل عن فترة التقرير */}
+          <LegacyDataAuditSection companyName={setup.shopName || 'المنشأة'} />
+        </>
       )}
       {tab === 'currencies' && (
         <FxTreasuryTab cur={cur} companyName={setup.shopName || 'المنشأة'} />

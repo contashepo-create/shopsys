@@ -5,6 +5,7 @@
  */
 
 import type { JournalEntry } from './ledger.ts'
+import { economicSourceResolver } from './journalSource.ts'
 
 export interface FiscalYear {
   id: number
@@ -353,23 +354,44 @@ export interface YearAccountRow {
 
 export interface FiscalYearReport {
   rows: YearAccountRow[]
-  totalRevenueMinor: number // إيرادات الفترة (4xxx)
-  totalExpenseMinor: number // مصروفات الفترة (5xxx)
+  /** إيرادات الفترة (4xxx) — أداء الفترة كقائمة الدخل: بلا أرصدة افتتاحية وبلا آلية الإقفال */
+  totalRevenueMinor: number
+  /** مصروفات الفترة (5xxx) — كذلك */
+  totalExpenseMinor: number
   netProfitMinor: number
+  /**
+   * أرصدة افتتاحية على 4xxx/5xxx بتاريخ سريان **داخل السنة** (تبنٍّ منتصف السنة): خارج أداء الفترة
+   * (قرار AUDIT-006 الموثّق في قائمة الدخل) لكنها داخل الدفتر وفي صفوف الحسابات — تُعرض صراحةً
+   * بدل خلطها بالأداء أو إخفائها. الدائن موجب للإيراد، والمدين موجب للمصروف.
+   */
+  openingRevenueMinor: number
+  openingExpenseMinor: number
+  /**
+   * ما يُرحَّل إلى 3102 عند الإقفال = صافي الأداء + صافي الافتتاحي داخل السنة — `buildYearClosingLines`
+   * يصفّر كل أرصدة 4xxx/5xxx بما فيها الافتتاحية، فهذا الرقم يطابق قيد الإقفال بالقرش.
+   */
+  closingTransferMinor: number
 }
 
 /**
  * تقرير سنة مالية من دفتر اليومية — دالة خالصة:
- * يجمع لكل حساب: رصيد ما قبل السنة، حركة السنة، الرصيد النهائي.
- * للسنة المقفلة تُستثنى أسطر قيد الإقفال نفسها من «حركة الفترة» في ملخص
- * الإيراد/المصروف (وإلا ظهر صفراً بعد التصفير) — تُميَّز بأنها قيود على 4xxx/5xxx
- * مقابلها 3102 بوصف يبدأ بـ«إقفال»، لذا نطلب تمرير معرفات قيود الإقفال إن وجدت.
+ * يجمع لكل حساب: رصيد ما قبل السنة، حركة السنة، الرصيد النهائي (حقيقة الدفتر كاملة).
+ * ملخص «إيرادات/مصروفات/صافي الفترة» هو **أداء الفترة كقائمة الدخل بالقرش** (قرار
+ * verify_grand_audit_round2): تُستثنى منه آلية الإقفال (قيود 4xxx/5xxx مقابلها 3102 —
+ * تُمرَّر معرفاتها، وتُلحق عواكسها تلقائياً) **والأرصدة الافتتاحية** التي تاريخ سريانها داخل
+ * السنة (المصدر الاقتصادي «افتتاحي» عبر سلسلة العكس — `economicSourceResolver`، المصدر نفسه
+ * لقائمة الدخل؛ AUDIT-006: الافتتاحي يثبت أرصدة سابقة فلا يصير أداء الفترة). الفجوة قبل العلاج
+ * (متابعة 8): افتتاحي 5103/4110 بتاريخ 2026-03-01 كان يدخل الملخص فيخالف قائمة الدخل 30,000.
+ * الافتتاحي داخل السنة يُعرض صراحةً (`openingRevenueMinor`/`openingExpenseMinor`) ومعه
+ * `closingTransferMinor` = ما يُرحَّل لـ3102 عند الإقفال (الأداء + صافي الافتتاحي) لأن
+ * `buildYearClosingLines` يصفّر كل 4xxx/5xxx بما فيها الافتتاحية — فلا يُخفى فرق ولا يُخلط أداء.
  */
 export function buildFiscalYearReport(
-  journal: readonly { id: number; date: string; lines: readonly { accountCode: string; debit: number; credit: number }[]; reversesEntryId?: number | null }[],
+  journal: readonly { id: number; date: string; sourceType?: string; lines: readonly { accountCode: string; debit: number; credit: number }[]; reversesEntryId?: number | null }[],
   fy: Pick<FiscalYear, 'startDate' | 'endDate'>,
   closingEntryIds: readonly number[] = [],
 ): FiscalYearReport {
+  const sourceOf = economicSourceResolver(journal)
   const closing = new Set(closingEntryIds)
   // عواكس قيود الإقفال جزء من آلية الإقفال — تُستثنى من ملخص الأداء معها
   for (const e of journal) {
@@ -378,6 +400,8 @@ export function buildFiscalYearReport(
   const acc = new Map<string, { open: number; move: number }>()
   let rev = 0
   let exp = 0
+  let openingRev = 0
+  let openingExp = 0
   for (const e of journal) {
     const inYear = e.date >= fy.startDate && e.date <= fy.endDate
     const before = e.date < fy.startDate
@@ -388,11 +412,13 @@ export function buildFiscalYearReport(
       if (before) cur.open += net
       else cur.move += net
       acc.set(l.accountCode, cur)
-      // ملخص الأرباح: حركة 4xxx/5xxx داخل السنة مع استثناء قيد الإقفال
+      // ملخص الأرباح: أداء 4xxx/5xxx داخل السنة — بلا آلية الإقفال وبلا أرصدة افتتاحية (تُحسب صراحةً وحدها)
       if (inYear && !closing.has(e.id)) {
         const root = l.accountCode[0]
-        if (root === '4') rev += l.credit - l.debit
-        else if (root === '5') exp += l.debit - l.credit
+        if (root !== '4' && root !== '5') continue
+        const performance = sourceOf(e) !== 'opening'
+        if (root === '4') { if (performance) rev += l.credit - l.debit; else openingRev += l.credit - l.debit }
+        else { if (performance) exp += l.debit - l.credit; else openingExp += l.debit - l.credit }
       }
     }
   }
@@ -400,7 +426,7 @@ export function buildFiscalYearReport(
     .map(([accountCode, v]) => ({ accountCode, openingMinor: v.open, movementMinor: v.move, closingMinor: v.open + v.move }))
     .filter((r) => r.openingMinor !== 0 || r.movementMinor !== 0)
     .sort((a, b) => a.accountCode.localeCompare(b.accountCode))
-  return { rows, totalRevenueMinor: rev, totalExpenseMinor: exp, netProfitMinor: rev - exp }
+  return { rows, totalRevenueMinor: rev, totalExpenseMinor: exp, netProfitMinor: rev - exp, openingRevenueMinor: openingRev, openingExpenseMinor: openingExp, closingTransferMinor: (rev - exp) + (openingRev - openingExp) }
 }
 
 /**

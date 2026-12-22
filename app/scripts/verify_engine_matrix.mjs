@@ -62,9 +62,14 @@ const UNUSED_ACCOUNT_DISPOSITIONS = {
   '1106': ['دفتر الشيكات الواردة', 'src/core/cheques.ts'],
   '1112': ['دفتر العمولات المدينة', 'src/core/commissions.ts'],
   '1114': ['حساب بين الفروع', 'src/core/branchAccounting.ts'],
+  // 1.0.83 (د4): حسابات IFRS 15/9 — تُرحَّل عبر ثوابت IFRS_ACCOUNTS في النواة فلا تُلتقط أرقامها كنصوص قيد
+  '1115': ['أصل تكاليف الحصول على العقود (IFRS 15 §91)', 'src/core/ifrsProvisions.ts'],
+  '1116': ['أصل تكاليف الوفاء بالعقود (IFRS 15 §95)', 'src/core/ifrsProvisions.ts'],
+  '1199': ['عكس أصل: مخصص الخسائر الائتمانية المتوقعة (IFRS 9)', 'src/core/ifrsProvisions.ts'],
   '2106': ['دفتر الشيكات الصادرة', 'src/core/cheques.ts'],
   '2114': ['دفتر العمولات الدائنة', 'src/core/commissions.ts'],
   '2118': ['حساب بين الفروع', 'src/core/branchAccounting.ts'],
+  '2119': ['مخصص خسائر العقود الضعيفة (IFRS 15 §59)', 'src/core/ifrsProvisions.ts'],
   '4112': ['إيراد العمولات الخارجية', 'src/core/commissions.ts'],
   '4116': ['ربح استبعاد أصل', 'src/core/assets.ts'],
   '4117': ['ربح فرق العملة', 'src/core/fxTreasury.ts'],
@@ -78,6 +83,8 @@ const UNUSED_ACCOUNT_DISPOSITIONS = {
   // F3: حساب الفقد غير المبرَّر — ترحيله مشروط بسبب الجرد (خيار المستخدم)، فلا يظهر
   // رقماً ثابتاً في قيود المصفوفة، وهو مقصود لا ميت.
   '5120': ['عجز جرد غير مبرَّر — يختاره سبب الجرد', 'src/core/stocktake.ts'],
+  '5121': ['مصروف الخسائر الائتمانية المتوقعة (IFRS 9)', 'src/core/ifrsProvisions.ts'],
+  '5122': ['خسائر عقود ضعيفة (IFRS 15 §59)', 'src/core/ifrsProvisions.ts'],
 }
 const classifiedCodes = Object.keys(UNUSED_ACCOUNT_DISPOSITIONS).sort()
 const discoveredUnused = [...unused].sort()

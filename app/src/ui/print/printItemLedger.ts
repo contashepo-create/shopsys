@@ -7,6 +7,7 @@ import type { CurrencyConfig } from '../../core/money.ts'
 import { formatMinor } from '../../core/money.ts'
 import type { ItemLedgerResult } from '../../core/itemLedger.ts'
 import { todayLocalIso } from '../../core/time.ts'
+import { currentPrintBackground, printBackgroundFragments, type PrintBackgroundArg } from '../../core/printBackgroundHtml.ts'
 
 const esc = (x: string) => x.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
 
@@ -22,7 +23,8 @@ export interface ItemLedgerPrintArgs {
 
 const qty = (n: number) => (Number.isInteger(n) ? String(n) : n.toFixed(3).replace(/\.?0+$/, ''))
 
-export function renderItemLedgerHtml(a: ItemLedgerPrintArgs): string {
+export function renderItemLedgerHtml(a: ItemLedgerPrintArgs & PrintBackgroundArg): string {
+  const pb = printBackgroundFragments(a.print ?? currentPrintBackground())
   const fmt = (m: number) => formatMinor(m, a.cur, false)
   const today = todayLocalIso()
 
@@ -40,6 +42,8 @@ export function renderItemLedgerHtml(a: ItemLedgerPrintArgs): string {
     )
     .join('')
 
+  /* بيانات المنشأة (الاسم/السطور) — تُخفى مع الترويسة المصوَّرة ما لم يعكس المالك الإخفاء */
+  const identity = pb.identityHidden ? '' : `<div><div class="shop">${esc(a.shopName)}</div>${a.headerLines.map((l) => `<div class="hl">${esc(l)}</div>`).join('')}</div>`
   return `<!doctype html>
 <html lang="ar" dir="rtl"><head><meta charset="utf-8"><title>كارت صنف — ${esc(a.itemName)}</title>
 <style>
@@ -73,8 +77,9 @@ export function renderItemLedgerHtml(a: ItemLedgerPrintArgs): string {
   .sig .line { width: 130px; border-top: 1.5px dashed #94a3b8; margin-top: 30px; }
   .foot { margin-top: 14px; text-align: center; color: #94a3b8; font-size: 9.5px; }
 </style></head><body>
+  ${pb.pageBackground}${pb.headerImage}
   <div class="head">
-    <div><div class="shop">${esc(a.shopName)}</div>${a.headerLines.map((l) => `<div class="hl">${esc(l)}</div>`).join('')}</div>
+    ${identity}
     <div><div class="tb">كارت صنف — دفتر الحركة</div><div class="pd">تاريخ الطباعة: ${today}${a.period ? ` • ${esc(a.period)}` : ''}</div></div>
   </div>
   <div class="party">
@@ -100,5 +105,6 @@ export function renderItemLedgerHtml(a: ItemLedgerPrintArgs): string {
     <div class="sig"><div class="line"></div>الإدارة</div>
   </div>
   <div class="foot">الرصيد الافتتاحي مشتق من الرصيد الحالي وقد يخفي حركات ناقصة؛ المخزن غير المثبت لا ينسب لمخزن محدد، والسجلات القديمة تحتاج مراجعة.</div>
+  ${pb.footerImage}
 </body></html>`
 }

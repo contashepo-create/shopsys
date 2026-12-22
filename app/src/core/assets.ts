@@ -239,8 +239,16 @@ export interface AssetReportRow {
   monthsDepreciated: number
   lifeMonths: number
   fullyDepreciated: boolean
+  /** أصل مستبعد (بيع/خردة): يبقى في الصفوف للتاريخ ولا يدخل الإجماليات — دفتر 1201 خرج بتكلفته */
+  disposed: boolean
 }
 
+/**
+ * تقرير الأصول. AUDIT-006 (الجزء الباقي — 2026-12-05): **الإجماليات للأصول القائمة فقط**.
+ * كان المستبعد يدخل «تكلفة الأصول/القيمة الدفترية» بعد خروج تكلفته من دفتر 1201 بقيد الاستبعاد ⇒ التقرير
+ * يخالف الدفتر بمقدار تكلفة كل مستبعد (مؤكداً بالتجربة: أصل واحد مستبعد ⇒ الدفتر 0 والتقرير 5,000.00).
+ * الصفوف تبقى لكل الأصول (مع `disposed`) ليحتفظ الجدول بالتاريخ وشارة «مستبعد».
+ */
 export function assetsReport(
   assets: {
     id: number
@@ -249,8 +257,9 @@ export function assetsReport(
     salvageMinor: Minor
     lifeMonths: number
     monthsDepreciated: number
+    disposal?: { date: string } | null
   }[],
-): { rows: AssetReportRow[]; totalCostMinor: Minor; totalAccumulatedMinor: Minor; totalBookMinor: Minor } {
+): { rows: AssetReportRow[]; totalCostMinor: Minor; totalAccumulatedMinor: Minor; totalBookMinor: Minor; activeCount: number; disposedCount: number } {
   const rows: AssetReportRow[] = assets.map((a) => {
     const schedule = depreciationSchedule(a.costMinor, a.salvageMinor, a.lifeMonths)
     const accumulated = schedule.slice(0, a.monthsDepreciated).reduce((x, y) => x + y, 0)
@@ -263,13 +272,60 @@ export function assetsReport(
       monthsDepreciated: a.monthsDepreciated,
       lifeMonths: a.lifeMonths,
       fullyDepreciated: a.monthsDepreciated >= a.lifeMonths,
+      disposed: Boolean(a.disposal),
     }
   })
+  const active = rows.filter((r) => !r.disposed)
   return {
     rows,
-    totalCostMinor: rows.reduce((x, r) => x + r.costMinor, 0),
-    totalAccumulatedMinor: rows.reduce((x, r) => x + r.accumulatedMinor, 0),
-    totalBookMinor: rows.reduce((x, r) => x + r.bookValueMinor, 0),
+    totalCostMinor: active.reduce((x, r) => x + r.costMinor, 0),
+    totalAccumulatedMinor: active.reduce((x, r) => x + r.accumulatedMinor, 0),
+    totalBookMinor: active.reduce((x, r) => x + r.bookValueMinor, 0),
+    activeCount: active.length,
+    disposedCount: rows.length - active.length,
+  }
+}
+
+/**
+ * مطابقة سجل الأصول بالدفتر (AUDIT-006 — الجزء الباقي): 1201 «أصول ومعدات» و1202 «مجمع الإهلاك»
+ * دفترهما المساعد هو سجل الأصول. رصيد على أحدهما **بلا أصل فردي** — رصيد افتتاحي إجمالي بنوع «حساب عام»
+ * (مؤكداً بالتجربة: 1,000,000.00 على 1201 ⇒ الدفتر 1,500,000.00 وتقرير الأصول 500,000.00) أو قيد يدوي
+ * (إعادة تقييم/خسارة قيمة) — لا يظهر في التقرير ولا يُهلك ولا يُوزَّع على الأصول. لا يُخمَّن مصدره ولا
+ * يُملأ: يُحسب الفرق ويُعلَّم في صفحة الأصول ليعالجه المحاسب (تسجيل فردي أو قيد تسوية).
+ * `unassigned*` موجب ⇒ رصيد دفتري بلا أصل؛ سالب ⇒ أصول مسجلة أكبر من الدفتر (مثل قيد عكس على 1201).
+ */
+export interface AssetsLedgerReconciliation {
+  ledgerCostMinor: Minor // رصيد 1201 في الدفتر (مدين − دائن)
+  ledgerAccumulatedMinor: Minor // رصيد 1202 في الدفتر (دائن − مدين)
+  registeredCostMinor: Minor // Σ تكلفة الأصول القائمة (غير المستبعدة)
+  registeredAccumulatedMinor: Minor // Σ مجمع إهلاك الأصول القائمة
+  unassignedCostMinor: Minor // ledgerCost − registeredCost
+  unassignedAccumulatedMinor: Minor // ledgerAccumulated − registeredAccumulated
+  divergent: boolean // أحد الفرعين ≠ 0
+}
+
+export function assetsLedgerReconciliation(
+  assets: Parameters<typeof assetsReport>[0],
+  journal: readonly { lines: readonly { accountCode: string; debit: Minor; credit: Minor }[] }[],
+): AssetsLedgerReconciliation {
+  const report = assetsReport(assets)
+  let cost = 0, acc = 0
+  for (const e of journal) {
+    for (const l of e.lines) {
+      if (l.accountCode === '1201') cost += l.debit - l.credit
+      else if (l.accountCode === '1202') acc += l.credit - l.debit
+    }
+  }
+  const unassignedCost = cost - report.totalCostMinor
+  const unassignedAccumulated = acc - report.totalAccumulatedMinor
+  return {
+    ledgerCostMinor: cost,
+    ledgerAccumulatedMinor: acc,
+    registeredCostMinor: report.totalCostMinor,
+    registeredAccumulatedMinor: report.totalAccumulatedMinor,
+    unassignedCostMinor: unassignedCost,
+    unassignedAccumulatedMinor: unassignedAccumulated,
+    divergent: unassignedCost !== 0 || unassignedAccumulated !== 0,
   }
 }
 

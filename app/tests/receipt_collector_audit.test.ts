@@ -82,7 +82,8 @@ it('لا يدرج الدفتر عكساً لا يطابق الأصل ويترك 
 it('يحفظ محصل طلب الاعتماد ويعيد التحقق منه عند الترحيل بعد القرار', () => {
  const { s, collector } = fixture()
  useAppStore.setState({ approvals: { enabled: true, scope: ['receipt'], thresholdMinor: 0, approverUserIds: [], autoApprovedUserIds: [] } })
- useRawDataStore.setState({ appUsers: [{ id: 5, nameAr: 'كاشير', roleId: 'cashier', pinHash: '0'.repeat(64), active: true, branchId: null }] as never, currentUserId: 5, docApprovals: [] })
+ // الدور محاسب: سند القبول صار محرسًا مركزيًا بـacc.vouchers (مراجعة ممنهجة 2026-12-16) — وسيناريو المحصّل مستقل عن الدور
+useRawDataStore.setState({ appUsers: [{ id: 5, nameAr: 'محاسب', roleId: 'accountant', pinHash: '0'.repeat(64), active: true, branchId: null }] as never, currentUserId: 5, docApprovals: [] })
  expect(() => s.postVoucher({ kind: 'receipt', treasury: '1101', counterAccountCode: '4110', amountMinor: 1000, description: 'تحصيل', receiptCollectorEmployeeId: collector.id })).toThrow(/الاعتماد/)
  const request = useRawDataStore.getState().docApprovals[0]
  expect(JSON.parse(request.payload).receiptCollectorEmployeeId).toBe(collector.id)

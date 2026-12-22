@@ -42,3 +42,39 @@ it('يتوقف عن الطباعة إذا فشل تحديث المستند وي�
  expect(print).toHaveBeenCalledOnce()
  expect(print.mock.calls[0][0]).toContain('الصورة الحديثة')
 })
+it('تقدير A4 يصغّر المستند القريب من صفحة ويحافظ على الطويل والتغيير اليدوي', async () => {
+ const { estimateA4Scale } = await import('../src/ui/print/previewScale.ts')
+ expect(estimateA4Scale(560, 500)).toBe(100)
+ expect(estimateA4Scale(560, 900)).toBe(80)
+ expect(estimateA4Scale(560, 3000)).toBe(100)
+ expect(estimateA4Scale(0, 0)).toBe(100)
+})
+it('يبدأ تقدير A4 تلقائياً ويحترم تعديل المستخدم بعد ذلك', async () => {
+ render(<MemoryRouter><ThermalPreview /></MemoryRouter>)
+ act(() => usePrintPreview.getState().openPreview({ html: '<html><head></head><body>بيانات</body></html>', wide: true }))
+ const frame = screen.getByTitle('معاينة المستند') as HTMLIFrameElement
+ const body = frame.contentDocument!.body
+ const measure = vi.spyOn(body, 'getBoundingClientRect').mockReturnValue({ width: 560, height: 900, x: 0, y: 0, top: 0, left: 0, right: 560, bottom: 900, toJSON: () => ({}) } as DOMRect)
+ try {
+   await waitFor(() => expect((screen.getByLabelText('مقياس الطباعة') as HTMLInputElement).value).toBe('80'))
+   fireEvent.change(screen.getByLabelText('مقياس الطباعة'), { target: { value: '100' } })
+   await waitFor(() => expect((screen.getByLabelText('مقياس الطباعة') as HTMLInputElement).value).toBe('100'))
+ } finally { measure.mockRestore() }
+})
+it('إعدادات التقرير السريعة تغيّر التقارير فقط ولا ترث الطباعة الصامتة للفاتورة', async () => {
+ const { useAppStore } = await import('../src/stores/app.store.ts')
+ const initial = useAppStore.getState()
+ try {
+  initial.updateReceipt({ silentPrint: true, accentColor: '#112233' })
+  render(<MemoryRouter><ThermalPreview /></MemoryRouter>)
+  act(() => usePrintPreview.getState().openPreview({ html: '<html><body>تقرير</body></html>', wide: true, settingsKind: 'report', rebuild: () => `<html><body>${useAppStore.getState().reportPrint.accentColor}</body></html>` }))
+  fireEvent.click(document.querySelector('[data-thermal-settings]')!)
+  expect(document.querySelector('[data-report-quick-settings]')).toBeTruthy()
+  fireEvent.change(screen.getByLabelText('لون التقرير'), { target: { value: '#abcdef' } })
+  expect(useAppStore.getState().reportPrint.accentColor).toBe('#abcdef')
+  expect(useAppStore.getState().receipt.accentColor).toBe('#112233')
+  await waitFor(() => expect(usePrintPreview.getState().handle?.html).toContain('#abcdef'))
+  fireEvent.click(document.querySelector('[data-thermal-print]')!)
+  expect(print.mock.calls.at(-1)?.[1]).toMatchObject({ silent: false, fromPreview: true })
+ } finally { useAppStore.setState(initial) }
+})

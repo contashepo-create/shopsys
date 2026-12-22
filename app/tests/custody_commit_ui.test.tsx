@@ -88,7 +88,7 @@ it('عدم تأكيد حفظ فتح الملف يغلق النافذة ويحذ�
  await waitFor(() => expect(screen.queryByPlaceholderText(/عهدة موقع/)).toBeNull())
  expect(S().custodyFiles).toHaveLength(2); expect(screen.getByText(/راجع الملفات قبل إعادة المحاولة/)).toBeTruthy()
 })
-it('المصروف الضريبي يتطلب المرجع والتأكيد ويعرض صافي القيد', async () => {
+it('المصروف الضريبي يتطلب المرجع دون مربع تأكيد ويعرض صافي القيد', async () => {
  S().fundCustodyFile({ fileId: id, amountMinor: 20000, treasury: '1101', description: '' })
  render(<><CustodyPage /><ToastHost /></>)
  fireEvent.click(screen.getByTitle('فتح الملف'))
@@ -101,7 +101,6 @@ it('المصروف الضريبي يتطلب المرجع والتأكيد وي�
  fireEvent.change(screen.getByLabelText('مبلغ الضريبة القابلة للاسترداد'), { target: { value: '15' } })
  expect(button.disabled).toBe(true)
  fireEvent.change(screen.getByLabelText('مرجع الفاتورة الضريبية'), { target: { value: 'INV-42' } })
- fireEvent.click(screen.getByLabelText(/أؤكد مراجعة أهلية/))
  expect(button.disabled).toBe(false)
  fireEvent.click(button)
  await waitFor(() => expect(S().custodyTxs).toHaveLength(2))

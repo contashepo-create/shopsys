@@ -80,9 +80,9 @@ it('نقلة ومصروف لاحق من العهدة يطابقان القيد،
  const trip = S().postTrip(args)
  const expense = S().addTripExpense({ tripId: trip.id, nameAr: 'وقود', unitAmountMinor: 100, bearer: 'company', paymentSource: 'custody', custodyFileId: fileId })
  let before = S(); expect(() => S().updateTrip({ ...args, tripId: trip.id })).toThrow(/غير مدعوم/); expect(S()).toBe(before)
- before = S(); expect(() => S().reverseTripExpense(expense.id)).toThrow(/غير مدعوم/); expect(S()).toBe(before)
+ before = S(); expect(() => S().reverseTripExpense(expense.id, 'اختبار')).toThrow(/غير مدعوم/); expect(S()).toBe(before)
  expect(() => S().settleCustodyFile({ fileId, returnedMinor: 700, treasury: '1101' })).not.toThrow()
- before = S(); expect(() => S().reverseTripExpense(expense.id)).toThrow(/غير مدعوم/); expect(S()).toBe(before)
+ before = S(); expect(() => S().reverseTripExpense(expense.id, 'اختبار')).toThrow(/غير مدعوم/); expect(S()).toBe(before)
 })
 it('المسير المدفوع من عهدة لا يعتمد قيد تمويل مفقود، ويطابق القيد عند سلامته', () => {
  const args = { month: '2026-11', payMode: 'cash' as const, treasury: '1101', notes: '', custodyFileId: fileId, lines: [{ employeeId: 1, baseMinor: 500, allowancesMinor: 0, overtimeMinor: 0, deductionsMinor: 0, advancesMinor: 0 }] }

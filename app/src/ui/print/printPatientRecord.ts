@@ -7,6 +7,7 @@
  * + الملخص المالي + توقيع الطبيب.
  */
 import { doseText, dispenseText, vitalsText, ATTACHMENT_KINDS, type RxLine, type MedicalHistory, type Vitals, type AttachmentKind } from '../../core/prescription.ts'
+import { currentPrintBackground, printBackgroundFragments, type PrintBackgroundArg } from '../../core/printBackgroundHtml.ts'
 
 const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
 
@@ -55,7 +56,9 @@ export function renderPatientRecordHtml(args: {
   totalFees: string // منسق بالعملة
   totalDue: string
   printedAt: string
-}): string {
+} & PrintBackgroundArg): string {
+  const pb = printBackgroundFragments(args.print ?? currentPrintBackground())
+
   const h = args.history
 
   const historyRows: string[] = []
@@ -106,6 +109,11 @@ export function renderPatientRecordHtml(args: {
     .map((a) => `<tr><td>${ATTACHMENT_KINDS[a.kind].icon} ${esc(ATTACHMENT_KINDS[a.kind].nameAr)}</td><td>${esc(a.name)}</td><td>${esc(a.addedAt.slice(0, 10))}</td></tr>`)
     .join('')
 
+  /* بيانات المنشأة (الاسم/السطور) — تُخفى مع الترويسة المصوَّرة ما لم يعكس المالك الإخفاء */
+  const identity = pb.identityHidden ? '<div></div>' : `<div>
+    <div class="clinic">${esc(args.clinicName)}</div>
+    ${args.doctorName ? `<div class="doctor">${esc(args.doctorName)}</div>` : ''}
+  </div>`
   return `<!doctype html><html dir="rtl" lang="ar"><head><meta charset="utf-8"><style>
     @page { size: A4 portrait; margin: 12mm; }
     * { box-sizing: border-box; }
@@ -160,11 +168,9 @@ export function renderPatientRecordHtml(args: {
     .sig { text-align: center; font-size: 11px; font-weight: 700; }
     .sig .line { display: block; border-top: 1.5px solid #334155; padding-top: 4px; min-width: 150px; margin-top: 30px; }
   </style></head><body>
+    ${pb.pageBackground}${pb.headerImage}
     <div class="head">
-      <div>
-        <div class="clinic">${esc(args.clinicName)}</div>
-        ${args.doctorName ? `<div class="doctor">${esc(args.doctorName)}</div>` : ''}
-      </div>
+      ${identity}
       <div class="contact">
         ${args.clinicPhone ? `📞 <span dir="ltr">${esc(args.clinicPhone)}</span><br>` : ''}
         ${args.clinicAddress ? `📍 ${esc(args.clinicAddress)}` : ''}
@@ -205,6 +211,7 @@ export function renderPatientRecordHtml(args: {
       <div class="printed">طُبع في ${esc(args.printedAt)} — هذا التقرير سجل طبي سري، تداوله مسؤولية حامله</div>
       <div class="sig"><span class="line">توقيع وختم الطبيب</span></div>
     </div>
+    ${pb.footerImage}
     <script>window.onload = () => { window.print() }</script>
   </body></html>`
 }

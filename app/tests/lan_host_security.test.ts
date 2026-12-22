@@ -119,3 +119,103 @@ describe('③ الدوال الإدارية ممنوعة عبر الشبكة', (
     expect(store.state.postSale).toHaveBeenCalledTimes(1)
   })
 })
+
+describe('⑤ رسالة غير كائن لا تُسقط المضيف (مراجعة 2026-12-15 — W-9)', () => {
+  it('null / رقم / مصفوفة ⇒ رسالة خطأ للمعدّن ولا يرمي الاستثناء', () => {
+    const { host, id, last } = harness({ t: 1 })
+    for (const bad of [null, 5, 'text', []]) {
+      expect(() => host.handle(id, bad as never)).not.toThrow()
+      expect(last().op).toBe('error')
+      expect(last().message).toMatch(/غير صالحة/)
+    }
+  })
+})
+
+describe('صلاحية جلسة LAN عند خروج أو قطع اتصال أثناء الانتظار', () => {
+  it('يرفض عملية اصطفّت بعد الخروج ولا ينفذها بهوية المضيف', async () => {
+    const { host, id, store, sent } = harness({ t: 30 })
+    store.state.logout = vi.fn(async () => undefined)
+    host.handle(id, { op: 'pair', code: CODE, deviceName: 'جهاز' } as never)
+    host.handle(id, { op: 'hello', token: 'token-1', deviceName: 'جهاز' } as never)
+    host.handle(id, { op: 'call', id: 1, fn: 'login', args: [1, '1234'] } as never)
+    await tick()
+    host.handle(id, { op: 'call', id: 2, fn: 'logout', args: [] } as never)
+    host.handle(id, { op: 'call', id: 3, fn: 'postSale', args: [] } as never)
+    await tick()
+    expect(store.state.postSale).not.toHaveBeenCalled()
+    expect(sent.find(message => message.op === 'result' && message.id === 3)).toMatchObject({ ok: false, error: expect.stringContaining('سجّل الدخول') })
+  })
+
+  it('لا ينفذ نداءً عالقاً بعد فصل الجهاز', async () => {
+    const { host, id, store } = harness({ t: 30 })
+    host.handle(id, { op: 'pair', code: CODE, deviceName: 'جهاز' } as never)
+    host.handle(id, { op: 'hello', token: 'token-1', deviceName: 'جهاز' } as never)
+    host.handle(id, { op: 'call', id: 1, fn: 'login', args: [1, '1234'] } as never)
+    await tick()
+    host.handle(id, { op: 'call', id: 2, fn: 'postSale', args: [] } as never)
+    host.detach(id)
+    await tick()
+    expect(store.state.postSale).not.toHaveBeenCalled()
+  })
+
+  it('نتيجة دخول متأخرة لا تعتمد جلسة أُعيد تسليمها أثناء التحقق', async () => {
+    const { host, id, store, sent } = harness({ t: 30 })
+    let finish!: (value: { usedTempPin: boolean; mustChangePin: boolean }) => void
+    store.state.login = vi.fn(() => new Promise(resolve => { finish = resolve }))
+    host.handle(id, { op: 'pair', code: CODE, deviceName: 'جهاز' } as never)
+    host.handle(id, { op: 'hello', token: 'token-1', deviceName: 'جهاز' } as never)
+    host.handle(id, { op: 'call', id: 1, fn: 'login', args: [1, '1234'] } as never)
+    await tick()
+    host.handle(id, { op: 'hello', token: 'token-1', deviceName: 'جهاز' } as never)
+    finish({ usedTempPin: false, mustChangePin: false })
+    await tick()
+    expect(host.listSessions()[0].loggedIn).toBe(false)
+    expect(sent.find(message => message.op === 'result' && message.id === 1)).toMatchObject({ ok: false, error: expect.stringContaining('قد تكون اكتملت') })
+    host.handle(id, { op: 'call', id: 2, fn: 'postSale', args: [] } as never)
+    expect(store.state.postSale).not.toHaveBeenCalled()
+    expect(sent.find(message => message.op === 'result' && message.id === 2)).toMatchObject({ ok: false })
+  })
+
+  it('إعادة التسليم تبطل الدخول السابق والنداءات التي لم تبدأ', async () => {
+    const { host, id, store, sent } = harness({ t: 30 })
+    host.handle(id, { op: 'pair', code: CODE, deviceName: 'جهاز' } as never)
+    host.handle(id, { op: 'hello', token: 'token-1', deviceName: 'جهاز' } as never)
+    host.handle(id, { op: 'call', id: 1, fn: 'login', args: [1, '1234'] } as never)
+    await tick()
+    host.handle(id, { op: 'call', id: 2, fn: 'postSale', args: [] } as never)
+    host.handle(id, { op: 'hello', token: 'token-1', deviceName: 'جهاز' } as never)
+    host.handle(id, { op: 'call', id: 3, fn: 'postSale', args: [] } as never)
+    await tick()
+    expect(store.state.postSale).not.toHaveBeenCalled()
+    expect(sent.find(message => message.op === 'result' && message.id === 2)).toMatchObject({ ok: false, error: expect.stringContaining('لم تُنفّذ') })
+    expect(sent.find(message => message.op === 'result' && message.id === 3)).toMatchObject({ ok: false })
+    expect(host.listSessions()[0].loggedIn).toBe(false)
+  })
+})
+
+it('يبث أثراً اكتمل بعد قطع صاحبه إلى الأجهزة الأخرى دون ادعاء إلغاء العملية', async () => {
+  let state: Record<string, unknown> = { currentUserId: null, sales: [], login: async () => ({}) }
+  const listeners = new Set<(next: Record<string, unknown>, prev: Record<string, unknown>) => void>()
+  const store = {
+    getState: () => state,
+    setState: (patch: Record<string, unknown>) => { const prev = state; state = { ...state, ...patch }; for (const listener of listeners) listener(state, prev) },
+    subscribe: (listener: (next: Record<string, unknown>, prev: Record<string, unknown>) => void) => { listeners.add(listener); return () => listeners.delete(listener) },
+  }
+  let finish!: () => void
+  state.postSale = async () => { await new Promise<void>(resolve => { finish = resolve }); store.setState({ sales: [{ id: 1 }] }) }
+  const host = new LanHostCore(store, CODE, 'المضيف', {}, () => 'token')
+  const received: { op: string; [key: string]: unknown }[] = []
+  const a = host.attach({ send: () => undefined, deviceName: 'a' })
+  const b = host.attach({ send: msg => received.push(msg as never), deviceName: 'b' })
+  host.handle(a, { op: 'pair', code: CODE, deviceName: 'a' })
+  host.handle(a, { op: 'hello', token: 'token', deviceName: 'a' })
+  host.handle(b, { op: 'hello', token: 'token', deviceName: 'b' })
+  host.handle(a, { op: 'call', id: 1, fn: 'login', args: [1, 'pin'] })
+  await tick()
+  host.handle(a, { op: 'call', id: 2, fn: 'postSale', args: [] })
+  await tick()
+  host.detach(a)
+  finish()
+  await tick()
+  expect(received.find(msg => msg.op === 'patch')).toMatchObject({ patch: { sales: [{ id: 1 }] } })
+})

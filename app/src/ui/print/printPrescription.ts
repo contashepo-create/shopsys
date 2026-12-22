@@ -5,6 +5,7 @@
  * ترويسة طبيب كاملة + تحذير الحساسية من الملف + توقيع — A5 كما تطبع العيادات.
  */
 import { doseText, dispenseText, DISPENSE_FORMS, type RxLine } from '../../core/prescription.ts'
+import { currentPrintBackground, printBackgroundFragments, type PrintBackgroundArg } from '../../core/printBackgroundHtml.ts'
 
 const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
 
@@ -46,7 +47,9 @@ export function renderPrescriptionHtml(args: {
   allergyWarning: string // تحذير حساسية من الملف
   notes: string
   nextVisit: string // موعد المراجعة — '' = بلا
-}): string {
+} & PrintBackgroundArg): string {
+  const pb = printBackgroundFragments(args.print ?? currentPrintBackground())
+
   const hasRx = (args.rxLines?.length ?? 0) > 0
 
   const rxRows = (args.rxLines ?? [])
@@ -77,6 +80,12 @@ export function renderPrescriptionHtml(args: {
 
   const bodyRows = hasRx ? rxRows : legacyRows
 
+  /* بيانات المنشأة (الاسم/السطور) — تُخفى مع الترويسة المصوَّرة ما لم يعكس المالك الإخفاء */
+  const identity = pb.identityHidden ? '<div></div>' : `<div>
+    <div class="clinic">${esc(args.clinicName)}</div>
+    ${args.doctorName ? `<div class="doctor">${esc(args.doctorName)}</div>` : ''}
+    ${args.doctorTitle ? `<div class="dr-title">${esc(args.doctorTitle)}</div>` : ''}
+  </div>`
   return `<!doctype html><html dir="rtl" lang="ar"><head><meta charset="utf-8"><style>
     @page { size: A5 portrait; margin: 9mm; }
     * { box-sizing: border-box; }
@@ -113,12 +122,9 @@ export function renderPrescriptionHtml(args: {
     .sig { text-align: center; font-size: 11px; font-weight: 700; }
     .sig .line { display: block; border-top: 1.5px solid #334155; padding-top: 4px; min-width: 130px; margin-top: 26px; }
   </style></head><body>
+    ${pb.pageBackground}${pb.headerImage}
     <div class="head">
-      <div>
-        <div class="clinic">${esc(args.clinicName)}</div>
-        ${args.doctorName ? `<div class="doctor">${esc(args.doctorName)}</div>` : ''}
-        ${args.doctorTitle ? `<div class="dr-title">${esc(args.doctorTitle)}</div>` : ''}
-      </div>
+      ${identity}
       <div style="display:flex; align-items:flex-start; gap:12px">
         <div class="contact">
           ${args.clinicPhone ? `📞 <span dir="ltr">${esc(args.clinicPhone)}</span><br>` : ''}
@@ -156,6 +162,7 @@ export function renderPrescriptionHtml(args: {
       </div>
       <div class="sig"><span class="line">توقيع الطبيب</span></div>
     </div>
+    ${pb.footerImage}
     <script>window.onload = () => { window.print() }</script>
   </body></html>`
 }

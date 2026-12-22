@@ -11,12 +11,13 @@ import { useRef, useState } from 'react'
 import { validatePinFormat, PIN_MIN_LENGTH, PIN_MAX_LENGTH } from '../../core/auth.ts'
 import { UserCircle2, KeyRound, Camera, Save, ShieldCheck , SlidersHorizontal } from 'lucide-react'
 import { useDataStore } from '../../data/repo.ts'
-import { INVOICE_MODE_LABELS, userPrefsKey, type UserPreferences } from '../../core/userPreferences.ts'
+import { INVOICE_MODE_LABELS, userPrefsKey, validUserSignature, type UserPreferences } from '../../core/userPreferences.ts'
 import type { InvoiceEditorMode } from '../../core/advancedInvoice.ts'
 import { useAppStore } from '../../stores/app.store.ts'
 import { phonePlaceholder } from '../../core/countries.ts'
 import { hashPin } from '../../core/audit.ts'
 import { Btn, Field, inputCls, useToast, PinInput } from '../components/ui.tsx'
+import { SignaturePad } from '../components/SignaturePad.tsx'
 
 /** ضغط الصورة إلى مربع صغير (Data URL) — تخزين محلي خفيف بلا ملفات خارجية */
 function readAvatar(file: File): Promise<string> {
@@ -42,6 +43,7 @@ export function ProfilePage() {
   const { appUsers, currentUserId, ownerProfile, updateOwnerProfile, changeMyPin, updateMyProfile, userPrefs, updateMyPreferences } = useDataStore()
   /* تفضيلاتي — بمفتاحي الخاص فلا يرى أحد تفضيلاتي ولا أرى تفضيلاته */
   const myPrefs: UserPreferences = userPrefs[userPrefsKey(currentUserId)] ?? {}
+  const mySignature = validUserSignature(myPrefs.signatureImageDataUrl) ? myPrefs.signatureImageDataUrl : ''
   const { setup } = useAppStore()
   const toast = useToast()
   const isOwner = currentUserId == null
@@ -61,6 +63,7 @@ export function ProfilePage() {
   const [newPin2, setNewPin2] = useState('')
   const [busy, setBusy] = useState(false)
   const fileRef = useRef<HTMLInputElement>(null)
+  const [drawingSignature, setDrawingSignature] = useState(false)
 
   const saveContact = () => {
     try {
@@ -92,6 +95,25 @@ export function ProfilePage() {
       else updateMyProfile({ avatarDataUrl: dataUrl })
       toast.show('تحدّثت صورتك ✅')
     } catch (e) { toast.show((e as Error).message, 'error') }
+  }
+
+  const saveSignature = (dataUrl: string) => {
+    try { updateMyPreferences({ signatureImageDataUrl: dataUrl }); setDrawingSignature(false); toast.show('حُفظت صورة توقيعك') }
+    catch (e) { toast.show((e as Error).message, 'error') }
+  }
+  const uploadSignature = (file: File | null) => {
+    if (!file) return
+    if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type) || file.size > 400_000) { toast.show('اختر صورة PNG أو JPEG أو WebP لا تزيد عن 400 كيلوبايت', 'error'); return }
+    const userAtStart = currentUserId
+    const reader = new FileReader()
+    reader.onload = () => {
+      const current = useDataStore.getState()
+      if (current.currentUserId !== userAtStart || current.loggedOut) { toast.show('تغيّر المستخدم — أعد اختيار الصورة', 'error'); return }
+      if (typeof reader.result !== 'string' || !validUserSignature(reader.result)) { toast.show('صورة التوقيع غير صالحة', 'error'); return }
+      saveSignature(reader.result)
+    }
+    reader.onerror = () => toast.show('تعذرت قراءة صورة التوقيع', 'error')
+    reader.readAsDataURL(file)
   }
 
   return (
@@ -126,6 +148,18 @@ export function ProfilePage() {
             هنا تدير بياناتك أنت فقط — الأدوار والصلاحيات يديرها المالك من شاشة «المستخدمون والصلاحيات».
           </p>
         </div>
+      </section>
+
+      <section className="anim-up rounded-2xl bg-white dark:bg-card-dark border border-slate-200 dark:border-slate-800 p-5" data-my-signature>
+        <h3 className="font-extrabold text-slate-800 dark:text-white mb-2">صورة توقيعي على سند التسليم</h3>
+        <p className="text-xs text-slate-500 mb-3">تُطبع صورة المستخدم الحالي في خانة المُسلِّم عند تفعيل التوقيعات؛ ليست توقيعاً إلكترونياً موثَّقاً ولا تثبت التسليم أو هوية الموقّع. تُحفظ في بيانات البرنامج ونسخه الاحتياطية.</p>
+        {mySignature && <img src={mySignature} alt="صورة توقيعي" className="h-20 max-w-full object-contain bg-white" />}
+        <div className="flex flex-wrap items-center gap-3 mt-3">
+          <label className="text-xs font-bold cursor-pointer">رفع صورة توقيع<input type="file" accept="image/png,image/jpeg,image/webp" aria-label="رفع صورة توقيعي" onChange={(e) => { uploadSignature(e.target.files?.[0] ?? null); e.currentTarget.value = '' }} /></label>
+          <button type="button" className="text-xs font-bold text-brand-600" onClick={() => setDrawingSignature(!drawingSignature)}>رسم التوقيع</button>
+          {mySignature && <button type="button" className="text-xs font-bold text-rose-600" onClick={() => saveSignature('')}>إزالة التوقيع</button>}
+        </div>
+        {drawingSignature && <SignaturePad onSave={saveSignature} onCancel={() => setDrawingSignature(false)} />}
       </section>
 
       {/* بيانات التواصل + هوية دخول المالك */}

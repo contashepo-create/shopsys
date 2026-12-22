@@ -9,7 +9,7 @@ import { QuickSelect } from '../components/KeyboardPickers.tsx'
  *    إن كانت ميزتها مفعّلة (التحقق في شاشة الفاتورة الإلكترونية نفسها).
  * البلد يُقفل بعد الإنهاء — تغييره عبر المطوّر فقط.
  */
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Check, ChevronLeft, Crown, Sparkles, CalendarRange, Globe2, Store, Building2, KeyRound } from 'lucide-react'
 import { ARAB_COUNTRIES, getCountry, type Country } from '../../core/countries.ts'
 import {
@@ -24,6 +24,7 @@ import { hashPin } from '../../core/audit.ts'
 import { useAppStore } from '../../stores/app.store.ts'
 import { useDataStore } from '../../data/repo.ts'
 import { authorizeSession } from '../../data/sessionAuth.ts'
+import { useFirstRunCommit, verifyFirstRunPersistence } from '../../data/firstRunPersistence.ts'
 import { rememberRecentLogin } from '../../data/recentLogins.ts'
 import { desktopDatabaseStorage, isElectronRuntime } from '../../data/desktopBridge.ts'
 import { HardDrive, ShieldAlert, FolderOpen } from 'lucide-react'
@@ -62,6 +63,13 @@ export function FirstRunWizard() {
   /* v1.0.8: اختيار مكان قاعدة البيانات عند أول تشغيل (سطح المكتب) */
   const storage = isElectronRuntime() ? desktopDatabaseStorage() : null
   const [chosenDbPath, setChosenDbPath] = useState<string | null>(null)
+  const [movingDb, setMovingDb] = useState(false)
+  useEffect(() => {
+    if (!storage) return
+    let active = true
+    void storage.getStorageInfo().then((info) => { if (active) setChosenDbPath(info.dbPath) }).catch(() => { if (active) setChosenDbPath(null) })
+    return () => { active = false }
+  }, [storage])
   const [countryCode, setCountryCode] = useState('')
   const [activityId, setActivityId] = useState('')
   // تخصص الطبيب لنشاط العيادة (طلب المالك: لا تُفرض «أسنان» — اختيار أو كتابة حرة)
@@ -140,6 +148,9 @@ export function FirstRunWizard() {
         setRegError(REGISTRATION_NEEDS_INTERNET_AR)
         return
       }
+      // نُعتمد قبل تعيين PIN: بمجرد حفظه يمنع الحارس أي كتابة من جلسة غير معتمدة.
+      await authorizeSession(null, ownerPin)
+      useFirstRunCommit.getState().setPending(true)
       app.markRegistrationReported()
       // هوية المالك تُستمد من بيانات التسجيل: اسمه معرف دخوله + هاتفه وبريده معرفات بديلة
       // + كلمة سره تُعيَّن الآن فتُفعَّل شاشة الدخول فوراً
@@ -147,6 +158,11 @@ export function FirstRunWizard() {
       const data = useDataStore.getState()
       data.updateOwnerProfile({ nameAr: ownerName.trim(), phone: phone.trim(), email: email.trim() })
       data.setOwnerPin(pinHash)
+      const savedOwner = useDataStore.getState().ownerProfile
+      await verifyFirstRunPersistence('shopsys-data', (state) => {
+        const owner = state.ownerProfile as { nameAr?: unknown; phone?: unknown; email?: unknown } | undefined
+        return state.ownerPinHash === pinHash && owner?.nameAr === savedOwner.nameAr && owner.phone === savedOwner.phone && owner.email === savedOwner.email
+      })
       // إنهاء التسجيل = دخول فعلي أول مرة بنفس الرقم السري الذي كتبه للتو
       // (لا داعي لإعادة سؤاله فوراً) — ويُحفظ اسمه ضمن قائمة «آخر المستخدمين»
       completeSetup({
@@ -155,8 +171,16 @@ export function FirstRunWizard() {
         contact: { phone: phone.trim(), email: email.trim(), city: effectiveCity, street: street.trim() },
         doctorSpecialty: specialty === '__other__' ? specialtyOther.trim() : specialty,
       })
-      await authorizeSession(null, ownerPin)
+      await verifyFirstRunPersistence('shopsys-app', (state) => {
+        const setup = state.companySetup as { completed?: unknown; shopName?: unknown } | undefined
+        const years = state.fiscalYears as Array<{ nameAr?: unknown; startDate?: unknown; endDate?: unknown }> | undefined
+        return setup?.completed === true && setup.shopName === shopName.trim()
+          && Array.isArray(years) && years.some((year) => year.nameAr === fyName.trim() && year.startDate === fyStart && year.endDate === fyEnd)
+      })
       rememberRecentLogin(ownerName.trim(), ownerName.trim())
+      useFirstRunCommit.getState().setPending(false)
+    } catch (error) {
+      setRegError(`تعذّر إكمال التسجيل بأمان: ${error instanceof Error ? error.message : String(error)}. لا تغلق البرنامج؛ أعد المحاولة أو تواصل مع الدعم.`)
     } finally {
       setRegBusy(false)
     }
@@ -463,20 +487,24 @@ export function FirstRunWizard() {
                   </div>
                   <div className="rounded-2xl bg-slate-50 dark:bg-slate-800/50 p-4">
                     <div className="text-[12px] text-slate-400 mb-1">مكان القاعدة الآن</div>
-                    <div dir="ltr" className="text-[12px] font-bold text-slate-700 dark:text-slate-200">{chosenDbPath ?? 'الافتراضي: قرص C بجانب الويندوز ⚠️'}</div>
+                    <div dir="ltr" className="text-[12px] font-bold text-slate-700 dark:text-slate-200">{chosenDbPath ?? 'تعذّر عرض المسار الحالي؛ تحقّق منه من النسخ الاحتياطي بعد الدخول'}</div>
                   </div>
                   <button
+                    disabled={movingDb || regBusy}
                     onClick={async () => {
+                      setMovingDb(true)
                       try {
                         const result = await storage.chooseDbLocation()
-                        if (result.ok && result.newPath) { setChosenDbPath(result.newPath); setTimeout(() => window.location.reload(), 1200) }
-                      } catch { /* اختيار ملغى */ }
+                        if (result.ok && result.newPath) { setChosenDbPath(result.newPath); return }
+                        if (result.error) setRegError(`تعذّر تغيير مكان القاعدة: ${result.error}`)
+                      } catch (error) { setRegError(`تعذّر تغيير مكان القاعدة: ${error instanceof Error ? error.message : String(error)}`) }
+                      setMovingDb(false)
                     }}
                     className="w-full flex items-center justify-center gap-2 px-5 py-3 rounded-2xl border-2 border-sky-400/60 bg-sky-500/10 text-sky-700 dark:text-sky-300 font-bold text-[13px] hover:bg-sky-500/20 transition-colors"
                   >
                     <FolderOpen size={16} /> اختر مكاناً آخر لقاعدة البيانات (يُعاد تشغيل التطبيق)
                   </button>
-                  <div className="text-[11px] text-slate-400 leading-relaxed">يمكنك المتابعة بالمكان الافتراضي وتغييره لاحقاً من «النسخ الاحتياطي» — لكن دون مسؤولية المطوّر عن فقدان بيانات لم تُنسخ احتياطياً.</div>
+                  <div className="text-[11px] text-slate-400 leading-relaxed">اختر مجلداً لا يحتوي قاعدة shopsys.db أو ملفاتها المرافقة؛ لا تُستبدل قاعدة موجودة. يمكنك أيضاً المتابعة بالمكان الافتراضي وتغييره لاحقاً من «النسخ الاحتياطي».</div>
                 </>
               ) : (
                 <div className="rounded-2xl bg-slate-50 dark:bg-slate-800/50 p-4 text-[12.5px] text-slate-600 dark:text-slate-300 leading-relaxed space-y-2">
@@ -504,7 +532,7 @@ export function FirstRunWizard() {
               رجوع
             </button>
             <button
-              disabled={!canNext || regBusy}
+              disabled={!canNext || regBusy || movingDb}
               onClick={() => (step === 5 ? void finish() : setStep((s) => s + 1))}
               className="group flex items-center gap-2 px-7 py-2.5 rounded-xl text-sm font-bold text-white bg-gradient-to-l from-brand-600 to-fuchsia-600 shadow-lg shadow-brand-500/30 transition-all duration-200 hover:scale-105 hover:shadow-xl active:scale-95 disabled:opacity-40 disabled:pointer-events-none"
             >

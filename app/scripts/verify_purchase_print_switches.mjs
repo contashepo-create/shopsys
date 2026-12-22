@@ -32,7 +32,7 @@ const printSwitchesFile = readFileSync(new URL('../src/ui/components/PrintSwitch
   /* الطباعة من المعاينة العامة الآن (ThermalPreview) — المفتاح يُقرأ لحظة
      الطباعة (getState) لا لحظة فتح المعاينة، فلا إغلاق قديم (stale) */
   const previewComponent = readFileSync(new URL('../src/ui/components/ThermalPreview.tsx', import.meta.url), 'utf8')
-  assert.ok(/silent: useAppStore\.getState\(\)\.receipt\.silentPrint \?\? false/.test(previewComponent), 'المعاينة لا تقرأ مفتاح الطباعة الصامتة لحظة الطباعة')
+  assert.ok(/current\.settingsKind === 'report' \? false : useAppStore\.getState\(\)\.receipt\.silentPrint \?\? false/.test(previewComponent), 'المعاينة لا تقرأ مفتاح الطباعة الصامتة لحظة الطباعة')
   assert.ok(purchasePage.includes('cashierPrint?\'thermal\':\'a4\''), 'الطباعة السريعة لا تتبع مفتاح الكاشير (thermal/a4)')
   assert.ok(purchasePage.includes('onQuickPrint'), 'زر الطباعة السريعة مفقود')
   R.ok('فاتورة الشراء: معاينة/صامت + طباعة سريعة بمفتاح الكاشير')

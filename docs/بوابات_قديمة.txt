@@ -67,6 +67,7 @@ verify_custody.mjs
 verify_custody_payroll_project_pl.mjs
 verify_custom_roles_supervisor.mjs
 verify_database_update_safety.mjs
+verify_delivery_notes.mjs
 verify_demo_database.mjs
 verify_demo_seed.mjs
 verify_desktop_packaging.mjs
@@ -240,6 +241,7 @@ verify_pin_approval_roles.mjs
 verify_pos.mjs
 verify_price_lists.mjs
 verify_print_escaping.mjs
+verify_print_background.mjs
 verify_print_window_payroll_ui.mjs
 verify_project_billing_documentation.mjs
 verify_project_billing_guard.mjs

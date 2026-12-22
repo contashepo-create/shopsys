@@ -59,6 +59,7 @@ export function ProjectExpenseWindowView() {
     projects, suppliers, boqItems, costCenters, projectExpenseCategories,
     addProjectExpenseCategory, getProjectProfit, getProjectBudgetVariance,
   } = useDataStore()
+  const [advanced, setAdvanced] = useState(false)
   const [checksOpen, setChecksOpen] = useState(false)
   const posting = useRef(false)
   const requiresReview = useRef(false)
@@ -81,7 +82,6 @@ export function ProjectExpenseWindowView() {
   const [supplierId, setSupplierId] = useState<number>(0)
   const [date, setDate] = useState<string>(() => todayLocalIso())
   const [invoiceRef, setInvoiceRef] = useState('')
-  const [confirmRecoverableVat, setConfirmRecoverableVat] = useState(false)
   const [paidNow, setPaidNow] = useState('')
   const [paySource, setPaySource] = useState<PaySourceValue>(DEFAULT_PAY_SOURCE)
   const [costCenterId, setCostCenterId] = useState<number | null>(null)
@@ -257,7 +257,6 @@ export function ProjectExpenseWindowView() {
         supplierId: supplierId || null,
         description: generalNotes.trim() || undefined,
         invoiceRef: invoiceRef.trim() || undefined,
-        confirmRecoverableVat,
         treasury: paidMinor > 0 && paySource.kind === 'treasury' ? paySource.treasury : undefined,
         custodyFileId: paidMinor > 0 && paySource.kind === 'custody' ? paySource.custodyFileId : null,
         costCenterId,
@@ -302,6 +301,11 @@ export function ProjectExpenseWindowView() {
 
   return (
     <div className="space-y-4 p-5" data-window-view="project-expense" data-project-expense-window>
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-slate-50 p-3 dark:bg-slate-800/50">
+        <div><b>{advanced ? 'إدخال متقدم' : 'إدخال مبسط'}</b><p className="text-xs text-slate-500">اختر المشروع، أدخل البنود، ثم حدد المبلغ المدفوع والضريبة عند الحاجة.</p></div>
+        <button type="button" aria-pressed={advanced} data-expense-advanced-toggle onClick={() => setAdvanced((value) => !value)} className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-bold">{advanced ? 'العودة للمبسط' : 'خيارات متقدمة'}</button>
+      </div>
+      {!advanced && (costCenterId != null || generalNotes.trim() || lines.some((line) => line.boqItemId)) && <p className="text-xs text-amber-700">توجد خيارات متقدمة مدخلة وستبقى محفوظة عند الترحيل؛ افتح الخيارات المتقدمة لمراجعتها.</p>}
       {/* حقول علوية واسعة: المشروع والمورد — بلا خنق للأسماء الطويلة */}
       <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
         <Field label="المشروع المحمَّل عليه المصروف *">
@@ -363,19 +367,19 @@ export function ProjectExpenseWindowView() {
       </div>
 
       {selectedProject && !selectedProjectProfit && <p role="alert" className="text-amber-700">يلزم مراجعة المستخلصات وتكاليف المشروع ومرتجعات الشراء وتوزيع الرواتب وقيودها قبل عرض ربحية المشروع.</p>}
-      {selectedProject && selectedProjectProfit && <p className="text-amber-700 text-xs">الربحية تشمل توزيعات القسائم المثبتة فقط؛ لا تشمل المسير المجمّع أو القسائم بلا توزيع.</p>}
-      {selectedProject && selectedProjectProfit && (
+      {advanced && selectedProject && selectedProjectProfit && <p className="text-amber-700 text-xs">الربحية تشمل توزيعات القسائم المثبتة فقط؛ لا تشمل المسير المجمّع أو القسائم بلا توزيع.</p>}
+      {advanced && selectedProject && selectedProjectProfit && (
         <div className="grid grid-cols-2 gap-2 rounded-xl border border-orange-500/25 bg-orange-500/5 p-3 text-center text-[12px] sm:grid-cols-4" data-expense-project-summary>
           <div><span className="block text-[10.5px] text-slate-500">قيمة العقد</span><b>{fmt(selectedProject.contractValueMinor)} {cur.symbol}</b></div>
-          <div><span className="block text-[10.5px] text-slate-500">المستخلصات الصادرة ({completionPct}٪ منجز)</span><b className="text-emerald-600">{fmt(selectedProjectProfit.extractedMinor)} {cur.symbol}</b></div>
-          <div><span className="block text-[10.5px] text-slate-500">التكاليف المسجلة سابقاً</span><b className="text-rose-600">{fmt(selectedProjectProfit.costsMinor)} {cur.symbol}</b></div>
+          <div><span className="block text-[10.5px] text-slate-500">المستخلصات{selectedProjectProfit.additionalSalesCount > 0 ? ' + فواتير إضافية' : ' الصادرة'} ({completionPct}٪ منجز)</span><b className="text-emerald-600">{fmt(selectedProjectProfit.extractedMinor + selectedProjectProfit.additionalRevenueMinor)} {cur.symbol}</b></div>
+          <div><span className="block text-[10.5px] text-slate-500">التكاليف{selectedProjectProfit.additionalSalesCount > 0 ? ' + تكلفة الإضافيات' : ' المسجلة سابقاً'}</span><b className="text-rose-600">{fmt(selectedProjectProfit.costsMinor + selectedProjectProfit.additionalCostMinor)} {cur.symbol}</b></div>
           <div><span className="block text-[10.5px] text-slate-500">ربح المشروع الحالي</span><b className={selectedProjectProfit.profitMinor >= 0 ? 'text-emerald-600' : 'text-rose-600'}>{fmt(selectedProjectProfit.profitMinor)} {cur.symbol}</b></div>
         </div>
       )}
 
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         <Field label="التاريخ">
-          <input type="date" value={date} onChange={(e) => { setDate(e.target.value); touch() }} className={inputCls} data-expense-date />
+          <input type="date" max={todayLocalIso()} value={date} onChange={(e) => { setDate(e.target.value); touch() }} className={inputCls} data-expense-date />
         </Field>
         <Field label="رقم فاتورة/إيصال مرجعي">
           <input value={invoiceRef} onChange={(e) => { setInvoiceRef(e.target.value); touch() }} className={inputCls} placeholder="مثال: INV-8821" dir="ltr" />
@@ -400,7 +404,7 @@ export function ProjectExpenseWindowView() {
         </div>
       </div>
 
-      <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+      <div className={advanced ? "grid grid-cols-1 gap-3 md:grid-cols-2" : "hidden"} data-expense-advanced-fields>
         <Field label="مركز التكلفة العام (اختياري)">
           <select value={costCenterId ?? ''} onChange={(e) => { setCostCenterId(e.target.value ? Number(e.target.value) : null); touch() }} className={inputCls}>
             <option value="">بدون مركز عام</option>
@@ -428,7 +432,7 @@ export function ProjectExpenseWindowView() {
               <th className="p-2 text-right font-bold">#</th>
               <th className="min-w-[220px] p-2 text-right font-bold">بيان البند *</th>
               <th className="min-w-[230px] p-2 text-right font-bold">التصنيف — اختر أو أنشئ من «أخرى…»</th>
-              {projectBoq.length > 0 && <th className="min-w-[140px] p-2 text-right font-bold">بند BOQ (اختياري)</th>}
+              {advanced && projectBoq.length > 0 && <th className="min-w-[140px] p-2 text-right font-bold">بند BOQ (اختياري)</th>}
               <th className="w-24 p-2 text-center font-bold">الكمية</th>
               <th className="w-32 p-2 text-center font-bold">السعر *</th>
               <th className="p-2 text-left font-bold">القيمة</th>
@@ -487,7 +491,7 @@ export function ProjectExpenseWindowView() {
                     </div>
                   )}
                 </td>
-                {projectBoq.length > 0 && (
+                {advanced && projectBoq.length > 0 && (
                   <td className="p-2">
                     <select value={draft.boqItemId} onChange={(e) => updateLine(draft.id, { boqItemId: e.target.value })} className={inputCls}>
                       <option value="">— عام —</option>
@@ -546,7 +550,7 @@ export function ProjectExpenseWindowView() {
         )}
         <span className="text-[11.5px] text-slate-500">عدد البنود الفعالة: <b>{computedPreview.valid.length}</b></span>
       </div>
-      {computedPreview.vatMinor > 0 && <label className="flex gap-2 text-xs text-amber-700"><input type="checkbox" checked={confirmRecoverableVat} onChange={e => { setConfirmRecoverableVat(e.target.checked); touch() }} />أؤكد أهلية خصم ضريبة المدخلات بناءً على المستند الضريبي وبياناته؛ يلزم إدخال مرجع المستند أعلاه. لا يتحقق النظام من أهلية الخصم لدى الهيئة.</label>}
+      {computedPreview.vatMinor > 0 && <p className="text-xs text-amber-700">تُسجّل الضريبة كمدخلات قابلة للخصم؛ راجع صلاحية الفاتورة وأهلية خصمها. الرقم الضريبي وحده لا يثبت أهلية كل مصروف.</p>}
 
       {/* الإجماليات الفورية وأثرها على ربح المشروع */}
       <div className="space-y-3 rounded-2xl border-2 border-rose-500/30 bg-rose-500/5 p-4" data-expense-summary-box>

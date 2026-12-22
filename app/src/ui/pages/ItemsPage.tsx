@@ -50,6 +50,8 @@ export function ItemsPage() {
     [currentUser, roleOverrides, customRoles, setup.activityId],
   )
   const canDeleteItems = currentUserId == null || currentUser?.roleId === 'owner' || itemDeletePermissions.has('inv.item.delete')
+  /* إدارة الأصناف (قرار 2026-12-14): نفس صلاحية أزرار الإنشاء في الفاتورة المتقدمة ونوافذ الأصناف ومتجر البيانات — لا صلاحية العرض */
+  const canManageItems = currentUserId == null || currentUser?.roleId === 'owner' || itemDeletePermissions.has('inv.item.manage')
   const deleteApproval = useSupervisorApproval('inv.item.delete', { forcePin: true })
 
 
@@ -103,6 +105,7 @@ export function ItemsPage() {
   const hasPurchases = (itemId: number) => purchases.some((p) => p.lines.some((l) => l.itemId === itemId))
 
   const openNewItem = () => {
+    if (!canManageItems) { toast.show('تحتاج صلاحية إضافة الأصناف — راجع صلاحيات دورك', 'error'); return }
     const cat = categories.find((c) => c.id === (catFilter || categories[0]?.id))
     setDraft(draftFromCategory(cat, nextSku(items)))
     setEditing(null)
@@ -147,9 +150,9 @@ export function ItemsPage() {
   const [ledgerWarehouseId, setLedgerWarehouseId] = useState<number | 0>(0)
   const [ledgerUser, setLedgerUser] = useState('')
 
-  const openItemCard = (it: Item) => {
+  const openItemCard = useCallback((it: Item) => {
     setCardFor(it); setLedgerFrom(''); setLedgerTo(''); setLedgerWarehouseId(0); setLedgerUser('')
-  }
+  }, [])
 
   const ledgerInput = useItemLedgerInput(cardFor?.id ?? null)
 
@@ -194,13 +197,14 @@ export function ItemsPage() {
   }
   const matrixItem = matrixFor ? items.find((x) => x.id === matrixFor.id) ?? null : null
 
-  const openEditItem = (it: Item) => {
+  const openEditItem = useCallback((it: Item) => {
+    if (!canManageItems) { toast.show('تحتاج صلاحية تعديل الأصناف — راجع صلاحيات دورك', 'error'); return }
     const { id: _id, ...rest } = it
     setDraft({ ...rest })
     setEditing(it)
     setErrors([])
     setModal('item')
-  }
+  }, [canManageItems, toast])
 
   const location = useLocation()
   const handledItemAction = useRef('')
@@ -220,7 +224,7 @@ export function ItemsPage() {
       else openItemCard(item)
     })
     return () => { cancelled = true }
-  }, [location.search, items])
+  }, [location.search, items, openEditItem, openItemCard])
 
   const saveItem = () => {
     if (!draft) return

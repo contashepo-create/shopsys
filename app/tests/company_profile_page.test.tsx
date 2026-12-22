@@ -90,9 +90,11 @@ describe('صفحة بيانات المنشأة', () => {
     const gate = new Promise<void>(resolve => { release = resolve })
     let started!: () => void
     const writeStarted = new Promise<void>(resolve => { started = resolve })
+    let delayedWrites = 0
     const original = secureStorage.setItem
     const spy = vi.spyOn(secureStorage, 'setItem').mockImplementation(async (key, value) => {
       if (key === 'shopsys-company-profile-draft-v1:main' && value.includes('delayed@example.com')) {
+        delayedWrites += 1
         started()
         await gate
       }
@@ -107,6 +109,11 @@ describe('صفحة بيانات المنشأة', () => {
       render(<MemoryRouter><CompanyProfilePage /></MemoryRouter>)
       release()
       await waitFor(() => expect((screen.getByPlaceholderText('name@example.com') as HTMLInputElement).value).toBe('delayed@example.com'))
+      // الصفحة المعاد فتحها تستعيد المسودة ثم يعيد تأثيرها اللاحق كتابتها (كتابة زائدة) في طابور التشفير نفسه.
+      // كان النقر على «حفظ» (الذي يحذف المسودة في الطابور) يسبق أحياناً إدراج تلك الكتابة على CI البطيء،
+      // فتأتي الكتابة بعد الحذف وتعود المسودة ولا تصبح null — سباق توقيتات في الاختبار لا في الصفحة.
+      // ننتظر حتى تُبْدَأ الكتابة الزائدة قبل النقر، فيُدرَج الحذف بعدها حتماً (الطابور FIFO).
+      await waitFor(() => expect(delayedWrites).toBeGreaterThanOrEqual(2))
       fireEvent.click(screen.getByText('💾 حفظ بيانات المنشأة'))
       // حذف المسودة ينتظر طابور التشفير السابق؛ قد يتأخر PBKDF2 على CI
       // تحت ضغط الاختبارات. لا نختصر الانتظار أو نتجاوز التأكيد الفعلي للحذف.

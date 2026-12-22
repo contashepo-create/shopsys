@@ -75,6 +75,15 @@ export function isAuthorizedDesktopSender(authRequired: boolean, authorizedIds: 
  * the two persistence stores; never let an arbitrary/preload-bearing renderer
  * enumerate any snapshot row by choosing a store name.
  */
+/**
+ * Trusted app sender (review 2026-12-13): a known app window showing the app's own page.
+ * No session requirement — recovery screens run before login — but an unknown or
+ * off-origin renderer must never reach pre-login IPC (key export/import, printing).
+ */
+export function canTrustAppSender(input: { senderId: number; knownWindowIds: ReadonlySet<number>; senderUrl: string; appIndexFileUrl: string; devOrigin: string | null }): boolean {
+  return input.knownWindowIds.has(input.senderId) && isInAppNavigation(input.senderUrl, input.appIndexFileUrl, input.devOrigin)
+}
+
 export function canReadDesktopSnapshot(input: {
   senderId: number
   knownWindowIds: ReadonlySet<number>

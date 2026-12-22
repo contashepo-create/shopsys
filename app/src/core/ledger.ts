@@ -62,13 +62,13 @@ export function allocateJournalLine(line: JournalLine, weights: CostCenterAlloca
 }
 
 export type SourceType =
-  | 'sale' | 'sale_return' | 'purchase' | 'purchase_return' | 'purchase_expense_cancel'
+  | 'sale' | 'sale_return' | 'purchase' | 'purchase_return' | 'purchase_expense_cancel' | 'purchase_expense_reversal'
   | 'wallet_service'
   | 'receipt_voucher' | 'payment_voucher' | 'adjustment'
   | 'payroll' | 'rental_contract' | 'logistics_trip' | 'maintenance_ticket' | 'trade_in'
   | 'lab_order' | 'lab_commission' | 'lab_commission_payout'
   | 'clinic_visit' | 'project_extract' | 'project_cost' | 'retention_release'
-  | 'sub_certificate' | 'sub_payment' | 'bond_issue' | 'bond_settle' | 'client_advance' | 'daily_wages'
+  | 'sub_certificate' | 'sub_payment' | 'bond_issue' | 'bond_settle' | 'client_advance' | 'client_advance_refund' | 'daily_wages'
   | 'production' | 'processing' | 'scrap_purchase' | 'scrap_sale' | 'equipment_cost' | 'vehicle_cost'
   | 'consignment_sale' | 'consignment_payout' | 'driver_settlement'
   | 'sub_advance' | 'material_issue' | 'client_payment' | 'wastage' | 'internal_use'
@@ -81,6 +81,8 @@ export type SourceType =
   | 'party_offset'
   | 'fx_conversion'
   | 'opening' | 'manual' | 'year_closing' | 'asset_purchase' | 'asset_payment' | 'asset_disposal' | 'depreciation' | 'external_commission' | 'laundry' | 'reversal'
+  // 1.0.83 (د4): IFRS 15/9 — حركات لها دفاتر مساعدة فلا تُعكس منفردة
+  | 'ecl_adjustment' | 'bad_debt_writeoff' | 'onerous_estimate' | 'contract_cost' | 'contract_cost_amortization' | 'contract_cost_writeoff'
 
 export interface JournalEntry {
   id: number
@@ -179,6 +181,7 @@ export function accountBalance(rootType: AccountRootType, totalDebit: Minor, tot
 /** توليد القيد العاكس (التصحيح الوحيد المسموح — القاعدة 2) */
 export function buildReversalLines(original: JournalLine[]): JournalLine[] {
   // الطرف ومركز التكلفة يُنقلان مع العكس وإلا بقي كشف الطرف بصف بلا مقابل (AUDIT-011)
+  // (تحويل خالص بلا تحقق توازن: يُختبر بسطر واحد، والحارس المركزي يفحص القيد الناتج عند الكتابة)
   return original.map((l) => ({
     accountCode: l.accountCode, debit: l.credit, credit: l.debit, note: l.note,
     ...(l.costCenterId != null ? { costCenterId: l.costCenterId } : {}),
@@ -208,6 +211,10 @@ export const STANDARD_COA: Account[] = [
   { code: '12', nameAr: 'الأصول الثابتة', rootType: 'assets', parentCode: '1', isPostable: false },
   { code: '1112', nameAr: 'عمولات مستحقة لدى الغير', rootType: 'assets', parentCode: '11', isPostable: true, systemKey: 'external_commissions_receivable' },
   { code: '1114', nameAr: 'مستحق من فروع أخرى', rootType: 'assets', parentCode: '11', isPostable: true, systemKey: 'interbranch_receivable' },
+  // 1.0.83 (د4): IFRS 15 — تكاليف العقود المُرأمَلة تُطفأ مع الإيراد؛ IFRS 9 — المخصص الائتماني عكس أصل يُطرح من الذمم
+  { code: '1115', nameAr: 'تكاليف الحصول على العقود', rootType: 'assets', parentCode: '11', isPostable: true, systemKey: 'contract_cost_obtain' },
+  { code: '1116', nameAr: 'تكاليف الوفاء بالعقود', rootType: 'assets', parentCode: '11', isPostable: true, systemKey: 'contract_cost_fulfil' },
+  { code: '1199', nameAr: 'مخصص الخسائر الائتمانية المتوقعة (عكس أصل)', rootType: 'assets', parentCode: '11', isPostable: true, systemKey: 'ecl_provision' },
   { code: '1113', nameAr: 'عقارات مملوكة (استثمار/بيع)', rootType: 'assets', parentCode: '12', isPostable: true, systemKey: 'real_estate_assets' },
   { code: '1201', nameAr: 'أصول ومعدات', rootType: 'assets', parentCode: '12', isPostable: true, systemKey: 'fixed_assets' },
   { code: '1202', nameAr: 'مجمع الإهلاك', rootType: 'assets', parentCode: '12', isPostable: true, systemKey: 'acc_depreciation' },
@@ -230,6 +237,7 @@ export const STANDARD_COA: Account[] = [
   { code: '2116', nameAr: 'عمولات موظفين مستحقة', rootType: 'liabilities', parentCode: '2', isPostable: true, systemKey: 'staff_commissions_payable' },
   { code: '2117', nameAr: 'مستحقات متنوعة ومصروفات داخلية', rootType: 'liabilities', parentCode: '2', isPostable: true, systemKey: 'internal_expenses_payable' },
   { code: '2118', nameAr: 'مستحق إلى فروع أخرى', rootType: 'liabilities', parentCode: '2', isPostable: true, systemKey: 'interbranch_payable' },
+  { code: '2119', nameAr: 'مخصص خسائر العقود الضعيفة', rootType: 'liabilities', parentCode: '2', isPostable: true, systemKey: 'onerous_provision' },
   { code: '3', nameAr: 'حقوق الملكية', rootType: 'equity', parentCode: null, isPostable: false },
   { code: '3101', nameAr: 'رأس المال', rootType: 'equity', parentCode: '3', isPostable: true, systemKey: 'capital' },
   { code: '3102', nameAr: 'أرباح مرحّلة', rootType: 'equity', parentCode: '3', isPostable: true, systemKey: 'retained_earnings' },
@@ -275,4 +283,6 @@ export const STANDARD_COA: Account[] = [
   /* F3: فصل الفقد غير المبرر عن الهالك المبرر — سؤال المالك الدائم «كم خسرته
      انتهاء صلاحية/تلف، وكم سرق أو ضاع بلا سبب؟» لا يُجاب بحساب واحد. */
   { code: '5120', nameAr: 'فقد وعجز جرد غير مبرر', rootType: 'expenses', parentCode: '5', isPostable: true, systemKey: 'stock_shortage' },
+  { code: '5121', nameAr: 'مصروف الخسائر الائتمانية المتوقعة', rootType: 'expenses', parentCode: '5', isPostable: true, systemKey: 'ecl_expense' },
+  { code: '5122', nameAr: 'خسائر عقود ضعيفة', rootType: 'expenses', parentCode: '5', isPostable: true, systemKey: 'onerous_expense' },
 ]

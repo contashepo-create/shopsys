@@ -59,11 +59,11 @@ describe('ربط تغير استرداد المقدمة بإجمالي مستخ�
     expect(() => guard(current, next)).toThrow('لا يطابق')
     expect(() => guard(current, { ...next, projectExtracts: [{ id: 1, projectId: 5, advanceRecoveryMinor: 350 }] })).not.toThrow()
   })
-  it('يرفض قيمة تالفة أو مجموعاً غير آمن أو إشعار مقدمة تجريبياً', () => {
+  it('يرفض قيمة تالفة أو مجموعاً غير آمن أو إعلان نسخة 3 بلا سجلات إشعارات', () => {
     const changed = { ...current, clientAdvances: [{ ...advance, recoveredMinor: 400 }] }
     for (const value of [-1, 1.5, '150', null]) expect(() => guard(current, { ...changed, projectExtracts: [{ id: 1, projectId: 5, advanceRecoveryMinor: value }] })).toThrow('غير صالح')
     expect(() => guard(current, { ...changed, projectExtracts: [{ id: 1, projectId: 5, advanceRecoveryMinor: Number.MAX_SAFE_INTEGER }, { id: 2, projectId: 5, advanceRecoveryMinor: 1 }] })).toThrow('غير صالح')
-    expect(() => guard(current, { ...changed, projectExtracts: [{ id: 1, projectId: 5, advanceRecoveryMinor: 400, quantityCreditVersion: 3 }] })).toThrow('تجريبي')
+    expect(() => guard(current, { ...changed, projectExtracts: [{ id: 1, projectId: 5, advanceRecoveryMinor: 400, quantityCreditVersion: 3 }] })).toThrow('غير مثبتة')
   })
   it('يختبر تغير المجاميع فقط ولا يصحح فارقاً قديماً أو يثبت التخصيص', () => {
     const legacy = { ...current, projectExtracts: [{ id: 1, projectId: 5, advanceRecoveryMinor: 100 }] }

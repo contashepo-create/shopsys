@@ -36,7 +36,7 @@ it('يحجب الفترة المقفلة أو التاريخ السابق لحر
 })
 it('يحمي القسيمة المكررة والفرع والصلاحية والأصل المفقود', () => {
  const x = args('2026-11-04'); expect(() => S().postVoucher({ ...x, settleSlipIds: [...x.settleSlipIds, ...x.settleSlipIds] })).toThrow(/مكررة/)
- useRawDataStore.setState({ currentUserId: 999 }); expect(() => post('2026-11-04')).toThrow(/صلاحية/)
+ useRawDataStore.setState({ currentUserId: 999 }); expect(() => post('2026-11-04')).toThrow(/المستخدم|صلاحية/) // الحارس المركزي لسندات الخزينة (2026-12-16) يحدّد المستخدم المفقود بدقة
  useRawDataStore.setState({ currentUserId: null, payrollSlips: S().payrollSlips.map(s => ({ ...s, accrualEntryId: 999 })) }); expect(() => post('2026-11-04')).toThrow(/غير مثبت/); expect(S().vouchers).toHaveLength(0)
 })
 it('يرفض بيانات دفعة سابقة متناقضة ويمنع عكس السند أو قيده بلا إعادة تخصيص', () => {

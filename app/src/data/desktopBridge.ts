@@ -41,6 +41,9 @@ export interface DesktopJournalLine {
   credit: number
   note?: string
   costCenterId?: number | null
+  partyKind?: 'customer' | 'supplier' | null
+  partyId?: number | null
+  relatedBranchId?: number | null
 }
 
 export interface DesktopJournalEntry {
@@ -61,6 +64,7 @@ export interface DesktopDatabaseBridge {
   /** مفتاح توافق لقراءة وترحيل لقطات SQLite القديمة enc:v1؛ لا يُستخدم لتشفير اللقطات الجديدة. */
   getEncryptionKey?(): Promise<Uint8Array | null>
   getSnapshot(storeName: string): Promise<DesktopSnapshot>
+  getSnapshotPair?(): Promise<readonly [DesktopSnapshot, DesktopSnapshot]>
   saveSnapshot(input: { storeName: string; expectedRevision: number; payloadJson: string; idempotencyKey?: string; auditEvents?: readonly DesktopAuditEvent[]; journalEntries?: readonly DesktopJournalEntry[] }): Promise<{ revision: number; updatedAt: string; replayed?: boolean }>
   deleteSnapshot?(input: { storeName: string; expectedRevision: number }): Promise<{ revision: number; updatedAt: string }>
   enqueueOutbox(input: { id: string; aggregateType: string; aggregateId: string; eventType: string; payloadJson: string }): Promise<{ created: boolean }>
@@ -80,7 +84,10 @@ export interface DesktopDatabaseStorageBridge {
     isCustom: boolean
     secondaryBackupDir: string
     secondaryIsDefault: boolean
+    secondaryUnavailable?: boolean
     lastFileBackupAt: string | null
+    /** اختياري للتوافق مع جسر سطح مكتب قديم. */
+    collectionMirrorsDeferred?: boolean
   }>
   chooseDbLocation(): Promise<{ ok: boolean; canceled?: boolean; newPath?: string; restarting?: boolean; error?: string }>
   chooseSecondaryBackupDir(): Promise<{ ok: boolean; canceled?: boolean; dir?: string }>

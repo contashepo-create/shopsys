@@ -10,17 +10,19 @@ import { PartyQuickPicker } from '../components/KeyboardPickers.tsx'
  */
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
-import { Plus, HardHat, Eye, BookOpenText, Banknote, TrendingUp, Receipt, Hammer, Wallet2, FilePlus2, Printer, HandCoins, Pencil, Trash2, ShoppingCart, Truck, Users2, FileText } from 'lucide-react'
+import { Plus, HardHat, Eye, BookOpenText, Banknote, TrendingUp, Receipt, Hammer, Wallet2, FilePlus2, Printer, HandCoins, Pencil, Trash2, ShoppingCart, Truck, Users2, FileText, FileCheck2, FileWarning, LockOpen } from 'lucide-react'
 import { getEffectiveActiveBranch, useDataStore, useRawDataStore } from '../../data/repo.ts'
 import { withInvoiceCommitLock } from '../../data/invoiceCommitLock.ts'
 import { projectExtractFingerprint, ProjectCommitUnconfirmedError, withProjectExtractCommit } from '../../data/projectExtractCommit.ts'
 import { projectCreditFingerprint, withProjectCreditCommit } from '../../data/projectCreditCommit.ts'
-import type { Project, ProjectOperationalStatus } from '../../core/contracting.ts'
+import type { Project, ProjectOperationalStatus, RevenueRecognitionBasis, ContractType } from '../../core/contracting.ts'
 import { effectivePermissionsFor, rolesWithOverrides } from '../../core/permissions.ts'
 import { useAppStore } from '../../stores/app.store.ts'
 import { getCountry } from '../../core/countries.ts'
 import { formatMinor, toMinor } from '../../core/money.ts'
-import { COST_KIND_LABELS, CHANGE_ORDER_STATUS_LABELS, boqItemTotal, effectiveContractValue, type CostKind } from '../../core/contracting.ts'
+import { COST_KIND_LABELS, CHANGE_ORDER_STATUS_LABELS, boqItemTotal, effectiveContractValue, netFromInclusiveVat, REVENUE_RECOGNITION_LABELS, REVENUE_RECOGNITION_EVIDENCE_MAX, CONTRACT_VAT_PERCENTS, CONTRACT_TYPE_LABELS, QUANTITY_TOLERANCE_MAX_PERCENT, quantityCeilingMilli, projectContractType, projectQuantityTolerancePercent, projectCostPlusMargins, COST_KINDS, type CostKind } from '../../core/contracting.ts'
+import { ADVANCE_TAX_DOCUMENT_KIND_LABELS, planProjectAdvanceTax, type ProjectAdvanceTaxFact } from '../../core/projectAdvanceTax.ts'
+import { allocateProjectAdvance } from '../../core/projectAdvanceRecovery.ts'
 import { Btn, Field, inputCls, Modal, useToast, EmptyState } from '../components/ui.tsx'
 import { InvoicePOSFrame } from '../components/InvoicePOSFrame.tsx'
 import { InvoiceDraftsModal } from '../components/InvoiceDraftsModal.tsx'
@@ -31,16 +33,23 @@ import { resolveDocumentPrintSettings } from '../print/branchPrint.ts'
 import { openPrintPreview } from '../components/printPreviewStore.ts'
 import { usePrintSwitches } from '../hooks/usePrintSwitches.ts'
 import { ProjectExtractCreditBox } from '../contracting/ProjectExtractCreditBox.tsx'
+import { FinalSettlementModal } from '../contracting/FinalSettlementModal.tsx'
+import { FinalExtractReopenModal } from '../contracting/FinalExtractReopenModal.tsx'
 import { type TerminalPaymentDraft } from '../components/TerminalPaymentPicker.tsx'
 import { PaymentMethodPicker } from '../components/PaymentMethodPicker.tsx'
 import { ACCOUNT_NAMES } from './accountNames.ts'
 import { useSupervisorApproval } from '../components/SupervisorPinDialog.tsx'
-import { CreditLimitError } from '../../core/pos.ts'
+import { CreditLimitError, normalizeMovementQty } from '../../core/pos.ts'
 import { openSalesInvoiceWindow, openProjectExpenseWindow, openExtractWizardWindow } from '../windows/windowStore.ts'
 import { ProjectExpenseLedgerCard } from '../contracting/ProjectExpenseLedgerCard.tsx'
 import { ExtractQuantityEditor } from '../contracting/ExtractQuantityEditor.tsx'
+import { CostPlusContractFields } from '../contracting/CostPlusContractFields.tsx'
+import { emptyCostPlusMarginInputs, parseCostPlusMarginsInput, costPlusMarginInputsFromProject, type CostPlusMarginInputs } from '../contracting/costPlusForm.ts'
+import { CostPlusExtractPanel } from '../contracting/CostPlusExtractPanel.tsx'
+import { useCostPlusPreview } from '../hooks/useCostPlusPreview.ts'
+import { QuantityExcessPanel, type QuantityExcessRow } from '../contracting/QuantityExcessPanel.tsx'
 import { quantityDraftPreview, type QuantityDraft, type QuantityEntryMode } from '../contracting/extractQuantityDraft.ts'
-import { quantityChangeValue } from '../../core/projectExtractQuantity.ts'
+import { quantityChangeValue, quantityExtractBasis } from '../../core/projectExtractQuantity.ts'
 import { renderExtractHtml, renderExtractClientInvoiceHtml } from '../print/printExtract.ts'
 import { renderProjectHtml } from '../print/printProject.ts'
 import { renderReportShell, htmlTableHtml, escHtml } from '../../core/reportPrint.ts'
@@ -114,16 +123,29 @@ function previewProjectExtract(id: number, variant: 'engineering' | 'invoice', n
         value: `${fmt(line.lineValueMinor)} ${cur.symbol}`,
       }
     })
+    // البند 2: مستخلص التكلفة + هامش — تفصيل الفئات بدل بنود BOQ، والسقف بدل قيمة العقد في نسبة الإنجاز
+    const cp = ex.costPlus
+    const costPlus = cp ? {
+      asOfDate: cp.asOfDate,
+      rows: cp.categories.map((row) => ({ label: row.label, costsCount: row.costsCount, eligible: `${fmt(row.eligibleMinor)} ${cur.symbol}`, markupPercent: row.marginPercent, markup: `${fmt(row.markupMinor)} ${cur.symbol}`, billable: `${fmt(row.billableMinor)} ${cur.symbol}` })),
+      eligibleTotal: `${fmt(cp.eligibleMinor)} ${cur.symbol}`, markupTotal: `${fmt(cp.markupMinor)} ${cur.symbol}`,
+      cap: cp.capMinor != null ? `${fmt(cp.capMinor)} ${cur.symbol}` : null, capApplied: cp.capAppliedMinor > 0 ? `${fmt(cp.capAppliedMinor)} ${cur.symbol}` : null,
+      cumulative: `${fmt(cp.cappedBillableMinor)} ${cur.symbol}`, priorClaimed: `${fmt(cp.priorClaimedMinor)} ${cur.symbol}`,
+    } : undefined
     const common = {
       shopName: settings.setup.shopName || 'مقاولات', extractNumber: ex.extractNumber, dateIso: ex.date,
       projectName: project.nameAr, projectCode: project.code, clientName: client?.nameAr || project.clientName || 'الجهة المالكة',
-      contractValue: project.contractValueMinor > 0 ? `${fmt(project.contractValueMinor)} ${cur.symbol}` : '', description: ex.description,
+      contractValue: cp
+        ? (cp.capMinor != null ? `سقف تعاقدي ${fmt(cp.capMinor)} ${cur.symbol}` : project.contractValueMinor > 0 ? `${fmt(project.contractValueMinor)} ${cur.symbol} (تقديرية — عقد تكلفة + هامش)` : '')
+        : project.contractValueMinor > 0 ? `${fmt(project.contractValueMinor)} ${cur.symbol}` : '', description: ex.description,
       previousGross: `${fmt(previous)} ${cur.symbol}`, currentGross: `${fmt(ex.totals.grossMinor)} ${cur.symbol}`, cumulativeGross: `${fmt(cumulative)} ${cur.symbol}`,
-      progressPercent: project.contractValueMinor > 0 ? Math.round(cumulative / project.contractValueMinor * 10000) / 100 : null,
+      progressPercent: cp
+        ? (cp.capMinor != null ? Math.round(cumulative / cp.capMinor * 10000) / 100 : null)
+        : project.contractValueMinor > 0 ? Math.round(cumulative / project.contractValueMinor * 10000) / 100 : null,
       vat: ex.totals.vatMinor > 0 ? `${fmt(ex.totals.vatMinor)} ${cur.symbol}` : '', retention: ex.totals.retentionMinor > 0 ? `${fmt(ex.totals.retentionMinor)} ${cur.symbol}` : '',
       retentionPercent: project.retentionPercent, advanceRecovery: ex.advanceRecoveryMinor ? `${fmt(ex.advanceRecoveryMinor)} ${cur.symbol}` : '',
       due: `${fmt(ex.totals.dueMinor - (ex.advanceRecoveryMinor ?? 0))} ${cur.symbol}`, payment: ex.payment, currencySymbol: cur.symbol, isFinal: ex.isFinal,
-      projectHasRefunds: data.projectExtracts.some(row => row.projectId === project.id && (row.refundedMinor ?? 0) > 0), lines,
+      projectHasRefunds: data.projectExtracts.some(row => row.projectId === project.id && (row.refundedMinor ?? 0) > 0), lines, costPlus,
     }
     return variant === 'engineering' ? renderExtractHtml(common) : renderExtractClientInvoiceHtml({ ...common, shopPhone: settings.setup.phone, shopAddress: [settings.setup.city, settings.setup.street].filter(Boolean).join(' — '), shopTaxId: settings.einvoice.taxNumber, contractNumber: project.contractNumber, clientPhone: client?.phone, clientTaxId: client?.taxNumber })
   }
@@ -134,10 +156,10 @@ function previewProjectExtract(id: number, variant: 'engineering' | 'invoice', n
 export function ProjectsPage() {
   const navigate = useNavigate()
   const {
-    projects, projectExtracts, projectCosts, retentionReleases, journal, changeOrders, customers, suppliers, employees, boqItems, paymentTerminals, paymentTerminalTransactions, clientAdvances, activeBranchId, projectSurveys, projectCloseouts, projectExtractDrafts,
-    addProject, addProjectWithBoq, addProjectExtract, getProjectProfit,
+    projects, projectExtracts, projectCosts, retentionReleases, journal, changeOrders, customers, suppliers, employees, boqItems, paymentTerminals, paymentTerminalTransactions, clientAdvances, clientAdvanceRefunds, activeBranchId, projectSurveys, projectCloseouts, projectExtractDrafts,
+    addProject, addProjectWithBoq, addProjectExtract, getProjectProfit, refundClientAdvance,
     advancedInvoiceDrafts, upsertAdvancedInvoiceDraft, deleteAdvancedInvoiceDraft,
-    getAdvanceBalance, refundProjectExtract,
+    getAdvanceBalance, refundProjectExtract, finalExtractReopenEnabled, getFinalExtractLock,
     staffCommissions, addStaffCommission, editProjectExtract, sales, purchases, appUsers, currentUserId, roleOverrides, customRoles, projectBudgets, projectTasks, quotations, subContracts, custodyFiles,
     ensureServiceItemForFreeLine, previewLegacyProjectCustomer, resolveLegacyProjectCustomer, previewMissingProjectCustomerBackup, restoreMissingProjectCustomerBackup,
   } = useDataStore()
@@ -201,6 +223,7 @@ export function ProjectsPage() {
     } finally { projectDeletionPending.current = false; setDeletingProject(false) }
   }
   const [open, setOpen] = useState(false)
+  const [projectAdvanced, setProjectAdvanced] = useState(false)
   const [nameAr, setNameAr] = useState('')
   const [clientName, setClientName] = useState('')
   const [clientId, setClientId] = useState('') // يحدد صاحب ذمم مستخلصات المشروع
@@ -235,7 +258,20 @@ export function ProjectsPage() {
   const boqTotalMinor = validBoqLines.reduce((a, l) => a + Math.round(Number(l.qty) * toMinor(l.unitPrice, cur.decimals)), 0)
   // نمط الإدخال: بنود (الافتراضي العالمي) أو قيمة إجمالية (عقود المقطوعية بلا جدول)
   const [valueMode, setValueMode] = useState<'boq' | 'manual'>('boq')
-  const effectiveContractMinor = valueMode === 'boq' ? boqTotalMinor : toMinor(contractValue, cur.decimals)
+  /* البند 5: العقد الشامل للضريبة يُفكّ عند الإدخال (المخزَّن هو الصافي دائماً)، وأساس الاعتراف
+     بالإيراد (IFRS 15) يُختار صراحة بدليل من العقد — لا يُستنتج من القيود ولا يُخمَّن. */
+  const [contractVatInclusive, setContractVatInclusive] = useState<string>('')
+  const [recognition, setRecognition] = useState<'' | RevenueRecognitionBasis>('')
+  const [contractType, setContractType] = useState<'' | ContractType>('')
+  const [quantityTolerance, setQuantityTolerance] = useState('0')
+  /* البند 2: عقد «تكلفة + هامش» — هامش لكل فئة تكلفة وسقف اختياري (تُقرأ لنوع cost_plus فقط) */
+  const [costPlusMargins, setCostPlusMargins] = useState<CostPlusMarginInputs>(emptyCostPlusMarginInputs)
+  const [costPlusCeiling, setCostPlusCeiling] = useState('')
+  const [recognitionEvidence, setRecognitionEvidence] = useState('')
+  const contractGrossMinor = valueMode === 'boq' ? boqTotalMinor : toMinor(contractValue, cur.decimals)
+  const effectiveContractMinor = contractVatInclusive === ''
+    ? contractGrossMinor
+    : (contractGrossMinor > 0 && CONTRACT_VAT_PERCENTS.includes(Number(contractVatInclusive) as 0 | 5 | 15) ? netFromInclusiveVat(contractGrossMinor, Number(contractVatInclusive)) : 0)
 
   /* §92: أخطاء مانعة وتحذيرات قبل إنشاء المشروع — لوحة مثل فاتورة الأعلاف */
   const projectIssues: PrePostIssue[] = [
@@ -266,7 +302,7 @@ export function ProjectsPage() {
     const draft = upsertAdvancedInvoiceDraft({
       id: projDraftId, kind: 'project',
       name: `مسودة مشروع — ${nameAr.trim() || 'بلا اسم'}`,
-      payload: JSON.stringify({ nameAr, clientName, clientId, contractValue, retention, startDate, notes, contractNumber, location, expectedEnd, managerId, tags, valueMode, boqDraft, boqSections }),
+      payload: JSON.stringify({ nameAr, clientName, clientId, contractValue, retention, startDate, notes, contractNumber, location, expectedEnd, managerId, tags, valueMode, boqDraft, boqSections, contractVatInclusive, recognition, recognitionEvidence, contractType, quantityTolerance, costPlusMargins, costPlusCeiling }),
     })
     toast.show(`حُفظت مسودة المشروع ${new Date(draft.updatedAt).toLocaleTimeString('ar-EG')} ✓`)
   }
@@ -277,7 +313,11 @@ export function ProjectsPage() {
       setNameAr(d.nameAr ?? ''); setClientName(d.clientName ?? ''); setClientId(d.clientId ?? ''); setContractValue(d.contractValue ?? '')
       setRetention(d.retention ?? '5'); setStartDate(d.startDate ?? todayLocalIso()); setNotes(d.notes ?? '')
       setContractNumber(d.contractNumber ?? ''); setLocation(d.location ?? ''); setExpectedEnd(d.expectedEnd ?? ''); setManagerId(d.managerId ?? ''); setTags(d.tags ?? '')
+      setContractVatInclusive(typeof d.contractVatInclusive === 'string' ? d.contractVatInclusive : ''); setRecognition(d.recognition === 'over_time' || d.recognition === 'point_in_time' ? d.recognition : ''); setRecognitionEvidence(typeof d.recognitionEvidence === 'string' ? d.recognitionEvidence : '')
+      setContractType(d.contractType === 'unit_rate' || d.contractType === 'lump_sum' || d.contractType === 'cost_plus' ? d.contractType : ''); setQuantityTolerance(typeof d.quantityTolerance === 'string' ? d.quantityTolerance : '0')
+      setCostPlusMargins({ ...emptyCostPlusMarginInputs(), ...(d.costPlusMargins && typeof d.costPlusMargins === 'object' ? d.costPlusMargins : {}) }); setCostPlusCeiling(typeof d.costPlusCeiling === 'string' ? d.costPlusCeiling : '')
       setValueMode(d.valueMode ?? 'boq'); setBoqDraft(d.boqDraft?.length ? d.boqDraft : [emptyBoqLine()]); setBoqSections(Array.isArray(d.boqSections) ? d.boqSections : []); setCollapsedSections([]); setDeletingSection(null)
+      setProjectAdvanced(true)
       setOpen(true)
       toast.show('استُعيدت مسودة المشروع — أكمل وأنشئه ✓')
     } catch { toast.show('تعذر قراءة المسودة المحفوظة', 'error') }
@@ -293,6 +333,11 @@ export function ProjectsPage() {
         nameAr: nameAr.trim(), clientName: clientName.trim(),
         clientId: clientId ? Number(clientId) : null,
         contractValueMinor: effectiveContractMinor,
+        ...(contractVatInclusive !== '' ? { contractGrossMinor: contractGrossMinor, contractVatPercent: Number(contractVatInclusive) } : {}),
+        ...(recognition ? { revenueRecognition: recognition, revenueRecognitionEvidence: recognitionEvidence.trim() } : {}),
+        contractType: contractType || null, quantityTolerancePercent: contractType === 'unit_rate' ? (Number(quantityTolerance) || 0) : 0,
+        costPlusMargins: contractType === 'cost_plus' ? parseCostPlusMarginsInput(costPlusMargins) : null,
+        costPlusCeilingMinor: contractType === 'cost_plus' && costPlusCeiling.trim() ? toMinor(costPlusCeiling, cur.decimals) : null,
         retentionPercent: Number(retention) || 0, startDate, notes: notes.trim(),
         contractNumber: contractNumber.trim(), location: location.trim(),
         expectedEndDate: expectedEnd, managerEmployeeId: managerId ? Number(managerId) : null,
@@ -312,7 +357,7 @@ export function ProjectsPage() {
       setProjDraftId(crypto.randomUUID())
       toast.show(`أُنشئ المشروع ${p.code}${valueMode === 'boq' ? ` بجدول كميات من ${validBoqLines.length} بند — قيمة العقد ${fmt(effectiveContractMinor)}` : ''} ✅`)
       setOpen(false); setNameAr(''); setClientName(''); setClientId(''); setContractValue(''); setRetention('5'); setNotes('')
-      setContractNumber(''); setLocation(''); setExpectedEnd(''); setManagerId(''); setTags(''); setBoqDraft([emptyBoqLine()]); setBoqSections([]); setCollapsedSections([]); setDeletingSection(null); setValueMode('boq')
+      setContractNumber(''); setLocation(''); setExpectedEnd(''); setManagerId(''); setTags(''); setBoqDraft([emptyBoqLine()]); setBoqSections([]); setCollapsedSections([]); setDeletingSection(null); setValueMode('boq'); setContractVatInclusive(''); setRecognition(''); setRecognitionEvidence('')
     } catch (e) { toast.show((e as Error).message, 'error') }
   }
 
@@ -327,7 +372,7 @@ export function ProjectsPage() {
   const [exVat, setExVat] = useState(true)
   const [exRecovery, setExRecovery] = useState('')
   /* المستخلص البندي (AccFlex): نسب تنفيذ تراكمية لكل بند BOQ — قيمة الشريحة تُحسب تلقائياً */
-  const [exMode, setExMode] = useState<'lines' | 'gross'>('gross')
+  const [exMode, setExMode] = useState<'lines' | 'gross' | 'cost_plus'>('gross')
   const [exFinal, setExFinal] = useState(false)
   const [exLines, setExLines] = useState<Record<number, string>>({}) // boqItemId → النسبة الجديدة كنص
   const [exEntryKind, setExEntryKind] = useState<'quantity' | 'percent'>('quantity')
@@ -372,8 +417,10 @@ export function ProjectsPage() {
     return { rows, grossMinor: rows.reduce((sum, row) => sum + row.sliceMinor, 0) }
   }, [extractBoq, exLines, editingExtract, extractFor, projectExtracts])
   const exHistory = projectExtracts.filter(ex => ex.projectId === extractFor?.id && (!editingExtract || ex.id < editingExtract.id))
-  const exQtyPreview = quantityDraftPreview(extractBoq, exHistory, exQty, exQtyMode, exAcceptEstimate)
-  const exEffectiveGross = exMode === 'lines' ? (exEntryKind === 'quantity' ? exQtyPreview.grossMinor : exLinesPreview.grossMinor) : toMinor(exGross, cur.decimals)
+  const exTolerance = extractFor ? projectQuantityTolerancePercent(extractFor) : 0
+  const exQtyPreview = quantityDraftPreview(extractBoq, exHistory, exQty, exQtyMode, exAcceptEstimate, exTolerance)
+  const exCostPlus = useCostPlusPreview(extractFor && exMode === 'cost_plus' ? extractFor.id : null, exDate || todayLocalIso(), editingExtract && exMode === 'cost_plus' ? editingExtract.id : null)
+  const exEffectiveGross = exMode === 'cost_plus' ? Math.max(0, exCostPlus.breakdown?.currentMinor ?? 0) : exMode === 'lines' ? (exEntryKind === 'quantity' ? exQtyPreview.grossMinor : exLinesPreview.grossMinor) : toMinor(exGross, cur.decimals)
   const exFinalSignature = JSON.stringify({ basis: extractFor ? projectExtractFingerprint({ activeBranchId, projects, boqItems, projectExtracts, projectSurveys, projectCloseouts, projectExtractDrafts, clientAdvances, changeOrders }, extractFor.id) : null, exMode, exEntryKind, exQtyMode, exQty, exAcceptEstimate, exLines, exGross, exDate, exVat, vatPercent: setup.vatPercent, exPayment, exTreasury, exTerminal, exRecovery, exFinal })
   const applyPartialSlicePercent = (slicePct: number) => {
     setExEntryKind('percent')
@@ -415,7 +462,10 @@ export function ProjectsPage() {
     setExRecovery(ex.advanceRecoveryMinor ? formatMinor(ex.advanceRecoveryMinor, cur, false) : '')
     setExFinal(!!ex.isFinal)
     setExReason('')
-    if (ex.lines?.length) {
+    if (ex.costPlus) {
+      // البند 2: مستخلص التكلفة + هامش يُعدَّل بإعادة احتسائه من التكاليف — لا مبلغ ولا بنود
+      setExMode('cost_plus')
+    } else if (ex.lines?.length) {
       setExMode('lines')
       setExLines(Object.fromEntries(ex.lines.map((l) => [l.boqItemId, String(l.newProgressPercent)])))
     } else {
@@ -498,6 +548,7 @@ export function ProjectsPage() {
     extractCommitPending.current = true
     try {
       if (exFinal && exConfirmedFinal !== exFinalSignature) throw new Error('راجع الحصر الختامي وأكد عدم إصدار مستخلص لاحق')
+      if (exMode === 'cost_plus' && (exCostPlus.breakdown?.currentMinor ?? 0) <= 0) throw new Error('لا تكاليف مؤهلة جديدة — لا يُعدَّل المستخلص بقيمة صفر')
       if (exMode === 'lines' && exEntryKind === 'quantity' && exQtyPreview.error) throw new Error(exQtyPreview.error)
       const linesInput = exMode === 'lines' && exEntryKind === 'percent'
         ? Object.entries(exLines)
@@ -514,6 +565,7 @@ export function ProjectsPage() {
         grossMinor: exMode === 'gross' ? toMinor(exGross, cur.decimals) : undefined,
         extractLines: linesInput,
         extractQtyLines: exMode === 'lines' && exEntryKind === 'quantity' ? exQtyPreview.inputs : undefined,
+        costPlus: exMode === 'cost_plus' ? true : undefined,
         acceptEstimatedPrior: exAcceptEstimate,
         vatPercent: exVat ? setup.vatPercent : 0, payment: exPayment, description: exDesc.trim(), treasury: terminal?.settlementAccountCode ?? exTreasury,
         terminalPayment: terminal ? { terminalId: terminal.id, providerReference: exTerminal.providerReference.trim(), cardLast4: exTerminal.cardLast4 || undefined } : undefined,
@@ -649,6 +701,10 @@ export function ProjectsPage() {
   const epPending = useRef(false)
   /* سد فجوة تقرير النشاط #11: لا مرجعية زمنية لاستحقاق الإفراج عن المحتجز بعد التسليم */
   const [epHandover, setEpHandover] = useState(''); const [epDlpMonths, setEpDlpMonths] = useState('')
+  /* البند 5: الضريبة الشاملة وأساس الاعتراف — تُقرأ من المشروع ولا تُستنتج */
+  const [epVatInclusive, setEpVatInclusive] = useState(''); const [epRecognition, setEpRecognition] = useState<'' | RevenueRecognitionBasis>(''); const [epRecognitionEvidence, setEpRecognitionEvidence] = useState('')
+  const [epContractType, setEpContractType] = useState<'' | ContractType>(''); const [epQuantityTolerance, setEpQuantityTolerance] = useState('0')
+  const [epCostPlusMargins, setEpCostPlusMargins] = useState<CostPlusMarginInputs>(emptyCostPlusMarginInputs); const [epCostPlusCeiling, setEpCostPlusCeiling] = useState('')
   const openProjectEdit = (p: Project) => {
     if (epPending.current) return
     try { setEpFingerprint(useRawDataStore.getState().previewProjectEditFingerprint(p.id)) }
@@ -657,7 +713,10 @@ export function ProjectsPage() {
     setEpSections((p.boqSections ?? []).map(section => ({ ...section })))
     setEpLines(boqItems.filter(item => item.projectId === p.id).map(item => ({ id: item.id, code: item.code, descriptionAr: item.descriptionAr, unit: item.unit, qty: String(item.qty), unitPrice: String(item.unitPriceMinor / 10 ** cur.decimals), estCost: String((item.estCostMinor ?? 0) / 10 ** cur.decimals), sectionId: item.sectionId ?? null })))
     setEpName(p.nameAr); setEpClient(p.clientName); setEpClientId(p.clientId != null ? String(p.clientId) : '')
-    setEpValue(String(p.contractValueMinor / 10 ** cur.decimals)); setEpRetention(String(p.retentionPercent))
+    setEpValue(String((p.contractGrossMinor ?? p.contractValueMinor) / 10 ** cur.decimals)); setEpRetention(String(p.retentionPercent))
+    setEpVatInclusive(p.contractVatPercent != null ? String(p.contractVatPercent) : ''); setEpRecognition(p.revenueRecognition ?? ''); setEpRecognitionEvidence(p.revenueRecognitionEvidence ?? '')
+    setEpContractType(p.contractType ?? ''); setEpQuantityTolerance(String(p.quantityTolerancePercent ?? 0))
+    setEpCostPlusMargins(costPlusMarginInputsFromProject(p)); setEpCostPlusCeiling(p.costPlusCeilingMinor != null ? String(p.costPlusCeilingMinor / 10 ** cur.decimals) : '')
     setEpStart(p.startDate); setEpEnd(p.expectedEndDate ?? ''); setEpLocation(p.location ?? '')
     setEpContractNo(p.contractNumber ?? ''); setEpNotes(p.notes ?? '')
     setEpManager(p.managerEmployeeId != null ? String(p.managerEmployeeId) : ''); setEpTags((p.tags ?? []).join('، '))
@@ -672,7 +731,12 @@ export function ProjectsPage() {
       const lines = epLines.map(line => ({ ...(line.id == null ? {} : { id: line.id }), code: line.code, descriptionAr: line.descriptionAr, unit: line.unit, qty: Number(line.qty), unitPriceMinor: toMinor(line.unitPrice, cur.decimals), estCostMinor: toMinor(line.estCost || '0', cur.decimals), sectionId: line.sectionId ?? null }))
       const changes = {
         nameAr: epName.trim(), clientName: epClient.trim(), clientId: epClientId ? Number(epClientId) : null,
-        ...(epValue ? { contractValueMinor: toMinor(epValue, cur.decimals) } : {}),
+        ...(epValue ? { contractValueMinor: epVatInclusive === '' ? toMinor(epValue, cur.decimals) : netFromInclusiveVat(toMinor(epValue, cur.decimals), Number(epVatInclusive)) } : {}),
+        ...(epVatInclusive === '' ? { contractGrossMinor: null, contractVatPercent: null } : { contractGrossMinor: toMinor(epValue, cur.decimals), contractVatPercent: Number(epVatInclusive) }),
+        revenueRecognition: epRecognition || null, revenueRecognitionEvidence: epRecognition ? epRecognitionEvidence.trim() : '',
+        contractType: epContractType || null, quantityTolerancePercent: epContractType === 'unit_rate' ? (Number(epQuantityTolerance) || 0) : 0,
+        costPlusMargins: epContractType === 'cost_plus' ? parseCostPlusMarginsInput(epCostPlusMargins) : null,
+        costPlusCeilingMinor: epContractType === 'cost_plus' && epCostPlusCeiling.trim() ? toMinor(epCostPlusCeiling, cur.decimals) : null,
         retentionPercent: Number(epRetention) || 0, startDate: epStart, expectedEndDate: epEnd || undefined,
         location: epLocation.trim() || undefined, contractNumber: epContractNo.trim() || undefined, notes: epNotes.trim(),
         actualHandoverDate: epHandover || null, defectsLiabilityMonths: epDlpMonths ? Number(epDlpMonths) : null,
@@ -727,6 +791,8 @@ export function ProjectsPage() {
   const printExtract = (ex: (typeof projectExtracts)[number]) => previewProjectExtract(ex.id, 'engineering', toast.show)
   const printExtractClientInvoice = (ex: (typeof projectExtracts)[number]) => previewProjectExtract(ex.id, 'invoice', toast.show)
   const viewCosts = viewingLive ? projectCosts.filter((c) => c.projectId === viewingLive.id) : []
+  /* البند 2: معاينة التكلفة + هامش لنافذة المشروع (عقد cost_plus فقط) */
+  const viewingCostPlus = useCostPlusPreview(viewingLive && projectContractType(viewingLive) === 'cost_plus' ? viewingLive.id : null, todayLocalIso(), null)
   const viewEntryIds = new Set([
     ...viewExtracts.map((e) => e.journalEntryId),
     ...viewCosts.map((c) => c.journalEntryId),
@@ -745,6 +811,10 @@ export function ProjectsPage() {
     // والفترات. مقارنة محافظة قبل الترحيل وليست قفلاً على مخزن الإعدادات.
     return JSON.stringify({ project: projectExtractFingerprint(raw, projectId), releases: raw.retentionReleases.filter(r => r.projectId === projectId), journal: raw.journal, customers: raw.customers, treasuries: raw.treasuries, terminals: raw.paymentTerminals, terminalTransactions: raw.paymentTerminalTransactions, branches: raw.branches, activeBranch: raw.activeBranchId, users: raw.appUsers, user: raw.currentUserId, loggedOut: raw.loggedOut, roles: raw.roleOverrides, branchRoles: raw.branchRoleOverrides, customRoles: raw.customRoles, fiscalYears: app.fiscalYears, setup: app.setup })
   }
+  // 1.0.81 (د3): التسوية الختامية — متاحة للمشروع الجاري والمكتمل بتحصيل المحتجز على السواء
+  const [fsFor, setFsFor] = useState<Project | null>(null)
+  // 1.0.85 (د5): إعادة فتح الختامي — خلف علم معطّل؛ المستند الإداري يرفع القفل ولا يمسّ الختامي أو قيده
+  const [reopenFor, setReopenFor] = useState<Project | null>(null)
   const openRelease = (project: Project) => {
     if (releasePending.current) return
     setReleaseDate(todayLocalIso()); setReleaseTerminal({ terminalId: '', providerReference: '', cardLast4: '' })
@@ -753,10 +823,30 @@ export function ProjectsPage() {
   const [releaseTreasury, setReleaseTreasury] = useState('1101')
   const [releaseTerminal, setReleaseTerminal] = useState<TerminalPaymentDraft>({ terminalId: '', providerReference: '', cardLast4: '' })
 
-  /* دفعة مقدمة من العميل */
+  /* دفعة مقدمة من العميل — مع الواقعة الضريبية عند القبض ومستندها */
+  type AdvanceTaxMode = 'taxed' | 'none' | 'legacy'
   const [advanceFor, setAdvanceFor] = useState<Project | null>(null)
   const [advAmount, setAdvAmount] = useState('')
   const [advDate, setAdvDate] = useState(todayLocalIso())
+  // السعودية تبدأ على القرار الموثق (ضريبة عند القبض) ولا يُعرض خيار «بدون توثيق»؛ بقية الدول تبقى على المسار السابق افتراضياً مع توفر التوثيق
+  const [advTaxMode, setAdvTaxMode] = useState<AdvanceTaxMode>(setup.countryCode === 'SA' ? 'taxed' : 'legacy')
+  const [advVatPercent, setAdvVatPercent] = useState(String(setup.vatPercent ?? 0))
+  const [advInclusive, setAdvInclusive] = useState(true)
+  const [advTaxDocKind, setAdvTaxDocKind] = useState<'advance_tax_invoice' | 'advance_notice'>('advance_tax_invoice')
+  const [advTaxRef, setAdvTaxRef] = useState('')
+  const [advTaxIssuedDate, setAdvTaxIssuedDate] = useState(todayLocalIso())
+  const [advTaxBasis, setAdvTaxBasis] = useState('')
+  const [advConfirmed, setAdvConfirmed] = useState(false)
+  /* رد دفعة مقدمة */
+  const [refundFor, setRefundFor] = useState<number | null>(null)
+  const [refundAmount, setRefundAmount] = useState('')
+  const [refundDate, setRefundDate] = useState(todayLocalIso())
+  const [refundTreasury, setRefundTreasury] = useState('1101')
+  const [refundEvidence, setRefundEvidence] = useState('')
+  const [refundTaxNotice, setRefundTaxNotice] = useState('')
+  const [refundReason, setRefundReason] = useState('')
+  const [refundConfirmed, setRefundConfirmed] = useState(false)
+  const [refundError, setRefundError] = useState<string | null>(null)
   const [advBasis, setAdvBasis] = useState('')
   const [advSaving, setAdvSaving] = useState(false)
   const advPending = useRef(false)
@@ -765,8 +855,37 @@ export function ProjectsPage() {
   const openAdvance = (project: Project) => {
     if (advPending.current) return
     setAdvDate(todayLocalIso()); setAdvAmount(''); setAdvTerminal({ terminalId: '', providerReference: '', cardLast4: '' })
+    setAdvTaxMode(useAppStore.getState().setup.countryCode === 'SA' ? 'taxed' : 'legacy'); setAdvVatPercent(String(useAppStore.getState().setup.vatPercent ?? 0)); setAdvInclusive(true); setAdvTaxDocKind('advance_tax_invoice'); setAdvTaxRef(''); setAdvTaxIssuedDate(todayLocalIso()); setAdvTaxBasis(''); setAdvConfirmed(false)
+    setRefundFor(null); setRefundAmount(''); setRefundDate(todayLocalIso()); setRefundTreasury('1101'); setRefundEvidence(''); setRefundTaxNotice(''); setRefundReason(''); setRefundConfirmed(false); setRefundError(null)
     setAdvBasis(JSON.stringify({ fingerprint: projectExtractFingerprint(useDataStore.getState(), project.id), user: useRawDataStore.getState().currentUserId }))
     setAdvanceFor(project)
+  }
+  /** معاينة الواقعة الضريبية قبل التسجيل: المقبوض والصافي والضريبة وتاريخ الاستحقاق — أو نص الرفض. */
+  const advTaxPreview = ((): { plan: ReturnType<typeof planProjectAdvanceTax> } | { error: string } | null => {
+    if (!advanceFor || advTaxMode === 'legacy' || !advAmount.trim()) return null
+    const enteredMinor = toMinor(advAmount, cur.decimals)
+    const fact: ProjectAdvanceTaxFact = { percent: advTaxMode === 'taxed' ? Number(advVatPercent) : 0, inclusive: advInclusive, documentKind: advTaxMode === 'taxed' ? advTaxDocKind : 'none', documentReference: advTaxRef, issuedDate: advTaxIssuedDate, basis: advTaxBasis }
+    try { return { plan: planProjectAdvanceTax({ enteredMinor, fact, receiptDate: advDate }) } } catch (e) { return { error: (e as Error).message } }
+  })()
+  /** الرد يُرتكب بقفل الالتزام نفسه كالقبض: إعادة تحميل اللقطة ثم التحقق من بصمة المشروع قبل الكتابة */
+  const saveRefund = async () => {
+    if (!advanceFor || refundFor == null || !refundConfirmed || advPending.current) return
+    advPending.current = true; setAdvSaving(true)
+    setRefundError(null)
+    let committed = false
+    try {
+      await withInvoiceCommitLock(async () => { await useRawDataStore.persist.rehydrate() }, () => {
+        const current = useDataStore.getState()
+        if (JSON.stringify({ fingerprint: projectExtractFingerprint(current, advanceFor.id), user: useRawDataStore.getState().currentUserId }) !== advBasis) throw new Error('تغير المشروع أو دفعاته أو مستخلصاته — أغلق النافذة وراجع البيانات قبل المحاولة')
+        const doc = refundClientAdvance({ advanceId: refundFor, amountMinor: toMinor(refundAmount, cur.decimals), treasury: refundTreasury, date: refundDate, evidenceReference: refundEvidence, taxNoticeReference: refundTaxNotice.trim() || null, reason: refundReason, confirmed: refundConfirmed })
+        toast.show(`سُجّل رد الدفعة ${doc.number} — ${fmt(doc.amountMinor)} (صافي ${fmt(doc.netMinor)}${doc.vatMinor ? ` + ضريبة ${fmt(doc.vatMinor)}` : ''}) ✅`)
+        setRefundFor(null); setRefundAmount(''); setRefundEvidence(''); setRefundTaxNotice(''); setRefundReason(''); setRefundConfirmed(false)
+        committed = true
+      })
+    } catch (e) {
+      setRefundError((e as Error).message)
+      if (committed) setAdvanceFor(null)
+    } finally { advPending.current = false; setAdvSaving(false) }
   }
   const saveAdvance = async () => {
     if (!advanceFor || advPending.current) return
@@ -778,10 +897,11 @@ export function ProjectsPage() {
         if (JSON.stringify({ fingerprint: projectExtractFingerprint(current, advanceFor.id), user: useRawDataStore.getState().currentUserId }) !== advBasis) throw new Error('تغير المشروع أو دفعاته أو مستخلصاته — أغلق النافذة وراجع البيانات قبل المحاولة')
         const terminal = current.paymentTerminals.find(row => row.id === advTerminal.terminalId)
         if (advTerminal.terminalId && !terminal) throw new Error('ماكينة الدفع غير موجودة في الفرع الحالي')
-        useRawDataStore.getState().receiveClientAdvance({ projectId: advanceFor.id, date: advDate, amountMinor: toMinor(advAmount, cur.decimals), treasury: terminal?.settlementAccountCode ?? advTreasury, terminalPayment: terminal ? { terminalId: terminal.id, providerReference: advTerminal.providerReference.trim(), cardLast4: advTerminal.cardLast4 || undefined } : undefined })
+        const taxFact: ProjectAdvanceTaxFact | undefined = advTaxMode === 'legacy' ? undefined : { percent: advTaxMode === 'taxed' ? Number(advVatPercent) : 0, inclusive: advInclusive, documentKind: advTaxMode === 'taxed' ? advTaxDocKind : 'none', documentReference: advTaxRef, issuedDate: advTaxIssuedDate, basis: advTaxBasis }
+        useRawDataStore.getState().receiveClientAdvance({ projectId: advanceFor.id, date: advDate, amountMinor: toMinor(advAmount, cur.decimals), treasury: terminal?.settlementAccountCode ?? advTreasury, terminalPayment: terminal ? { terminalId: terminal.id, providerReference: advTerminal.providerReference.trim(), cardLast4: advTerminal.cardLast4 || undefined } : undefined, taxFact, confirmed: advTaxMode === 'legacy' ? undefined : advConfirmed })
         committed = true
       })
-      toast.show('سُجلت الدفعة المقدمة كالتزام 2109 — تُسترد من المستخلصات ✅')
+      toast.show(advTaxMode === 'taxed' ? 'سُجلت الدفعة المقدمة: التزام 2109 بالصافي وضريبة مخرجات 2102 عند القبض — تُسترد من المستخلصات بلا تكرار ضريبة ✅' : 'سُجلت الدفعة المقدمة كالتزام 2109 — تُسترد من المستخلصات ✅')
       setAdvanceFor(null); setAdvAmount('')
     } catch (e) {
       if (committed) { setAdvanceFor(null); toast.show('سُجلت الدفعة محلياً لكن تعذر تأكيد الحفظ — راجع المشروع والدفتر قبل إعادة المحاولة', 'error') }
@@ -795,7 +915,8 @@ export function ProjectsPage() {
   const [coDate, setCoDate] = useState(todayLocalIso())
   const [coAmount, setCoAmount] = useState('')
   const [coDeduct, setCoDeduct] = useState(false)
-  const [coKind, setCoKind] = useState<'amount' | 'quantity'>('amount')
+  const [coKind, setCoKind] = useState<'amount' | 'quantity' | 'ceiling'>('amount')
+  const [coCeiling, setCoCeiling] = useState('')
   const [coItem, setCoItem] = useState('')
   const [coQty, setCoQty] = useState('')
   const coPending = useRef(false)
@@ -805,10 +926,11 @@ export function ProjectsPage() {
     try {
       const item = boqItems.find(row => row.projectId === coFor.id && row.id === Number(coItem) && !row.quantityChange)
       if (coKind === 'quantity' && (!item || !coQty.trim())) throw new Error('اختر بند العقد وأدخل كمية الزيادة')
+      if (coKind === 'ceiling' && !coCeiling.trim()) throw new Error('أدخل السقف الجديد')
       const amount = coKind === 'quantity' ? quantityChangeValue(Number(coQty), item!.unitPriceMinor) : (coDeduct ? -toMinor(coAmount, cur.decimals) : toMinor(coAmount, cur.decimals))
-      const co = await withProjectExtractCommit(coFor.id, projectExtractFingerprint(useDataStore.getState(), coFor.id), () => useRawDataStore.getState().addChangeOrder({ projectId: coFor.id, titleAr: coTitle.trim(), amountMinor: amount, date: coDate, ...(item && coKind === 'quantity' ? { quantityChange: { originalBoqItemId: item.id, qty: Number(coQty) } } : {}) }))
-      toast.show(`أُنشئ أمر التغيير ${co.number} (مسودة) — اعتمده ليدخل قيمة العقد ✅`)
-      setCoFor(null); setCoTitle(''); setCoAmount(''); setCoDeduct(false); setCoKind('amount'); setCoItem(''); setCoQty('')
+      const co = await withProjectExtractCommit(coFor.id, projectExtractFingerprint(useDataStore.getState(), coFor.id), () => useRawDataStore.getState().addChangeOrder({ projectId: coFor.id, titleAr: coTitle.trim(), amountMinor: amount, date: coDate, ...(item && coKind === 'quantity' ? { quantityChange: { originalBoqItemId: item.id, qty: Number(coQty) } } : {}), ...(coKind === 'ceiling' ? { ceilingChangeToMinor: toMinor(coCeiling, cur.decimals) } : {}) }))
+      toast.show(co.ceilingChange ? `أُنشئ أمر السقف ${co.number} (مسودة) — اعتمده ليُطبَّق السقف الجديد على المشروع ✅` : `أُنشئ أمر التغيير ${co.number} (مسودة) — اعتمده ليدخل قيمة العقد ✅`)
+      setCoFor(null); setCoTitle(''); setCoAmount(''); setCoDeduct(false); setCoKind('amount'); setCoItem(''); setCoQty(''); setCoCeiling('')
     } catch (e) { toast.show(e instanceof ProjectCommitUnconfirmedError ? 'سُجّل الأمر محلياً وتعذر تأكيد الحفظ — راجع السجل قبل إعادة المحاولة' : (e as Error).message, 'error') }
     finally { coPending.current = false }
   }
@@ -817,7 +939,7 @@ export function ProjectsPage() {
     coPending.current = true
     try {
       await withProjectExtractCommit(coFor.id, projectExtractFingerprint(useDataStore.getState(), coFor.id), () => useRawDataStore.getState().setChangeOrderStatus(orderId, status))
-      toast.show(status === 'approved' ? 'اعتُمد أمر التغيير' : status === 'rejected' ? 'رُفض أمر التغيير' : 'عُلّم أمر التغيير كمستخلص')
+      toast.show(status === 'approved' ? (changeOrders.find(o => o.id === orderId)?.ceilingChange ? 'اعتُمد أمر السقف — طُبِّق السقف الجديد على المشروع' : 'اعتُمد أمر التغيير') : status === 'rejected' ? 'رُفض أمر التغيير' : 'عُلّم أمر التغيير كمستخلص')
     } catch (e) { toast.show(e instanceof ProjectCommitUnconfirmedError ? 'سُجل القرار محلياً وتعذر تأكيد الحفظ — راجع السجل قبل إعادة المحاولة' : (e as Error).message, 'error') }
     finally { coPending.current = false }
   }
@@ -872,36 +994,48 @@ export function ProjectsPage() {
               <Field label="اسم المشروع *" icon={<Hammer size={11} />}>
                 <input value={nameAr} onChange={(e) => setNameAr(e.target.value)} className={inputCls} placeholder="فيلا الشيخ زايد…" />
               </Field>
+              <div hidden={!projectAdvanced}>
               <Field label="رقم العقد الرسمي">
                 <input value={contractNumber} onChange={(e) => setContractNumber(e.target.value)} className={inputCls} dir="ltr" placeholder="CT-2026-014" />
               </Field>
+              </div>
               <Field label="محتجز ضمان الأعمال ٪" hint="يُخصم من كل مستخلص ويُفرج عنه عند التسليم">
                 <input value={retention} onChange={(e) => setRetention(e.target.value)} inputMode="decimal" className={inputCls} />
               </Field>
               <Field label="تاريخ البدء">
                 <input type="date" value={startDate} onChange={(e) => setStartDate(e.target.value)} className={inputCls} dir="ltr" />
               </Field>
+              <div hidden={!projectAdvanced}>
               <Field label="التسليم المتوقع">
                 <input type="date" value={expectedEnd} onChange={(e) => setExpectedEnd(e.target.value)} className={inputCls} dir="ltr" />
               </Field>
+              </div>
               <Field label="العميل / الجهة المالكة">
                 <div id="project-client-field" className="invoice-doc-infield flex gap-1">
                   <input className={inputCls} value={clientName} onChange={(e) => setClientName(e.target.value)} placeholder="اسم الجهة" aria-label="اسم العميل" />
                   <CustomerQuickPicker parties={customers} value={clientId ? Number(clientId) : 0} onChange={(id) => { setClientId(id ? String(id) : ''); const c = useDataStore.getState().customers.find((x) => x.id === id); if (c && !clientName.trim()) setClientName(c.nameAr) }} cashLabel="بلا ربط" label="بحث العميل" cashValue={0} />
                 </div>
               </Field>
+              <div hidden={!projectAdvanced}>
               <Field label="مدير المشروع" hint="من سجل الموظفين">
                 <PartyQuickPicker parties={employees.filter((employee) => employee.active)} value={managerId ? Number(managerId) : 0} onChange={(id) => setManagerId(id ? String(id) : '')} cashLabel="لاحقاً" label="بحث مدير المشروع" cashValue={0} />
               </Field>
+              </div>
+              <div hidden={!projectAdvanced}>
               <Field label="موقع التنفيذ">
                 <input value={location} onChange={(e) => setLocation(e.target.value)} className={inputCls} placeholder="المنصورة — حي الجامعة" />
               </Field>
+              </div>
+              <div hidden={!projectAdvanced}>
               <Field label="وسوم (افصل بـ ،)">
                 <input value={tags} onChange={(e) => setTags(e.target.value)} className={inputCls} placeholder="حكومي، تشطيبات" />
               </Field>
+              </div>
+              <div hidden={!projectAdvanced}>
               <Field label="ملاحظات العقد">
                 <input value={notes} onChange={(e) => setNotes(e.target.value)} className={inputCls} />
               </Field>
+              </div>
             </>
           }
           partyMeta={
@@ -916,6 +1050,11 @@ export function ProjectsPage() {
           }
         >
           <section className="invoice-shell invoice-reference-shell overflow-visible rounded-b-2xl border-x border-b border-slate-300 bg-white shadow-lg dark:border-slate-700 dark:bg-card-dark" data-project-boq>
+            <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-50 p-3 dark:bg-slate-800/50">
+              <div><b>{projectAdvanced ? 'مشروع — إدخال متقدم' : 'مشروع — إدخال مبسط'}</b><p className="text-xs text-slate-500">أدخل اسم المشروع والعميل والبنود؛ راجع المحتجز وضريبة قيمة العقد قبل الحفظ.</p></div>
+              <button type="button" data-project-advanced-toggle aria-pressed={projectAdvanced} onClick={() => setProjectAdvanced((value) => !value)} className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-bold">{projectAdvanced ? 'العودة للمبسط' : 'خيارات متقدمة'}</button>
+            </div>
+            {!projectAdvanced && (recognition || contractType || contractNumber || location || expectedEnd || managerId || tags || notes || boqSections.length > 0 || boqDraft.some(line => line.code.trim() || line.estCost.trim())) && <p className="px-3 text-xs text-amber-700">توجد تفاصيل متقدمة مدخلة وستبقى محفوظة؛ افتح الخيارات المتقدمة لمراجعتها.</p>}
             <div className="invoice-lines-panel min-w-0 overflow-visible border-b border-slate-200 bg-white dark:border-slate-700 dark:bg-card-dark">
               <div className="invoice-lines-toolbar flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 bg-gradient-to-l from-emerald-500/10 to-transparent p-3 dark:border-slate-700">
                 <div className="invoice-lines-toolbar-title"><b>قيمة العقد وجدول الكميات (BOQ)</b><small>كل بند: كود ووصف ووحدة وكمية وسعر — قيمة العقد تُحسب تلقائياً</small></div>
@@ -932,17 +1071,55 @@ export function ProjectsPage() {
                   </button>
                 ))}
               </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 p-3 border-b border-slate-200 dark:border-slate-700" data-project-contract-tax-recognition>
+                <Field label="قيمة العقد والضريبة" hint="القيمة الصافية هي ما يُخزَّن ويُحتسب به الإنجاز والسقف؛ الشاملة تُحفظ للتوثيق فقط">
+                  <select aria-label="ضريبة قيمة العقد" data-project-contract-vat className={inputCls} value={contractVatInclusive} onChange={(e) => setContractVatInclusive(e.target.value)}>
+                    <option value="">صافية — قبل الضريبة</option>
+                    {CONTRACT_VAT_PERCENTS.map((pct) => <option key={pct} value={String(pct)}>شاملة للضريبة {pct}٪</option>)}
+                  </select>
+                  {contractVatInclusive !== '' && <small className="block text-[11px] text-emerald-700" data-project-contract-net-preview>الصافي المخزَّن بعد فك {contractVatInclusive}٪: {fmt(effectiveContractMinor)} {cur.symbol}</small>}
+                </Field>
+                <div hidden={!projectAdvanced}>
+                <Field label="أساس الاعتراف بالإيراد (IFRS 15)" hint="يُحدد من العقد — يُحجب مركز العقد إن تُرك بلا تحديد">
+                  <select aria-label="أساس الاعتراف بالإيراد" data-project-revenue-recognition className={inputCls} value={recognition} onChange={(e) => setRecognition(e.target.value as '' | RevenueRecognitionBasis)}>
+                    <option value="">غير محدد — راجع العقد</option>
+                    {(Object.keys(REVENUE_RECOGNITION_LABELS) as RevenueRecognitionBasis[]).map((key) => <option key={key} value={key}>{REVENUE_RECOGNITION_LABELS[key]}</option>)}
+                  </select>
+                </Field>
+                </div>
+                <div hidden={!projectAdvanced}>
+                <Field label="دليل الأساس من العقد" hint="بند/طبيعة الأعمال — مطلوب عند اختيار الأساس">
+                  <input aria-label="دليل أساس الاعتراف" data-project-revenue-recognition-evidence className={inputCls} maxLength={REVENUE_RECOGNITION_EVIDENCE_MAX} value={recognitionEvidence} onChange={(e) => setRecognitionEvidence(e.target.value)} placeholder={recognition ? 'مثال: البند 4 — إنشاء على أرض العميل' : 'اختر الأساس أولاً'} />
+                </Field>
+                </div>
+                <div hidden={!projectAdvanced}>
+                <Field label="نوع العقد" hint="قياسي: إعادة قياس بالكميات · مقطوعية: نسبة إنجاز فقط · تكلفة + هامش: من تكاليف المشروع المؤهلة بهامش كل فئة">
+                  <select aria-label="نوع العقد" data-project-contract-type className={inputCls} value={contractType} onChange={(e) => setContractType(e.target.value as '' | ContractType)}>
+                    <option value="">قياسي (إعادة قياس) — الافتراضي</option>
+                    {(Object.keys(CONTRACT_TYPE_LABELS) as ContractType[]).map((key) => <option key={key} value={key}>{CONTRACT_TYPE_LABELS[key]}</option>)}
+                  </select>
+                </Field>
+                </div>
+                <div hidden={!projectAdvanced}>
+                <Field label="هامش تجاوز الكميات ٪ (قياسي)" hint={`كميات العقد تقديرية؛ يُستخلص الزائد حتى هذا الهامش دون أمر تغيير (0–${QUANTITY_TOLERANCE_MAX_PERCENT}٪)`}>
+                  <input aria-label="هامش تجاوز الكميات" data-project-quantity-tolerance className={inputCls} type="number" min={0} max={QUANTITY_TOLERANCE_MAX_PERCENT} disabled={contractType === 'lump_sum' || contractType === 'cost_plus'} value={contractType === 'lump_sum' || contractType === 'cost_plus' ? '0' : quantityTolerance} onChange={(e) => setQuantityTolerance(e.target.value)} />
+                </Field>
+                </div>
+              </div>
+              {contractType === 'cost_plus' && (
+                <CostPlusContractFields anchorPrefix="project" margins={costPlusMargins} onMargin={(kind, value) => setCostPlusMargins((prev) => ({ ...prev, [kind]: value }))} ceiling={costPlusCeiling} onCeiling={setCostPlusCeiling} currencySymbol={cur.symbol} inputCls={inputCls} />
+              )}
               {valueMode === 'manual' ? (
                 <div className="p-4">
-                  <Field label={`قيمة العقد الإجمالية — بدون ضريبة (${cur.symbol}) *`} hint="§95: العقد صافٍ بلا ض.ق.م (تظهر في العرض والمستخلص فقط) — لعقود المقطوعية بلا جدول كميات">
+                  <Field label={contractVatInclusive === '' ? `قيمة العقد الإجمالية — بدون ضريبة (${cur.symbol}) *` : `قيمة العقد كما وردت — شاملة الضريبة ${contractVatInclusive}٪ (${cur.symbol}) *`} hint="§95: العقد صافٍ بلا ض.ق.م (تظهر في العرض والمستخلص فقط) — لعقود المقطوعية بلا جدول كميات">
                     <input id="project-contract-value" value={contractValue} onChange={(e) => setContractValue(e.target.value)} inputMode="decimal" className={inputCls} />
                   </Field>
                 </div>
               ) : (
                 <div className="space-y-2 p-3 min-h-0 flex flex-col">
                   <div className="flex flex-wrap gap-2">
-                    <Btn variant="ghost" onClick={() => { const id = crypto.randomUUID(); setBoqSections(prev => [...prev, { id, nameAr: '' }]); setBoqDraft(prev => [...prev, emptyBoqLine(id)]) }}>+ عنوان قسم</Btn>
-                    <span className="text-xs text-slate-500">القسم للتنظيم فقط ولا يدخل في قيمة العقد</span>
+                    <div hidden={!projectAdvanced}><Btn variant="ghost" onClick={() => { const id = crypto.randomUUID(); setBoqSections(prev => [...prev, { id, nameAr: '' }]); setBoqDraft(prev => [...prev, emptyBoqLine(id)]) }}>+ عنوان قسم</Btn>
+                    <span className="text-xs text-slate-500">القسم للتنظيم فقط ولا يدخل في قيمة العقد</span></div>
                   </div>
                   <div className="project-boq-scroll space-y-3" data-project-boq-scroll tabIndex={0} aria-label="بنود جدول كميات المشروع">
                     {[{ id: null as string | null, nameAr: 'بنود غير مصنفة' }, ...boqSections].map(section => {
@@ -962,13 +1139,13 @@ export function ProjectsPage() {
                         {!isCollapsed && <>
                           {sectionRows.map(({ line: l, index: i }) => (
                     <div key={i} data-project-boq-line className="grid grid-cols-2 sm:grid-cols-7 gap-2 items-end p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-700">
-                      <Field label="كود البند"><input value={l.code} onChange={(e) => patchBoqLine(i, { code: e.target.value })} className={inputCls} dir="ltr" placeholder={String(i + 1)} /></Field>
+                      <div hidden={!projectAdvanced}><Field label="كود البند"><input value={l.code} onChange={(e) => patchBoqLine(i, { code: e.target.value })} className={inputCls} dir="ltr" placeholder={String(i + 1)} /></Field></div>
                       <div className="col-span-2"><Field label="وصف البند *"><input id={i === 0 ? 'project-first-boq-line' : undefined} value={l.descriptionAr} onChange={(e) => patchBoqLine(i, { descriptionAr: e.target.value })} className={inputCls} placeholder="أعمال حفر وردم…" /></Field></div>
                       <Field label="الوحدة *"><input value={l.unit} onChange={(e) => patchBoqLine(i, { unit: e.target.value })} className={inputCls} placeholder="م2 / م3 / طن" /></Field>
                       <Field label="الكمية *"><input value={l.qty} onChange={(e) => patchBoqLine(i, { qty: e.target.value })} inputMode="decimal" className={inputCls} dir="ltr" /></Field>
                       <Field label={`سعر الوحدة (${cur.symbol}) *`}><input value={l.unitPrice} onChange={(e) => patchBoqLine(i, { unitPrice: e.target.value })} inputMode="decimal" className={inputCls} dir="ltr" /></Field>
                       <div className="flex items-center gap-1.5">
-                        <div className="flex-1 min-w-0">
+                        <div className="flex-1 min-w-0" hidden={!projectAdvanced}>
                           <Field label="تكلفة تقديرية/وحدة" hint="">
                             <input value={l.estCost} onChange={(e) => patchBoqLine(i, { estCost: e.target.value })} inputMode="decimal" className={inputCls} dir="ltr" placeholder="اختياري" />
                           </Field>
@@ -1070,7 +1247,15 @@ export function ProjectsPage() {
                 </div>
               )}
               {getAdvanceBalance(extractFor.id) > 0 && (
-                <Field label={`استرداد من الدفعة المقدمة (رصيدها ${fmt(getAdvanceBalance(extractFor.id))})`} hint="يخصم من مستحق هذا المستخلص ويطفئ التزام 2109">
+                <Field label={`استرداد من الدفعة المقدمة (رصيدها ${fmt(getAdvanceBalance(extractFor.id))})`} hint={`يخصم من مستحق هذا المستخلص ويطفئ التزام 2109${(() => {
+                  const amount = exRecovery ? toMinor(exRecovery, cur.decimals) : 0
+                  if (!amount) return ''
+                  try {
+                    const preview = allocateProjectAdvance(extractFor.id, clientAdvances, amount)
+                    if (preview.recoveredVatMinor > 0) return ` · منها ضريبة تُعكس على 2102: ${fmt(preview.recoveredVatMinor)}`
+                  } catch { /* يُرفض عند الحفظ برسالة واضحة */ }
+                  return ''
+                })()}`}>
                   <input value={exRecovery} onChange={(e) => setExRecovery(e.target.value)} inputMode="decimal" className={inputCls} placeholder="0 = لا استرداد" />
                 </Field>
               )}
@@ -1097,7 +1282,7 @@ export function ProjectsPage() {
             <div className="invoice-doc-partymeta">
               <span>المشروع: <b>{extractFor.code} — {extractFor.nameAr}</b></span>
               <span>العميل: <b>{extractFor.clientName || 'الجهة المالكة'}</b></span>
-              <span>النمط: <b>{exMode === 'lines' ? 'بندي من BOQ' : 'مبلغ إجمالي'}</b></span>
+              <span>النمط: <b>{exMode === 'cost_plus' ? 'تكلفة + هامش — من التكاليف المؤهلة' : exMode === 'lines' ? 'بندي من BOQ' : 'مبلغ إجمالي'}</b></span>
               {editingExtract && <span className="text-amber-600 font-bold">تعديل مستخلص صادر — يعكس قيده ويعيد بناءه بنفس الرقم</span>}
               <span>محتجز: <b>{extractFor.retentionPercent}٪</b></span>
               <span>أعمال هذا المستخلص: <b className="text-emerald-600">{fmt(exEffectiveGross)} {cur.symbol}</b></span>
@@ -1107,13 +1292,17 @@ export function ProjectsPage() {
           <section className="invoice-shell invoice-reference-shell overflow-visible rounded-b-2xl border-x border-b border-slate-300 bg-white shadow-lg dark:border-slate-700 dark:bg-card-dark" data-extract-lines>
             <div className="invoice-lines-panel min-w-0 overflow-visible border-b border-slate-200 bg-white dark:border-slate-700 dark:bg-card-dark">
               <div className="invoice-lines-toolbar flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 bg-gradient-to-l from-orange-500/10 to-transparent p-3 dark:border-slate-700">
-                <div className="invoice-lines-toolbar-title"><b>أعمال هذا المستخلص</b><small>نسب تنفيذ تراكمية لكل بند من جدول الكميات — قيمة الشريحة تُحسب تلقائياً</small></div>
+                <div className="invoice-lines-toolbar-title"><b>أعمال هذا المستخلص</b><small>{exMode === 'cost_plus' ? 'تكاليف المشروع المؤهلة حتى التاريخ × (1 + هامش الفئة) تراكمياً − المستخلصات السابقة — تُحسب تلقائياً' : 'نسب تنفيذ تراكمية لكل بند من جدول الكميات — قيمة الشريحة تُحسب تلقائياً'}</small></div>
                 <div className="invoice-lines-kpis">
                   <div className="invoice-kpi"><small>الأعمال</small><b className="text-emerald-600">{fmt(exEffectiveGross)} {cur.symbol}</b></div>
                   <div className="invoice-kpi"><small>محتجز {extractFor.retentionPercent}٪</small><b className="text-amber-600">{fmt(Math.round(((exEffectiveGross) * extractFor.retentionPercent) / 100))}</b></div>
                   <div className="invoice-kpi"><small>مستحق متوقع</small><b className="text-orange-600">{fmt((exEffectiveGross) + Math.round(((exEffectiveGross) * (exVat ? setup.vatPercent : 0)) / 100) - Math.round(((exEffectiveGross) * extractFor.retentionPercent) / 100) - (exRecovery ? toMinor(exRecovery, cur.decimals) : 0))}</b></div>
                 </div>
               </div>
+              {exMode === 'cost_plus' ? (
+                <CostPlusExtractPanel preview={exCostPlus} fmt={fmt} currencySymbol={cur.symbol} />
+              ) : (
+              <>
               <div className="flex flex-wrap items-center justify-between gap-2 p-3 border-b border-slate-200 dark:border-slate-700">
                 {extractBoq.length > 0 ? (
                   <div className="flex flex-wrap gap-1.5">
@@ -1146,7 +1335,7 @@ export function ProjectsPage() {
               </div>
               {exMode === 'lines' && extractBoq.length > 0 && <div className="flex gap-2 p-2"><button type="button" aria-pressed={exEntryKind === 'quantity'} onClick={() => setExEntryKind('quantity')} className="rounded border p-2 text-xs">إدخال بالكميات</button><button type="button" aria-pressed={exEntryKind === 'percent'} disabled={!!editingExtract?.lines?.some(line => line.newExecutedQty != null)} onClick={() => setExEntryKind('percent')} className="rounded border p-2 text-xs">إدخال بالنسبة</button></div>}
               {exMode === 'lines' && extractBoq.length > 0 && exEntryKind === 'quantity' ? (
-                <div className="p-3"><ExtractQuantityEditor project={extractFor} items={extractBoq} history={exHistory} values={exQty} setValues={setExQty} mode={exQtyMode} setMode={setExQtyMode} acceptEstimatedPrior={exAcceptEstimate} setAcceptEstimatedPrior={setExAcceptEstimate} fmt={fmt} currency={cur.symbol} /></div>
+                <div className="p-3"><ExtractQuantityEditor project={extractFor} items={extractBoq} history={exHistory} values={exQty} setValues={setExQty} mode={exQtyMode} setMode={setExQtyMode} acceptEstimatedPrior={exAcceptEstimate} setAcceptEstimatedPrior={setExAcceptEstimate} fmt={fmt} currency={cur.symbol} tolerancePercent={exTolerance} /></div>
               ) : exMode === 'lines' && extractBoq.length > 0 ? (
                 <div className="overflow-x-auto">
                   <table className="w-full text-[12px]">
@@ -1200,6 +1389,8 @@ export function ProjectsPage() {
                   <Field label={`قيمة الأعمال المنفذة في هذا المستخلص (${cur.symbol}) *`} hint={`قيمة العقد: ${fmt(extractFor.contractValueMinor)} · مفوتر سابقاً قبل الإشعارات: ${fmt(projectExtracts.filter((e) => e.projectId === extractFor.id).reduce((sum, e) => sum + e.totals.grossMinor, 0))}`}><input value={exGross} onChange={(e) => setExGross(e.target.value)} inputMode="decimal" className={inputCls} /></Field>
                 </div>
               )}
+              </>
+              )}
             </div>
             <div className="p-3 space-y-2">
               {exFinal && <label className="block rounded bg-amber-500/10 p-2 text-xs font-bold"><input type="checkbox" checked={exConfirmedFinal === exFinalSignature} onChange={e => setExConfirmedFinal(e.target.checked ? exFinalSignature : '')} /> راجعت حصر جميع البنود والكميات المتبقية وأؤكد أن هذا المستخلص ختامي ولا مستخلصات بعده.</label>}
@@ -1225,7 +1416,7 @@ export function ProjectsPage() {
           <Btn variant="ghost" onClick={() => navigate('/contracting/expenses')} data-nav-project-expenses>
             <Hammer className="w-4 h-4 text-rose-600" /> قسم مصروفات المشروعات
           </Btn>
-          <Btn onClick={() => setOpen(true)}><Plus className="w-4 h-4" /> مشروع جديد</Btn>
+          <Btn onClick={() => { setProjectAdvanced(false); setOpen(true) }}><Plus className="w-4 h-4" /> مشروع جديد</Btn>
         </div>
       </div>
 
@@ -1271,11 +1462,16 @@ export function ProjectsPage() {
                         {p.status === 'active' && (
                           <>
                             <button onClick={() => openAdvance(p)} title="دفعة مقدمة من العميل" className="p-2 rounded-lg text-slate-400 hover:text-sky-600 hover:bg-sky-500/10 transition-all hover:scale-110"><Wallet2 className="w-4 h-4" /></button>
-                            <button onClick={() => { setCoDate(todayLocalIso()); setCoFor(p) }} title="أمر تغيير على العقد" className="p-2 rounded-lg text-slate-400 hover:text-violet-600 hover:bg-violet-500/10 transition-all hover:scale-110"><FilePlus2 className="w-4 h-4" /></button>
+                            <button onClick={() => { setCoDate(todayLocalIso()); setCoKind('amount'); setCoFor(p) }} title="أمر تغيير على العقد" className="p-2 rounded-lg text-slate-400 hover:text-violet-600 hover:bg-violet-500/10 transition-all hover:scale-110"><FilePlus2 className="w-4 h-4" /></button>
                             {pr && pr.retentionHeldMinor > 0 && (
                               <button onClick={() => openRelease(p)} title={`الإفراج عن المحتجز (${fmt(pr.retentionHeldMinor)}) وإقفال المشروع`} className="p-2 rounded-lg text-slate-400 hover:text-amber-600 hover:bg-amber-500/10 transition-all hover:scale-110"><Banknote className="w-4 h-4" /></button>
                             )}
                           </>
+                        )}
+                        <button onClick={() => navigate(`/accounting/ifrs?tab=onerous&project=${p.id}`)} data-onerous-open={p.id} title="العقد الضعيف وتكاليف العقد (IFRS 15) — مركز الخسارة وتقدير تكلفة الإكمال" className="p-2 rounded-lg text-slate-400 hover:text-amber-600 hover:bg-amber-500/10 transition-all hover:scale-110"><FileWarning className="w-4 h-4" /></button>
+                        <button onClick={() => setFsFor(p)} data-final-settlement-open={p.id} title="التسوية الختامية — مسودة للمراجعة، والاعتماد وحده يُقفل المشروع" className="p-2 rounded-lg text-slate-400 hover:text-emerald-600 hover:bg-emerald-500/10 transition-all hover:scale-110"><FileCheck2 className="w-4 h-4" /></button>
+                        {finalExtractReopenEnabled && getFinalExtractLock(p.id).finalExtract != null && (
+                          <button onClick={() => setReopenFor(p)} data-final-reopen-open={p.id} title="إعادة فتح الختامي — مستند إداري مؤرَّخ يرفع قفل التعديل؛ الختامي وقيده لا يتغيران (تجريبي)" className="p-2 rounded-lg text-slate-400 hover:text-amber-600 hover:bg-amber-500/10 transition-all hover:scale-110"><LockOpen className="w-4 h-4" /></button>
                         )}
                         <button
                           onClick={() => setCommFor(p)}
@@ -1320,10 +1516,15 @@ export function ProjectsPage() {
       <Modal open={!!viewingLive} onClose={() => setViewing(null)} title={viewingLive ? `${viewingLive.code} — ${viewingLive.nameAr}` : ''} wide>
         {viewingLive && <div className="text-xs text-slate-500 space-y-1"><p><CustomerProfileSummary profile={customers.find(customer => customer.id === viewingLive.clientId)} /></p><p><DocumentContactSummary history={viewingLive.customerContactHistory} customerId={viewingLive.clientId} /></p></div>}
         {viewingLive && <ProjectClosureReview project={viewingLive} date={todayLocalIso()} extracts={projectExtracts} drafts={projectExtractDrafts} orders={changeOrders} context={{ advances: clientAdvances, tasks: projectTasks, subContracts, custodyFiles }} />}
-        {viewingLive && !profit && <p role="alert" className="text-amber-700">يلزم مراجعة المستخلصات وتحصيلات المحتجز وتكاليف المشروع ومرتجعات الشراء أو توزيعات الرواتب وقيودها قبل عرض الربحية.</p>}
+        {viewingLive && !profit && <p role="alert" className="text-amber-700">يلزم مراجعة المستخلصات وتحصيلات المحتجز وتكاليف المشروع ومرتجعات الشراء أو توزيعات الرواتب وقيودها — أو فاتورة بيع إضافية مربوطة بالمشروع لا تطابق قيدها — قبل عرض الربحية.</p>}
         {viewingLive && profit && (
           <div className="space-y-4 text-sm">
             <p className="text-amber-700 text-xs">الربحية تشمل توزيعات قسائم 5102 المثبتة فقط؛ لا تشمل المسير المجمّع أو القسائم بلا توزيع. راجع اكتمال الرواتب قبل الاعتماد.</p>
+            {profit.additionalSalesCount > 0 && (
+              <p data-project-additional-sales className="text-xs text-slate-600" title="الإيراد من حسابات 4xxx والتكلفة من 5xxx في قيود الفواتير الإضافية ومرتجعاتها — بعد مطابقة 4101/4102 و5101 بمستنداتها بالقرش">
+                تشمل البطاقة {profit.additionalSalesCount} فاتورة بيع إضافية مربوطة بالمشروع{profit.additionalReturnsCount > 0 ? ` و${profit.additionalReturnsCount} مرتجعاً لها` : ''}: إيراد {fmt(profit.additionalRevenueMinor)} وتكلفة {fmt(profit.additionalCostMinor)} — من قيودها بعد مطابقتها بمستنداتها. أي فاتورة أو مرتجع لا يطابق قيده يوقف البطاقة برسالة محددة.
+              </p>
+            )}
             <div className="flex justify-end gap-2">
               <Btn variant="ghost" data-project-customer-preview onClick={() => previewProject(viewingLive.id)}><Printer size={14} /> معاينة وطباعة بيان المشروع</Btn>
               <Btn variant="ghost" data-project-new-invoice onClick={() => {
@@ -1344,8 +1545,8 @@ export function ProjectsPage() {
               }} title="فاتورة بيع كاملة بنافذة الفاتورة المتقدمة — مربوطة بهذا المشروع ومعبأة ببنود جدول الكميات وعميله"><ShoppingCart size={14} /> فاتورة بيع لهذا المشروع</Btn>
             </div>
             <div className="grid grid-cols-4 gap-2 text-center">
-              <div className="rounded-xl bg-emerald-500/10 p-3"><div className="text-[11px] text-slate-500">المستخلصات</div><div className="font-black text-emerald-600">{fmt(profit.extractedMinor)}</div></div>
-              <div className="rounded-xl bg-rose-500/10 p-3"><div className="text-[11px] text-slate-500">التكاليف</div><div className="font-black text-rose-600">{fmt(profit.costsMinor)}</div></div>
+              <div className="rounded-xl bg-emerald-500/10 p-3"><div className="text-[11px] text-slate-500">المستخلصات{profit.additionalSalesCount > 0 ? ' + فواتير إضافية' : ''}</div><div className="font-black text-emerald-600">{fmt(profit.extractedMinor + profit.additionalRevenueMinor)}</div>{profit.additionalSalesCount > 0 && <div className="text-[10px] text-slate-400">مستخلصات {fmt(profit.extractedMinor)} · إضافيات {fmt(profit.additionalRevenueMinor)}</div>}</div>
+              <div className="rounded-xl bg-rose-500/10 p-3"><div className="text-[11px] text-slate-500">التكاليف{profit.additionalSalesCount > 0 ? ' + تكلفة الإضافيات' : ''}</div><div className="font-black text-rose-600">{fmt(profit.costsMinor + profit.additionalCostMinor)}</div>{profit.additionalSalesCount > 0 && <div className="text-[10px] text-slate-400">مشروع {fmt(profit.costsMinor)} · إضافيات {fmt(profit.additionalCostMinor)}</div>}</div>
               <div className="rounded-xl bg-orange-500/10 p-3"><div className="text-[11px] text-slate-500">الربح ({profit.marginPercent}٪)</div><div className={`font-black ${profit.profitMinor >= 0 ? 'text-emerald-600' : 'text-rose-600'}`}>{fmt(profit.profitMinor)}</div></div>
               <div className="rounded-xl bg-amber-500/10 p-3"><div className="text-[11px] text-slate-500">محتجز قائم</div><div className="font-black text-amber-600">{fmt(profit.retentionHeldMinor)}</div></div>
             </div>
@@ -1381,6 +1582,63 @@ export function ProjectsPage() {
                 ))}
               </div>
             </div>
+
+            {viewingLive && projectContractType(viewingLive) === 'cost_plus' && (
+              <div className="rounded-xl border border-orange-500/30 bg-orange-500/5 p-3 space-y-2" data-project-cost-plus-card>
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[12px]">
+                  <b className="text-orange-800 dark:text-orange-200">عقد تكلفة + هامش — التكاليف المؤهلة والفوترة</b>
+                  <button type="button" data-project-cost-plus-ceiling-raise onClick={() => { setCoDate(todayLocalIso()); setCoKind('ceiling'); setCoTitle('رفع السقف التعاقدي'); setCoFor(viewingLive) }} className="text-[11px] font-bold text-violet-700 dark:text-violet-300 hover:underline">أمر تغيير لرفع السقف</button>
+                  <span className="text-slate-500" data-project-cost-plus-margins>{COST_KINDS.map((k) => `${COST_KIND_LABELS[k].nameAr} ${projectCostPlusMargins(viewingLive)[k]}٪`).join(' · ')}{viewingLive.costPlusCeilingMinor ? ` · سقف ${fmt(viewingLive.costPlusCeilingMinor)} ${cur.symbol}` : ' · بلا سقف'}</span>
+                </div>
+                {viewingCostPlus.breakdown ? (
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 text-center text-[12px]" data-project-cost-plus-summary>
+                    <div className="rounded-lg bg-white dark:bg-slate-900 p-2"><span className="text-slate-400 block text-[10px]">تكاليف مؤهلة حتى اليوم</span><b>{fmt(viewingCostPlus.breakdown.eligibleMinor)}</b></div>
+                    <div className="rounded-lg bg-white dark:bg-slate-900 p-2"><span className="text-slate-400 block text-[10px]">الهامش</span><b>{fmt(viewingCostPlus.breakdown.markupMinor)}</b></div>
+                    <div className="rounded-lg bg-white dark:bg-slate-900 p-2"><span className="text-slate-400 block text-[10px]">المستحق التراكمي بعد السقف</span><b className="text-emerald-600">{fmt(viewingCostPlus.breakdown.cappedBillableMinor)}</b></div>
+                    <div className="rounded-lg bg-white dark:bg-slate-900 p-2"><span className="text-slate-400 block text-[10px]">المستخلصات السابقة الصافية</span><b className="text-orange-600">{fmt(viewingCostPlus.breakdown.priorClaimedMinor)}</b></div>
+                  </div>
+                ) : <p className="text-xs text-rose-700" data-project-cost-plus-error>تعذر احتساب التكلفة + هامش — راجع بنود التكلفة</p>}
+                <div>
+                  <div className="font-bold text-[12px] text-slate-500 mb-1 flex items-center justify-between">
+                    <span>بنود التكلفة — علم «غير قابل للفوترة» يستبعد البند من فوترة التكلفة + هامش لا من 5110 والربحية</span>
+                    <b>{viewCosts.length} بنداً</b>
+                  </div>
+                  {viewCosts.length === 0 ? (
+                    <p className="text-[11px] text-slate-500">لا تكاليف مسجلة على المشروع — أضفها من تبويب التكاليف لتدخل في المستخلص بهامش فئتها.</p>
+                  ) : (
+                    <ul className="space-y-1">
+                      {viewCosts.map((c) => {
+                        const locked = projectExtracts.some((e) => e.costPlus?.costIds.includes(c.id))
+                        return (
+                          <li key={c.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-white dark:bg-slate-900 px-2 py-1 text-[11.5px]" data-project-cost-row={c.id}>
+                            <span className="flex flex-wrap items-center gap-2">
+                              <b className="font-mono">{c.expenseNumber ?? `PEX-${c.id}`}</b>
+                              <span>{c.date.slice(0, 10)}</span>
+                              <span>{COST_KIND_LABELS[c.kind].icon} {COST_KIND_LABELS[c.kind].nameAr}</span>
+                              <span className="text-slate-500">{c.description || '—'}</span>
+                            </span>
+                            <span className="flex items-center gap-2">
+                              <b className="tabular-nums">{fmt(c.amountMinor)} {cur.symbol}</b>
+                              <button
+                                type="button"
+                                aria-pressed={c.nonBillable === true}
+                                disabled={locked}
+                                title={locked ? 'البند دخل في مستخلص صادر — لا يُغيَّر' : c.nonBillable ? 'اجعله قابلاً للفوترة' : 'وسم «غير قابل للفوترة» — يُستبعد من مستخلص التكلفة + هامش'}
+                                onClick={() => { try { useDataStore.getState().setProjectCostNonBillable(c.id, c.nonBillable !== true) } catch (error) { toast.show((error as Error).message, 'error') } }}
+                                data-project-cost-non-billable={c.id}
+                                className={`px-2 py-0.5 rounded-lg border text-[10.5px] font-bold disabled:opacity-50 ${c.nonBillable ? 'bg-rose-500/10 border-rose-500/40 text-rose-700' : 'bg-emerald-500/10 border-emerald-500/40 text-emerald-700'}`}
+                              >
+                                {c.nonBillable ? 'غير قابل للفوترة' : 'قابل للفوترة'}
+                              </button>
+                            </span>
+                          </li>
+                        )
+                      })}
+                    </ul>
+                  )}
+                </div>
+              </div>
+            )}
 
             {/* بلاغ المالك (2026-10-17): «لماذا لا يمكن معاينة بنود المشروع بعد إنشائه وبكل حرية؟»
                 ⇒ جدول الكميات كاملاً في نافذة العرض: كود ووصف ووحدة وكمية وسعر وإجمالي وتقدم. */}
@@ -1630,6 +1888,33 @@ export function ProjectsPage() {
               <Field label={`قيمة العقد — بدون ضريبة (${cur.code})`} hint={locked ? '🔒 صدرت مستخلصات — تعديل القيمة بأمر تغيير فقط' : epLines.length ? 'تُحسب من بنود جدول الكميات عند تغييرها' : 'صافية بلا ض.ق.م · قبل أول مستخلص فقط'}>
                 <input className={inputCls} type="number" disabled={locked || epLines.length > 0} value={locked || epLines.length ? String(editPrj.contractValueMinor / 10 ** cur.decimals) : epValue} onChange={(e) => setEpValue(e.target.value)} aria-label="قيمة العقد" />
               </Field>
+              <Field label="ضريبة قيمة العقد" hint={epVatInclusive === '' ? 'القيمة صافية قبل الضريبة' : `شاملة ${epVatInclusive}٪ — الصافي المخزَّن: ${fmt(epValue ? netFromInclusiveVat(toMinor(epValue, cur.decimals), Number(epVatInclusive)) : 0)} ${cur.symbol}`}>
+                <select aria-label="ضريبة قيمة العقد" data-project-edit-contract-vat className={inputCls} value={epVatInclusive} onChange={(e) => setEpVatInclusive(e.target.value)} disabled={locked}>
+                  <option value="">صافية — قبل الضريبة</option>
+                  {CONTRACT_VAT_PERCENTS.map((pct) => <option key={pct} value={String(pct)}>شاملة للضريبة {pct}٪</option>)}
+                </select>
+              </Field>
+              <Field label="أساس الاعتراف بالإيراد (IFRS 15)" hint="من العقد — يُحجب مركز العقد إن تُرك بلا تحديد">
+                <select aria-label="أساس الاعتراف بالإيراد" data-project-edit-revenue-recognition className={inputCls} value={epRecognition} onChange={(e) => setEpRecognition(e.target.value as '' | RevenueRecognitionBasis)}>
+                  <option value="">غير محدد — راجع العقد</option>
+                  {(Object.keys(REVENUE_RECOGNITION_LABELS) as RevenueRecognitionBasis[]).map((key) => <option key={key} value={key}>{REVENUE_RECOGNITION_LABELS[key]}</option>)}
+                </select>
+              </Field>
+              <Field label="دليل الأساس من العقد" hint="بند/طبيعة الأعمال — مطلوب عند اختيار الأساس">
+                <input aria-label="دليل أساس الاعتراف" data-project-edit-revenue-recognition-evidence className={inputCls} maxLength={REVENUE_RECOGNITION_EVIDENCE_MAX} value={epRecognitionEvidence} onChange={(e) => setEpRecognitionEvidence(e.target.value)} />
+              </Field>
+              <Field label="نوع العقد" hint="قياسي: إعادة قياس الكميات · مقطوعية: نسبة إنجاز فقط (لا أوامر تغيير كمية)">
+                <select aria-label="نوع العقد" data-project-edit-contract-type className={inputCls} value={epContractType} onChange={(e) => setEpContractType(e.target.value as '' | ContractType)}>
+                  <option value="">قياسي (إعادة قياس) — الافتراضي</option>
+                  {(Object.keys(CONTRACT_TYPE_LABELS) as ContractType[]).map((key) => <option key={key} value={key}>{CONTRACT_TYPE_LABELS[key]}</option>)}
+                </select>
+              </Field>
+              <Field label="هامش تجاوز الكميات ٪ (قياسي)" hint="يُستخلص الزائد عن كميات العقد حتى هذا الهامش دون أمر تغيير">
+                <input aria-label="هامش تجاوز الكميات" data-project-edit-quantity-tolerance className={inputCls} type="number" min={0} max={QUANTITY_TOLERANCE_MAX_PERCENT} disabled={epContractType === 'lump_sum' || epContractType === 'cost_plus'} value={epContractType === 'lump_sum' || epContractType === 'cost_plus' ? '0' : epQuantityTolerance} onChange={(e) => setEpQuantityTolerance(e.target.value)} />
+              </Field>
+              {epContractType === 'cost_plus' && (
+                <CostPlusContractFields anchorPrefix="project-edit" margins={epCostPlusMargins} onMargin={(kind, value) => setEpCostPlusMargins((prev) => ({ ...prev, [kind]: value }))} ceiling={epCostPlusCeiling} onCeiling={setEpCostPlusCeiling} disabled={locked} currencySymbol={cur.symbol} inputCls={inputCls} />
+              )}
               <Field label="محتجز ضمان الأعمال ٪" hint="يؤثر على المستخلصات القادمة فقط"><input className={inputCls} type="number" value={epRetention} onChange={(e) => setEpRetention(e.target.value)} aria-label="نسبة المحتجز" /></Field>
               <Field label="مدير المشروع"><PartyQuickPicker parties={employees.filter(employee => employee.active || employee.id === Number(epManager))} value={epManager ? Number(epManager) : 0} onChange={id => setEpManager(id ? String(id) : '')} cashLabel="لاحقاً" label="بحث مدير المشروع" cashValue={0} /></Field>
               <Field label="تصنيفات المشروع"><input className={inputCls} value={epTags} onChange={event => setEpTags(event.target.value)} placeholder="حكومي، تشطيبات" aria-label="تصنيفات المشروع" /></Field>
@@ -1671,21 +1956,85 @@ export function ProjectsPage() {
         {advanceFor && (
           <div className="space-y-3">
             <div className="text-[12px] text-slate-500 bg-sky-500/5 rounded-xl p-3">
-              الدفعة المقدمة التزام (2109) لا إيراد — لأن الأعمال لم تُنفَّذ بعد. تُسترد تدريجياً من المستخلصات القادمة.
+              الدفعة المقدمة التزام (2109) لا إيراد — لأن الأعمال لم تُنفَّذ بعد. تُسترد تدريجياً من المستخلصات القادمة، ويُخصم من مستحق المستخلص بما فيه حصتها الضريبية فلا تُحتسب الضريبة مرتين.
               {getAdvanceBalance(advanceFor.id) > 0 && <> الرصيد الحالي: <b>{fmt(getAdvanceBalance(advanceFor.id))}</b></>}
             </div>
-            {setup.countryCode === 'SA' && <p role="alert" className="rounded-xl bg-amber-500/10 p-3 text-sm text-amber-700">تسجيل دفعة مشروع جديدة متوقف مؤقتاً في السعودية؛ يلزم استكمال معالجة استحقاق الضريبة عند القبض والمستند وتسوية المستخلص. راجع المحاسب.</p>}
+            {/* الدفعات السابقة لهذا المشروع: واقعتها الضريبية، مسترد/مردود، ومراجعة السجلات القديمة بلا تعديل */}
+            {clientAdvances.filter(advance => advance.projectId === advanceFor.id).length > 0 && (
+              <section className="rounded-xl border border-slate-200 dark:border-slate-700 p-2.5 space-y-2" aria-label="دفعات المشروع السابقة">
+                <div className="text-[12px] font-bold text-sky-700 dark:text-sky-300">دفعات المشروع السابقة</div>
+                {clientAdvances.filter(advance => advance.projectId === advanceFor.id).map(advance => {
+                  const available = advance.amountMinor - advance.recoveredMinor - (advance.refundedMinor ?? 0)
+                  const vatRemaining = advance.tax ? advance.tax.vatMinor - (advance.recoveredVatMinor ?? 0) - (advance.refundedVatMinor ?? 0) : 0
+                  const refunds = clientAdvanceRefunds.filter(row => row.advanceId === advance.id)
+                  return (
+                    <div key={advance.id} className="rounded-lg bg-slate-50 dark:bg-slate-800/50 p-2 text-[11.5px] space-y-1.5" data-project-advance-row>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <b>{advance.date} · {fmt(advance.amountMinor)}</b>
+                        {advance.tax ? (advance.tax.vatMinor > 0
+                          ? <span className="text-emerald-700 dark:text-emerald-300">ضريبة عند القبض {fmt(advance.tax.vatMinor)} ({advance.tax.percent}٪) · مستند: {ADVANCE_TAX_DOCUMENT_KIND_LABELS[advance.tax.documentKind]} {advance.tax.documentReference} · استحقاق {advance.tax.taxPointDate}</span>
+                          : <span className="text-slate-500">بلا ضريبة عند القبض — الأساس: {advance.tax.basis}</span>)
+                          : <span className="text-amber-700 dark:text-amber-300" role="status">سجل قديم بلا واقعة ضريبية موثقة — مراجعة: قد تستحق الضريبة عند القبض؛ لا يُعدَّل تلقائياً</span>}
+                        <span className="ms-auto text-slate-500">مسترد {fmt(advance.recoveredMinor)}{advance.refundedMinor ? ` · مردود ${fmt(advance.refundedMinor)}` : ''} · متاح {fmt(available)}</span>
+                        {available > 0 && <button type="button" className="px-2.5 py-1 rounded-lg bg-rose-600 text-white text-[11px] font-bold disabled:opacity-40" disabled={advSaving} onClick={() => { setRefundFor(refundFor === advance.id ? null : advance.id); setRefundAmount(''); setRefundDate(todayLocalIso()); setRefundEvidence(''); setRefundTaxNotice(''); setRefundReason(''); setRefundConfirmed(false); setRefundError(null) }}>{refundFor === advance.id ? 'إغلاق' : `رد من الدفعة (متاح ${fmt(available)})`}</button>}
+                      </div>
+                      {refunds.map(row => <div key={row.id} className="text-slate-500">رد {row.number} · {row.date} · {fmt(row.amountMinor)} (صافي {fmt(row.netMinor)}{row.vatMinor ? ` + ضريبة ${fmt(row.vatMinor)}` : ''}) · دليل: {row.evidenceReference}{row.taxNoticeReference ? ` · إشعار: ${row.taxNoticeReference}` : ''} · السبب: {row.reason}</div>)}
+                      {refundFor === advance.id && (
+                        <div className="space-y-2 border-t border-rose-300/30 pt-2">
+                          <Field label={`المبلغ المردود (${cur.symbol})`}><input aria-label="مبلغ رد الدفعة" value={refundAmount} disabled={advSaving} onChange={event => setRefundAmount(event.target.value)} placeholder={String(available)} inputMode="numeric" className={inputCls} /></Field>
+                          <Field label="تاريخ الرد"><input aria-label="تاريخ رد الدفعة" type="date" max={todayLocalIso()} value={refundDate} disabled={advSaving} onChange={event => setRefundDate(event.target.value)} className={inputCls} /></Field>
+                          <Field label="الخزينة/البنك المردود منه"><PaymentMethodPicker value={{ treasury: refundTreasury, terminalPayment: { terminalId: '', providerReference: '', cardLast4: '' } }} onChange={value => setRefundTreasury(value.treasury)} operation="payment" /></Field>
+                          <Field label="مرجع مستند الرد (تحويل/شيك/إشعار)"><input aria-label="مرجع مستند رد الدفعة" value={refundEvidence} disabled={advSaving} onChange={event => setRefundEvidence(event.target.value)} className={inputCls} /></Field>
+                          {vatRemaining > 0 && <Field label="مرجع الإشعار الدائن الضريبي (إلزامي — الدفعة حملت ضريبة عند القبض)"><input aria-label="مرجع الإشعار الدائن الضريبي" value={refundTaxNotice} disabled={advSaving} onChange={event => setRefundTaxNotice(event.target.value)} className={inputCls} /></Field>}
+                          <Field label="سبب الرد"><input aria-label="سبب رد الدفعة" value={refundReason} disabled={advSaving} onChange={event => setRefundReason(event.target.value)} className={inputCls} /></Field>
+                          <label className="flex gap-2 text-xs"><input type="checkbox" checked={refundConfirmed} disabled={advSaving} onChange={event => setRefundConfirmed(event.target.checked)} />أؤكد وقوع الرد فعلاً وأن المرجع يثبته، وأن الضريبة تُعكس بالإشعار الدائن</label>
+                          {refundError && <p role="alert" className="text-xs text-rose-600 font-bold">{refundError}</p>}
+                          <button type="button" className="px-3 py-1.5 rounded-xl bg-rose-600 text-white text-xs font-bold disabled:opacity-40" disabled={advSaving || !refundConfirmed || !refundEvidence.trim() || !refundReason.trim() || (vatRemaining > 0 && !refundTaxNotice.trim())} onClick={saveRefund}>تسجيل رد الدفعة</button>
+                        </div>
+                      )}
+                    </div>
+                  )
+                })}
+              </section>
+            )}
             <Field label="تاريخ الدفعة" hint="يُحفظ في الدفعة والقيد؛ تحصيل الماكينة بتاريخ اليوم فقط. التواريخ السابقة لا تسبق دفعات أو مستخلصات مسجلة."><input type="date" max={todayLocalIso()} disabled={advSaving} aria-label="تاريخ الدفعة" value={advDate} onChange={event => setAdvDate(event.target.value)} className={inputCls} /></Field>
-            <Field label={`قيمة الدفعة (${cur.symbol})`}><input value={advAmount} disabled={advSaving} onChange={(e) => setAdvAmount(e.target.value)} inputMode="decimal" className={inputCls} /></Field>
+            <Field label={`قيمة الدفعة (${cur.symbol})`}><input aria-label="قيمة الدفعة" value={advAmount} disabled={advSaving} onChange={(e) => setAdvAmount(e.target.value)} inputMode="decimal" className={inputCls} /></Field>
             <Field label="طريقة التحصيل"><fieldset disabled={advSaving} className="space-y-2"><PaymentMethodPicker value={{treasury:advTreasury,terminalPayment:advTerminal}} onChange={value=>{setAdvTreasury(value.treasury);setAdvTerminal(value.terminalPayment)}} operation="receipt"/></fieldset></Field>
-            <DocOutcome>الأثر: <b>الخزينة</b> أو حساب تسوية الماكينة مديناً بالمحصَّل · <b>2109 دفعات مقدمة من العملاء</b> دائناً بنفس القيمة — التزام لا إيراد، يُسترد تدريجياً من المستخلصات القادمة.</DocOutcome>
-            <Btn onClick={saveAdvance} shortcut="F9" className="w-full" disabled={setup.countryCode === 'SA' || !advAmount || !advDate || advSaving}>استلام الدفعة</Btn>
+            <section className="rounded-xl border border-violet-300/40 p-2.5 space-y-2" aria-label="الواقعة الضريبية عند القبض">
+              <div className="text-[12px] font-bold text-violet-700 dark:text-violet-300">الواقعة الضريبية عند القبض</div>
+              <Field label="هل استحقت ضريبة مخرجات عند قبض الدفعة؟" hint="تستحق بصورة عامة حين يصدر للدفعة فاتورة أو إشعار ضريبي؛ وتاريخ الاستحقاق هو الأسبق من إصدار المستند والقبض. القرار للمنشأة ومحاسبها حسب طبيعة التوريد.">
+                <select aria-label="الواقعة الضريبية للدفعة" className={inputCls} value={advTaxMode} disabled={advSaving} onChange={event => { setAdvTaxMode(event.target.value as AdvanceTaxMode); setAdvConfirmed(false) }}>
+                  <option value="taxed">نعم — ضريبة مستحقة عند القبض بمستند ضريبي</option>
+                  <option value="none">لا — أساس مكتوب لعدم الاستحقاق</option>
+                  {setup.countryCode !== 'SA' && <option value="legacy">بدون توثيق (كما كان — التزام فقط)</option>}
+                </select>
+              </Field>
+              {advTaxMode === 'taxed' && (
+                <div className="grid md:grid-cols-2 gap-2">
+                  <Field label="نسبة الضريبة ٪"><input aria-label="نسبة ضريبة الدفعة" type="number" min={0} max={100} step="0.01" value={advVatPercent} disabled={advSaving} onChange={event => setAdvVatPercent(event.target.value)} className={inputCls} /></Field>
+                  <Field label="المبلغ"><select aria-label="هل مبلغ الدفعة شامل الضريبة" className={inputCls} value={advInclusive ? 'inclusive' : 'exclusive'} disabled={advSaving} onChange={event => setAdvInclusive(event.target.value === 'inclusive')}><option value="inclusive">شامل الضريبة (المقبوض = المبلغ)</option><option value="exclusive">قبل الضريبة (المقبوض = المبلغ + الضريبة)</option></select></Field>
+                  <Field label="نوع المستند الضريبي"><select aria-label="نوع مستند ضريبة الدفعة" className={inputCls} value={advTaxDocKind} disabled={advSaving} onChange={event => setAdvTaxDocKind(event.target.value as 'advance_tax_invoice' | 'advance_notice')}><option value="advance_tax_invoice">{ADVANCE_TAX_DOCUMENT_KIND_LABELS.advance_tax_invoice}</option><option value="advance_notice">{ADVANCE_TAX_DOCUMENT_KIND_LABELS.advance_notice}</option></select></Field>
+                  <Field label="مرجع المستند الضريبي"><input aria-label="مرجع مستند ضريبة الدفعة" value={advTaxRef} disabled={advSaving} onChange={event => setAdvTaxRef(event.target.value)} className={inputCls} /></Field>
+                  <Field label="تاريخ إصدار المستند الضريبي"><input aria-label="تاريخ إصدار مستند الضريبة" type="date" value={advTaxIssuedDate} disabled={advSaving} onChange={event => setAdvTaxIssuedDate(event.target.value)} className={inputCls} /></Field>
+                </div>
+              )}
+              {advTaxMode === 'none' && <Field label="الأساس المكتوب لعدم الاستحقاق"><input aria-label="أساس عدم استحقاق الضريبة" value={advTaxBasis} disabled={advSaving} onChange={event => setAdvTaxBasis(event.target.value)} placeholder="مثال: ضمان/كفالة لا توريد، أو توريد معفى موثق" className={inputCls} /></Field>}
+              {advTaxPreview && 'plan' in advTaxPreview && advTaxPreview.plan && (
+                <p role="note" aria-label="معاينة ضريبة الدفعة" className="text-[11.5px] rounded-lg bg-slate-100 dark:bg-slate-800 p-2">
+                  المقبوض {fmt(advTaxPreview.plan.receivedMinor)} = صافي الالتزام {fmt(advTaxPreview.plan.evidence.netMinor)}{advTaxPreview.plan.evidence.vatMinor ? ` + ضريبة 2102 ${fmt(advTaxPreview.plan.evidence.vatMinor)}` : ''}{advTaxPreview.plan.evidence.taxPointDate ? ` · تاريخ الاستحقاق الضريبي ${advTaxPreview.plan.evidence.taxPointDate}` : ''}
+                </p>
+              )}
+              {advTaxPreview && 'error' in advTaxPreview && <p role="alert" className="text-[11.5px] text-rose-600 font-bold">{advTaxPreview.error}</p>}
+              {advTaxMode !== 'legacy' && <label className="flex gap-2 text-xs"><input type="checkbox" checked={advConfirmed} disabled={advSaving} onChange={event => setAdvConfirmed(event.target.checked)} />أؤكد قراءة الواقعة الضريبية وتاريخ الاستحقاق وأن المستند المذكور صادر فعلاً</label>}
+            </section>
+            <DocOutcome>الأثر: <b>الخزينة</b> أو حساب تسوية الماكينة مديناً بالمقبوض · <b>2109 دفعات مقدمة من العملاء</b> دائناً بالصافي{advTaxMode === 'taxed' ? <> · <b>2102</b> دائناً بالضريبة المستحقة عند القبض</> : null}. عند المستخلص يُخصم المسترد بشامل حصته الضريبية من المستحق، ويُطفأ 2109 بالصافي وتُقيَّد حصة الضريبة 2102 مديناً.</DocOutcome>
+            <Btn onClick={saveAdvance} shortcut="F9" className="w-full" disabled={!advAmount || !advDate || advSaving || (advTaxMode !== 'legacy' && (!advConfirmed || !advTaxPreview || 'error' in advTaxPreview))}>استلام الدفعة</Btn>
           </div>
         )}
       </Modal>
 
       {/* أمر تغيير */}
-      <Modal open={!!coFor} onClose={() => setCoFor(null)} title={coFor ? `أمر تغيير — ${coFor.nameAr}` : ''} subtitle="مستند أمر تغيير: تعديل نطاق العقد وقيمته">
+      <Modal open={!!coFor} onClose={() => { setCoFor(null); setCoKind('amount') }} title={coFor ? `أمر تغيير — ${coFor.nameAr}` : ''} subtitle="مستند أمر تغيير: تعديل نطاق العقد وقيمته — أو سقف عقد التكلفة + هامش">
         {coFor && (
           <div className="space-y-3">
             <div className="text-[12px] text-slate-500 bg-violet-500/5 rounded-xl p-3">
@@ -1693,8 +2042,12 @@ export function ProjectsPage() {
             </div>
             <Field label="تاريخ أمر التغيير" hint="تاريخ المستند؛ الاعتماد يسجل وقته الفعلي ويؤثر فوراً ولا يتأجل بهذا التاريخ"><input type="date" value={coDate} onChange={event => setCoDate(event.target.value)} className={inputCls} aria-label="تاريخ أمر التغيير" /></Field>
             <Field label="عنوان أمر التغيير"><input value={coTitle} onChange={(e) => setCoTitle(e.target.value)} placeholder="أعمال إضافية للواجهة…" className={inputCls} /></Field>
-            <Field label="نوع أمر التغيير"><select aria-label="نوع أمر التغيير" value={coKind} onChange={event => setCoKind(event.target.value as 'amount' | 'quantity')} className={inputCls}><option value="amount">قيمة إجمالية</option><option value="quantity">زيادة كمية بند من العقد</option></select></Field>
-            {coKind === 'quantity' ? <div className="space-y-2"><Field label="بند العقد الأصلي"><select aria-label="بند أمر تغيير الكمية" value={coItem} onChange={event => setCoItem(event.target.value)} className={inputCls}><option value="">اختر البند</option>{boqItems.filter(item => item.projectId === coFor.id && !item.quantityChange).map(item => <option key={item.id} value={item.id}>{item.code} — {item.descriptionAr} ({item.unit})</option>)}</select></Field><Field label="كمية الزيادة"><input aria-label="كمية أمر التغيير" value={coQty} onChange={event => setCoQty(event.target.value)} inputMode="decimal" className={inputCls} /></Field>{(() => { const item = boqItems.find(row => row.projectId === coFor.id && row.id === Number(coItem) && !row.quantityChange); if (!item || !coQty.trim()) return null; try { return <p className="rounded bg-slate-100 dark:bg-slate-800 p-2 text-sm" role="status">قيمة الزيادة قبل الضريبة: <b>{fmt(quantityChangeValue(Number(coQty), item.unitPriceMinor))} {cur.symbol}</b> ({coQty} {item.unit} × {fmt(item.unitPriceMinor)} {cur.symbol})</p> } catch (error) { return <p role="alert" className="text-rose-600 text-xs">{(error as Error).message}</p> } })()}<p className="text-xs text-slate-500">زيادة فقط بسعر وحدة العقد. عند الاعتماد تُنشأ شريحة مستقلة للمستخلص دون تغيير كميات أو نسب المستخلصات السابقة؛ التخفيض الكمي يحتاج مراجعة يدوية.</p></div> : <div className="grid grid-cols-2 gap-3">
+            <Field label="نوع أمر التغيير"><select aria-label="نوع أمر التغيير" data-change-order-kind value={coKind} onChange={event => { const next = event.target.value as 'amount' | 'quantity' | 'ceiling'; setCoKind(next); if (next === 'ceiling' && !coTitle.trim()) setCoTitle('رفع السقف التعاقدي') }} className={inputCls}><option value="amount">قيمة إجمالية</option><option value="quantity">زيادة كمية بند من العقد</option>{coFor && projectContractType(coFor) === 'cost_plus' && <option value="ceiling">سقف عقد التكلفة + هامش</option>}</select></Field>
+            {coKind === 'quantity' ? <div className="space-y-2"><Field label="بند العقد الأصلي"><select aria-label="بند أمر تغيير الكمية" value={coItem} onChange={event => setCoItem(event.target.value)} className={inputCls}><option value="">اختر البند</option>{boqItems.filter(item => item.projectId === coFor.id && !item.quantityChange).map(item => <option key={item.id} value={item.id}>{item.code} — {item.descriptionAr} ({item.unit})</option>)}</select></Field><Field label="كمية الزيادة"><input aria-label="كمية أمر التغيير" value={coQty} onChange={event => setCoQty(event.target.value)} inputMode="decimal" className={inputCls} /></Field>{(() => { const item = boqItems.find(row => row.projectId === coFor.id && row.id === Number(coItem) && !row.quantityChange); if (!item || !coQty.trim()) return null; try { return <p className="rounded bg-slate-100 dark:bg-slate-800 p-2 text-sm" role="status">قيمة الزيادة قبل الضريبة: <b>{fmt(quantityChangeValue(Number(coQty), item.unitPriceMinor))} {cur.symbol}</b> ({coQty} {item.unit} × {fmt(item.unitPriceMinor)} {cur.symbol})</p> } catch (error) { return <p role="alert" className="text-rose-600 text-xs">{(error as Error).message}</p> } })()}<p className="text-xs text-slate-500">زيادة فقط بسعر وحدة العقد. عند الاعتماد تُنشأ شريحة مستقلة للمستخلص دون تغيير كميات أو نسب المستخلصات السابقة؛ التخفيض الكمي يحتاج مراجعة يدوية.</p></div> : coKind === 'ceiling' ? <div className="space-y-2" data-co-ceiling-fields>
+              <div className="text-[12px] text-slate-500 bg-violet-500/5 rounded-xl p-3">أمر السقف لعقد تكلفة + هامش: مبلغه <b>صفر</b> (قيمة العقد التقديرية لا تتغير)؛ يُطبَّق السقف الجديد على المشروع عند <b>الاعتماد</b> فقط بشرط ألا يهبط تحت المستخلصات والفواتير التراكمية — <b>لا قيد</b>، والسقف القديم يُثبت في الأمر.</div>
+              <div className="text-[12px] text-slate-600 dark:text-slate-300" data-co-ceiling-current>السقف الحالي: <b>{coFor.costPlusCeilingMinor ? fmt(coFor.costPlusCeilingMinor) : 'بلا سقف'}</b> · المستخلصات التراكمية: <b>{fmt(projectExtracts.filter(e => e.projectId === coFor.id).reduce((a, e) => a + e.totals.grossMinor, 0))}</b> {cur.symbol}</div>
+              <Field label={`السقف الجديد (صافي بلا ضريبة، ${cur.symbol})`} hint={`السقف الحالي: ${coFor.costPlusCeilingMinor ? fmt(coFor.costPlusCeilingMinor) : 'بلا سقف'} · المستخلصات التراكمية: ${fmt(projectExtracts.filter(e => e.projectId === coFor.id).reduce((a, e) => a + e.totals.grossMinor, 0))}`}><input aria-label="السقف الجديد" data-co-ceiling-input value={coCeiling} onChange={e => setCoCeiling(e.target.value)} inputMode="decimal" className={inputCls} /></Field>
+            </div> : <div className="grid grid-cols-2 gap-3">
               <Field label={`القيمة (${cur.symbol})`}><input value={coAmount} onChange={(e) => setCoAmount(e.target.value)} inputMode="decimal" className={inputCls} /></Field>
               <Field label="الاتجاه">
                 <div className="flex gap-2">
@@ -1708,7 +2061,7 @@ export function ProjectsPage() {
                 <div className="text-[11px] font-bold text-slate-400">أوامر التغيير السابقة</div>
                 {changeOrders.filter((o) => o.projectId === coFor.id).map((o) => (
                   <div key={o.id} className="flex items-center justify-between text-[12px] bg-slate-50 dark:bg-slate-800/50 rounded-lg px-3 py-2">
-                    <span><b>{o.number}</b> — {o.titleAr} ({o.amountMinor >= 0 ? '+' : '−'}{fmt(Math.abs(o.amountMinor))}) · {o.date}{o.quantityChange && ` · زيادة ${o.quantityChange.qty} ${o.quantityChange.unit}`}</span>
+                    <span data-change-order-row={o.ceilingChange ? 'ceiling' : o.quantityChange ? 'quantity' : 'amount'}><b>{o.number}</b> — {o.titleAr} ({o.ceilingChange ? `سقف: من ${o.ceilingChange.fromMinor != null ? fmt(o.ceilingChange.fromMinor) : 'بلا سقف'} إلى ${fmt(o.ceilingChange.toMinor)}` : `${o.amountMinor >= 0 ? '+' : '−'}${fmt(Math.abs(o.amountMinor))}`}) · {o.date}{o.quantityChange && ` · زيادة ${o.quantityChange.qty} ${o.quantityChange.unit}`}</span>
                     {o.status === 'draft' ? (
                       <span className="flex gap-1">
                         <button onClick={() => void decideChangeOrder(o.id, 'approved')} className="text-emerald-600 font-bold hover:underline">اعتماد</button>
@@ -1716,8 +2069,8 @@ export function ProjectsPage() {
                       </span>
                     ) : o.status === 'approved' ? (
                       <span className="flex gap-2 items-center">
-                        <span className="font-bold text-emerald-600">✅ معتمد</span>
-                        <button onClick={() => void decideChangeOrder(o.id, 'invoiced')} title="عُدّ ضمن مستخلص صادر" className="text-sky-600 font-bold hover:underline">تعليم كمُستخلَص</button>
+                        <span className="font-bold text-emerald-600">✅ معتمد{o.ceilingChange ? ' — السقف الجديد مُطبَّق' : ''}</span>
+                        {!o.ceilingChange && <button onClick={() => void decideChangeOrder(o.id, 'invoiced')} title="عُدّ ضمن مستخلص صادر" className="text-sky-600 font-bold hover:underline">تعليم كمُستخلَص</button>}
                       </span>
                     ) : (
                       <span className={`font-bold ${o.status === 'invoiced' ? 'text-sky-600' : 'text-rose-500'}`}>{CHANGE_ORDER_STATUS_LABELS[o.status].icon} {CHANGE_ORDER_STATUS_LABELS[o.status].nameAr}</span>
@@ -1727,11 +2080,13 @@ export function ProjectsPage() {
               </div>
             )}
             <DocOutcome>الأثر: <b>لا قيد</b> عند إنشاء أمر التغيير أو اعتماده — يعدّل قيمة العقد ونسب الإنجاز فقط؛ القيد يتولد في المستخلص التالي (<b>4107</b> إيراداً و<b>1104</b> ذمةً و<b>1105</b> محتجزاً).</DocOutcome>
-            <Btn onClick={() => void saveChangeOrder()} className="w-full" disabled={!coTitle.trim() || (coKind === 'amount' ? !coAmount : !coItem || !coQty)}>إنشاء أمر التغيير (مسودة)</Btn>
+            <Btn onClick={() => void saveChangeOrder()} className="w-full" disabled={!coTitle.trim() || (coKind === 'amount' ? !coAmount : coKind === 'ceiling' ? !coCeiling.trim() : !coItem || !coQty)}>{coKind === 'ceiling' ? 'إنشاء أمر السقف (مسودة)' : 'إنشاء أمر التغيير (مسودة)'}</Btn>
           </div>
         )}
       </Modal>
 
+      {fsFor && <FinalSettlementModal projectId={fsFor.id} onClose={() => setFsFor(null)} />}
+      {reopenFor && <FinalExtractReopenModal projectId={reopenFor.id} onClose={() => setReopenFor(null)} />}
       <Modal open={!!releaseFor} onClose={() => { if (!releasePending.current) setReleaseFor(null) }} title={releaseFor ? `الإفراج عن محتجزات ${releaseFor.nameAr}` : ''} subtitle="تحصيل المحتجز وتغيير حالة المشروع — راجع الاستحقاق قبل التحصيل">
         {releaseFor && (
           <div className="space-y-4">
@@ -1780,7 +2135,7 @@ export function ProjectsPage() {
                   {viewExtract.isFinal && <span className="text-[11px] px-2 py-0.5 rounded-full bg-rose-500/10 text-rose-600 font-bold">ختامي</span>}
                   {viewExtract.editedAt && <span className="text-[11px] px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-600 font-bold" title={viewExtract.lastEditReason}>عُدّل: {viewExtract.editedAt.slice(0, 10)}</span>}
                   {(viewExtract.refundedMinor ?? 0) > 0 && <span className="text-[11px] px-2 py-0.5 rounded-full bg-amber-500/10 text-amber-600 font-bold">إشعار دائن {fmt(viewExtract.refundedMinor ?? 0)}</span>}
-                  <span className="text-[11px] px-2 py-0.5 rounded-full bg-slate-500/10 text-slate-500 font-bold">{viewExtract.lines?.length ? `${viewExtract.lines.length} بنود BOQ` : 'مبلغ إجمالي'}</span>
+                  <span className="text-[11px] px-2 py-0.5 rounded-full bg-slate-500/10 text-slate-500 font-bold">{viewExtract.costPlus ? 'تكلفة + هامش' : viewExtract.lines?.length ? `${viewExtract.lines.length} بنود BOQ` : 'مبلغ إجمالي'}</span>
                 </div>
               </div>
 
@@ -1806,7 +2161,7 @@ export function ProjectsPage() {
               {viewExtract.refunds?.length ? (
                 <div className="rounded-xl border border-amber-500/30 bg-amber-500/5 p-3 text-[12px]">
                   <b className="text-amber-700 dark:text-amber-300">إشعارات دائنة على المستخلص:</b>
-                  {viewExtract.refunds.map((r, i) => <div key={i} className="flex justify-between px-1 py-1"><span>{r.date.slice(0, 10)} — {r.reason}</span><b>{fmt(r.amountMinor)} {r.mode === 'cash' ? 'نقدي' : 'على العميل'}</b></div>)}
+                  {viewExtract.refunds.map((r, i) => <div key={i} className="flex justify-between px-1 py-1"><span>{r.date.slice(0, 10)} — {r.reason}{r.evidence?.taxNoticeReference ? ` · إشعار ${r.evidence.taxNoticeReference}` : ''}{r.evidence?.settlementReference && r.mode === 'cash' ? ` · تسوية ${r.evidence.settlementReference}` : ''}</span><b>{fmt(r.amountMinor)} {r.mode === 'cash' ? 'نقدي' : 'على العميل'}</b></div>)}
                 </div>
               ) : null}
 
@@ -1847,6 +2202,7 @@ export function ProjectsPage() {
             hasRetentionRelease={retentionReleases.some(row => row.projectId === refundingExtract.projectId)}
             hasDocumentationInvoice={sales.some(row => row.projectId === refundingExtract.projectId && row.projectBilling === 'documentation' && (!Array.isArray(row.extractIds) || row.extractIds.length !== 1 || row.extractIds[0] === refundingExtract.id))}
             currencySymbol={cur.symbol}
+            requireCreditNoteEvidence={setup.countryCode === 'SA'}
             fmt={fmt}
             terminalOriginal={(() => { const x = paymentTerminalTransactions.find((row) => row.kind === 'charge' && row.documentType === 'project_extract' && row.documentId === String(refundingExtract.id)); return x ? { transactionId: x.id, terminalName: paymentTerminals.find((t) => t.id === x.terminalId)?.nameAr ?? x.terminalId } : undefined })()}
             onSubmit={(a) => { void (async () => {
@@ -1917,6 +2273,7 @@ export function ProjectExpensesPage() {
   const {
     projects,
     projectCosts,
+    projectExtracts,
     suppliers,
     custodyFiles,
     treasuries,
@@ -1987,7 +2344,7 @@ export function ProjectExpensesPage() {
       const lines = htmlTableHtml({ headers: ['#', 'البند', 'التصنيف', 'الكمية × السعر', 'الضريبة', 'الصافي', 'الضريبة', 'الإجمالي'], rows: (cost.lines ?? []).map((line, index) => [index + 1, line.description, line.categoryNameAr ?? COST_KIND_LABELS[line.kind]?.nameAr ?? line.kind, `${line.qty} × ${money(line.unitPriceMinor)}`, line.taxMode === 'inclusive' ? `شامل (${line.vatPercent}٪)` : line.taxMode === 'exclusive' ? `غير شامل (+${line.vatPercent}٪)` : 'بدون ضريبة', money(line.netMinor), money(line.vatMinor), money(line.grossMinor)]) })
       const ledger = entry ? htmlTableHtml({ headers: ['الحساب', 'مدين', 'دائن'], rows: entry.lines.map(line => [`${line.accountCode} — ${ACCOUNT_NAMES[line.accountCode] ?? ''}`, line.debit ? money(line.debit) : '—', line.credit ? money(line.credit) : '—']) }) : '<p>القيد المرتبط غير متاح؛ راجع السجل.</p>'
       const bodyHtml = `${info}<h2>بنود المصروف</h2>${cost.lines?.length ? lines : '<p>لا توجد تفاصيل بنود محفوظة لهذا السجل.</p>'}<h2>${entry ? `القيد ${escHtml(String(entry.entryNumber))} — ${escHtml(entry.description)}` : 'القيد المحاسبي'}</h2>${ledger}`
-      return renderReportShell({ title: `مستند مصروف مشروع ${cost.expenseNumber ?? `#${cost.id}`}`, subtitle: 'تفاصيل المستند والأثر المحاسبي', companyName: app.setup.shopName || 'المنشأة', logoDataUrl: app.receipt.logoDataUrl, bodyHtml, settings: app.reportPrint })
+      return renderReportShell({ settingsId: 'project-expense-document', title: `مستند مصروف مشروع ${cost.expenseNumber ?? `#${cost.id}`}`, subtitle: 'تفاصيل المستند والأثر المحاسبي', companyName: app.setup.shopName || 'المنشأة', logoDataUrl: app.receipt.logoDataUrl, bodyHtml, settings: app.reportPrint })
     }
     try { openPrintPreview({ html: build(), rebuild: build, wide: true, title: 'معاينة مصروف المشروع قبل الطباعة' }) } catch (error) { toast.show(error instanceof Error ? error.message : 'تعذرت معاينة المستند', 'error') }
   }
@@ -2124,6 +2481,23 @@ export function ProjectExpensesPage() {
                       >
                         <Eye size={15} />
                       </button>
+                      {/* البند 2: علم «غير قابل للفوترة» يظهر لبنود مشروع «تكلفة + هامش» فقط — يستبعد من الفوترة لا من 5110 */}
+                      {prj && projectContractType(prj) === 'cost_plus' && (() => {
+                        const locked = projectExtracts.some((e) => e.costPlus?.costIds.includes(c.id))
+                        return (
+                          <button
+                            type="button"
+                            aria-pressed={c.nonBillable === true}
+                            disabled={locked}
+                            data-project-expense-non-billable={c.id}
+                            title={locked ? 'البند دخل في مستخلص صادر — لا يُغيَّر' : c.nonBillable ? 'اجعله قابلاً للفوترة في مستخلص التكلفة + هامش' : 'وسم «غير قابل للفوترة» — يُستبعد من مستخلص التكلفة + هامش وتبقى تكلفته في 5110'}
+                            onClick={() => { try { useDataStore.getState().setProjectCostNonBillable(c.id, c.nonBillable !== true) } catch (error) { toast.show((error as Error).message, 'error') } }}
+                            className={`ml-1 px-1.5 py-0.5 rounded-lg border text-[10.5px] font-bold disabled:opacity-50 ${c.nonBillable ? 'bg-rose-500/10 border-rose-500/40 text-rose-700' : 'bg-emerald-500/10 border-emerald-500/40 text-emerald-700'}`}
+                          >
+                            {c.nonBillable ? 'غير قابل للفوترة' : 'قابل للفوترة'}
+                          </button>
+                        )
+                      })()}
                     </td>
                   </tr>
                 )
@@ -2277,7 +2651,7 @@ export function ProjectExtractsPage() {
   const [modalOpen, setModalOpen] = useState(false)
   const [editingExtractId, setEditingExtractId] = useState<number | null>(null)
   const [selectedProjectId, setSelectedProjectId] = useState<string>('')
-  const [exMode, setExMode] = useState<'lines' | 'gross'>('lines')
+  const [exMode, setExMode] = useState<'lines' | 'gross' | 'cost_plus'>('lines')
   const [exLines, setExLines] = useState<Record<number, string>>({})
   const [lineEntryKind, setLineEntryKind] = useState<'quantity' | 'percent'>('quantity')
   const [quantityMode, setQuantityMode] = useState<QuantityEntryMode>('cumulative')
@@ -2340,11 +2714,32 @@ export function ProjectExtractsPage() {
   const selectProjectForNewExtract = (projIdStr: string) => {
     setFromSurveyDraft(false)
     setSelectedProjectId(projIdStr)
-    setLineEntryKind('quantity'); setQuantityMode('cumulative'); setQuantityValues({}); setAcceptEstimatedPrior(false); setConfirmedFinalSignature('')
+    setAcceptEstimatedPrior(false); setConfirmedFinalSignature('')
     const projId = Number(projIdStr)
+    const project = projects.find((p) => p.id === projId) ?? null
+    // المسار العملي: المقطوعي بالنسب، والقياسي بالكميات التراكمية — والمستخلص الآجل لعميل مرتبط وإلا نقدي
+    const kind: 'quantity' | 'percent' = project && projectContractType(project) === 'lump_sum' ? 'percent' : 'quantity'
+    setLineEntryKind(kind); setQuantityMode('cumulative'); setQuantityValues({})
+    setExPayment(project?.clientId != null ? 'credit' : 'cash')
     const pBoq = boqItems.filter((b) => b.projectId === projId)
     const pExtracts = projectExtracts.filter((e) => e.projectId === projId)
-    setExMode(pBoq.length > 0 ? 'lines' : 'gross')
+    // البند 2: عقد التكلفة + هامش يُستخلص من التكاليف المؤهلة — لا بنود ولا مبلغ
+    setExMode(project && projectContractType(project) === 'cost_plus' ? 'cost_plus' : pBoq.length > 0 ? 'lines' : 'gross')
+    // من الحصر مباشرة: كميات الحصر المحفوظة الزائدة عن المستخلَص تُحمَّل جاهزة للمراجعة — بلا مسودة ولا تبديل
+    const survey = projectSurveys.find((row) => row.projectId === projId)
+    if (survey && kind === 'quantity') {
+      const qInit: QuantityDraft = {}
+      for (const line of survey.lines) {
+        const item = pBoq.find((b) => b.id === line.boqItemId)
+        if (!item) continue
+        let previousQty = 0
+        try { previousQty = quantityExtractBasis(item, pExtracts).previousQty } catch { continue }
+        if (line.cumulativeQty > previousQty) qInit[item.id] = String(line.cumulativeQty)
+      }
+      setQuantityValues(qInit)
+    }
+    setExFinal(!!survey?.isFinal)
+    setExDesc(`مستخلص رقم #${pExtracts.length + 1} — ${project?.nameAr ?? ''}`)
     // جميع النسب الافتراضية = 0% في المستخلص الأول، أو تساوي النسبة السابقة في المستخلص الثاني وما بعده (بحيث تكون شريحة الفاتورة 0% إلا للبنود التي يعدلها المستخدم)
     const initMap: Record<number, string> = {}
     for (const b of pBoq) {
@@ -2365,16 +2760,17 @@ export function ProjectExtractsPage() {
     setExDesc('')
     setExRecovery('')
     setExVat(vatEnabled)
-    setExPayment('credit')
     setExTreasury(getEffectiveActiveBranch(useRawDataStore.getState())?.treasuryCode ?? '1101')
     const active = projects.filter((p) => p.status === 'active')
     const initialProjId = preselectProjectId ?? (filterProjectId ? Number(filterProjectId) : active[0]?.id ?? 0)
     if (initialProjId) {
       selectProjectForNewExtract(String(initialProjId))
     } else {
+      // مراجعة 1.0.74 (ج): بلا مشروع تُعاد كل حالة المحرر إلى بداية محايدة — لا تُورَّث من فتح سابق
       setSelectedProjectId('')
-      setExLines({})
-      setExGross('')
+      setExLines({}); setExGross(''); setQuantityValues({})
+      setExMode('gross'); setLineEntryKind('quantity'); setQuantityMode('cumulative')
+      setExPayment('cash'); setAcceptEstimatedPrior(false); setConfirmedFinalSignature('')
     }
     setModalOpen(true)
   }
@@ -2408,7 +2804,7 @@ export function ProjectExtractsPage() {
     const pBoq = boqItems.filter((b) => b.projectId === ex.projectId)
     const pExtracts = projectExtracts.filter((e) => e.projectId === ex.projectId && e.id < ex.id)
     const hasLines = !!(ex.lines && ex.lines.length > 0)
-    setExMode(hasLines ? 'lines' : 'gross')
+    setExMode(ex.costPlus ? 'cost_plus' : hasLines ? 'lines' : 'gross')
     const initMap: Record<number, string> = {}
     for (const b of pBoq) {
       const existingLine = ex.lines?.find((x) => x.boqItemId === b.id)
@@ -2452,8 +2848,30 @@ export function ProjectExtractsPage() {
     return { rows, grossMinor }
   }, [projectBoqWithPrev, exLines])
 
-  const qtyPreview = quantityDraftPreview(projectBoqWithPrev, priorExtracts, quantityValues, quantityMode, acceptEstimatedPrior)
-  const effectiveGrossMinor = exMode === 'lines' ? (lineEntryKind === 'quantity' ? qtyPreview.grossMinor : linesPreview.grossMinor) : toMinor(exGross || '0', cur.decimals)
+  const exTolerance = selectedProject ? projectQuantityTolerancePercent(selectedProject) : 0
+  const qtyPreview = quantityDraftPreview(projectBoqWithPrev, priorExtracts, quantityValues, quantityMode, acceptEstimatedPrior, exTolerance)
+  /** البنود التي تجاوزت سقف الكمية (كمية العقد × (1 + الهامش)) — تُعرض مع أمر تغيير جاهز بخطوة واحدة. */
+  const quantityExcessRows = useMemo((): QuantityExcessRow[] => {
+    if (!selectedProject || exMode !== 'lines' || lineEntryKind !== 'quantity') return []
+    const rows: QuantityExcessRow[] = []
+    for (const item of projectBoqWithPrev) {
+      const raw = quantityValues[item.id]?.trim()
+      if (!raw || !Number.isFinite(Number(raw))) continue
+      let previousQty = 0
+      try { previousQty = quantityExtractBasis(item, priorExtracts).previousQty } catch { continue }
+      const entered = normalizeMovementQty(Number(raw), true)
+      const cumulativeMilli = Math.round(entered * 1000) + (quantityMode === 'current' ? Math.round(previousQty * 1000) : 0)
+      const ceilingMilli = quantityCeilingMilli(item.qty, exTolerance)
+      if (cumulativeMilli > ceilingMilli) {
+        // مراجعة 1.0.74 (أ): الأمر يغطي كامل الزائد عن كمية العقد — الهامش يحدد «متى» يلزم الأمر لا «كم» يغطي
+        const excessQty = (cumulativeMilli - Math.round(item.qty * 1000)) / 1000
+        rows.push({ item, excessQty, excessMinor: quantityChangeValue(excessQty, item.unitPriceMinor) })
+      }
+    }
+    return rows
+  }, [selectedProject, exMode, lineEntryKind, projectBoqWithPrev, priorExtracts, quantityValues, quantityMode, exTolerance])
+  const exCostPlus = useCostPlusPreview(selectedProject && exMode === 'cost_plus' ? selectedProject.id : null, exDate || todayLocalIso(), editingExtract && exMode === 'cost_plus' ? editingExtract.id : null)
+  const effectiveGrossMinor = exMode === 'cost_plus' ? Math.max(0, exCostPlus.breakdown?.currentMinor ?? 0) : exMode === 'lines' ? (lineEntryKind === 'quantity' ? qtyPreview.grossMinor : linesPreview.grossMinor) : toMinor(exGross || '0', cur.decimals)
   const finalSignature = JSON.stringify({ basis: selectedProject ? projectExtractFingerprint({ activeBranchId, projects, boqItems, projectExtracts, projectSurveys, projectCloseouts, projectExtractDrafts, clientAdvances, changeOrders }, selectedProject.id) : null, selectedProjectId, exMode, lineEntryKind, quantityMode, quantityValues, acceptEstimatedPrior, exLines, exGross, exDate, exVat, vatPercent: setup.vatPercent, exPayment, exTreasury, exTerminal, exRecovery, exFinal })
   const retentionMinor = selectedProject ? Math.round((effectiveGrossMinor * selectedProject.retentionPercent) / 100) : 0
   const vatMinor = exVat ? Math.round((effectiveGrossMinor * setup.vatPercent) / 100) : 0
@@ -2473,6 +2891,7 @@ export function ProjectExtractsPage() {
     extractSubmitPending.current = true
     try {
       if (exFinal && confirmedFinalSignature !== finalSignature) throw new Error('راجع الحصر الختامي وأكد عدم إصدار مستخلص لاحق')
+      if (exMode === 'cost_plus' && (exCostPlus.breakdown?.currentMinor ?? 0) <= 0) throw new Error('لا تكاليف مؤهلة جديدة — لا يُصدر مستخلص بقيمة صفر؛ أضف تكاليف أو راجع علم «غير قابل للفوترة» أو التاريخ')
       if (exMode === 'lines' && lineEntryKind === 'quantity' && qtyPreview.error) throw new Error(qtyPreview.error)
       const linesInput =
         exMode === 'lines' && lineEntryKind === 'percent'
@@ -2486,6 +2905,7 @@ export function ProjectExtractsPage() {
           grossMinor: exMode === 'gross' ? toMinor(exGross, cur.decimals) : undefined,
           extractLines: linesInput,
           extractQtyLines: exMode === 'lines' && lineEntryKind === 'quantity' ? qtyPreview.inputs : undefined,
+          costPlus: exMode === 'cost_plus' ? true : undefined,
           acceptEstimatedPrior,
           vatPercent: exVat ? setup.vatPercent : 0,
           payment: exPayment,
@@ -2508,6 +2928,7 @@ export function ProjectExtractsPage() {
           grossMinor: exMode === 'gross' ? toMinor(exGross, cur.decimals) : undefined,
           extractLines: linesInput,
           extractQtyLines: exMode === 'lines' && lineEntryKind === 'quantity' ? qtyPreview.inputs : undefined,
+          costPlus: exMode === 'cost_plus' ? true : undefined,
           acceptEstimatedPrior,
           vatPercent: exVat ? setup.vatPercent : 0,
           payment: exPayment,
@@ -2649,7 +3070,9 @@ export function ProjectExtractsPage() {
                     <td className="px-3 py-2.5 font-bold">{prj ? `${prj.code} — ${prj.nameAr}` : `#${ex.projectId}`}</td>
                     <td className="px-3 py-2.5">{prj?.clientName || '—'}</td>
                     <td className="px-3 py-2.5 text-[12px]">
-                      {ex.lines?.length ? (
+                      {ex.costPlus ? (
+                        <span className="px-2 py-0.5 rounded-lg bg-orange-500/10 text-orange-700 dark:text-orange-300 font-bold" data-extract-list-cost-plus>{ex.costPlus.categories.filter((row) => row.eligibleMinor !== 0).length} فئات تكلفة + هامش</span>
+                      ) : ex.lines?.length ? (
                         <span className="px-2 py-0.5 rounded-lg bg-orange-500/10 text-orange-700 dark:text-orange-300 font-bold">
                           {ex.lines.length} بنود BOQ
                         </span>
@@ -2798,11 +3221,19 @@ export function ProjectExtractsPage() {
                     العميل: <b>{selectedProject.clientName || '—'}</b> · محتجز الضمان: <b>{selectedProject.retentionPercent}٪</b>
                   </span>
                 </div>
+                {exMode === 'cost_plus' && exCostPlus.breakdown ? (
+                  <div className="grid grid-cols-3 gap-2 text-center text-[12px]" data-extract-cost-plus-banner>
+                    <div className="rounded-lg bg-white dark:bg-slate-900 p-2"><span className="text-slate-400 block text-[10px]">السقف التعاقدي (صافي)</span><b>{exCostPlus.breakdown.capMinor != null ? `${fmt(exCostPlus.breakdown.capMinor)} ${cur.symbol}` : 'بلا سقف'}</b></div>
+                    <div className="rounded-lg bg-white dark:bg-slate-900 p-2"><span className="text-slate-400 block text-[10px]">المستحق التراكمي بعد السقف</span><b className="text-emerald-600">{fmt(exCostPlus.breakdown.cappedBillableMinor)} {cur.symbol}</b></div>
+                    <div className="rounded-lg bg-white dark:bg-slate-900 p-2"><span className="text-slate-400 block text-[10px]">قيمة العقد التقديرية</span><b>{fmt(effective)} {cur.symbol}</b></div>
+                  </div>
+                ) : (
                 <div className="grid grid-cols-3 gap-2 text-center text-[12px]">
                   <div className="rounded-lg bg-white dark:bg-slate-900 p-2"><span className="text-slate-400 block text-[10px]">قيمة العقد الفعلية</span><b>{fmt(effective)} {cur.symbol}</b></div>
                   <div className="rounded-lg bg-white dark:bg-slate-900 p-2"><span className="text-slate-400 block text-[10px]">مفوتر في مستخلصات سابقة</span><b className="text-emerald-600">{fmt(claimed)} {cur.symbol}</b></div>
                   <div className="rounded-lg bg-white dark:bg-slate-900 p-2"><span className="text-slate-400 block text-[10px]">المتبقي من سقف العقد</span><b className="text-orange-600">{fmt(remaining)} {cur.symbol}</b></div>
                 </div>
+                )}
               </div>
             )
           })()}
@@ -2811,7 +3242,7 @@ export function ProjectExtractsPage() {
             <>
               <DocSectionHead
                 step="٢"
-                title="بنود المشروع في فاتورة المستخلص (جدول الكميات BOQ)"
+                title={exMode === 'cost_plus' ? 'تكاليف المشروع المؤهلة في هذا المستخلص (تكلفة + هامش)' : 'بنود المشروع في فاتورة المستخلص (جدول الكميات BOQ)'}
                 hint={
                   isSecondOrLaterExtract
                     ? 'النسبة السابقة معروضة أمام كل بند وبجانبها مربع النسبة التراكمية الجديدة — لا يُفوتر إلا الفرق الموجب'
@@ -2820,8 +3251,22 @@ export function ProjectExtractsPage() {
               />
 
               {projectBoqWithPrev.length > 0 && exMode === 'lines' && <div className="flex gap-2"><button type="button" aria-pressed={lineEntryKind === 'quantity'} onClick={() => setLineEntryKind('quantity')} className="rounded border p-2 text-xs">إدخال بالكميات</button><button type="button" aria-pressed={lineEntryKind === 'percent'} disabled={!!editingExtract?.lines?.some(line => line.newExecutedQty != null)} onClick={() => setLineEntryKind('percent')} className="rounded border p-2 text-xs">إدخال بالنسبة</button></div>}
-              {projectBoqWithPrev.length > 0 && exMode === 'lines' && lineEntryKind === 'quantity' ? (
-                <ExtractQuantityEditor project={selectedProject} items={projectBoqWithPrev} history={priorExtracts} values={quantityValues} setValues={setQuantityValues} mode={quantityMode} setMode={setQuantityMode} acceptEstimatedPrior={acceptEstimatedPrior} setAcceptEstimatedPrior={setAcceptEstimatedPrior} fmt={fmt} currency={cur.symbol} />
+              {exMode === 'cost_plus' ? (
+                <CostPlusExtractPanel preview={exCostPlus} fmt={fmt} currencySymbol={cur.symbol} />
+              ) : projectBoqWithPrev.length > 0 && exMode === 'lines' && lineEntryKind === 'quantity' ? (
+                <>
+                <ExtractQuantityEditor project={selectedProject} items={projectBoqWithPrev} history={priorExtracts} values={quantityValues} setValues={setQuantityValues} mode={quantityMode} setMode={setQuantityMode} acceptEstimatedPrior={acceptEstimatedPrior} setAcceptEstimatedPrior={setAcceptEstimatedPrior} fmt={fmt} currency={cur.symbol} tolerancePercent={exTolerance} />
+                <QuantityExcessPanel projectId={selectedProject.id} rows={quantityExcessRows} tolerancePercent={exTolerance} date={exDate} fmt={fmt} notify={toast.show} onCreated={(_, slice, row) => {
+                  // البند الأصلي يُستكمل إلى كمية عقده والشريحة الجديدة تأخذ الزائد — بصيغة نمط الإدخال الحالي
+                  setQuantityValues((prev) => {
+                    let previousQty = 0
+                    try { previousQty = quantityExtractBasis(row.item, priorExtracts).previousQty } catch { previousQty = 0 }
+                    const next: QuantityDraft = { ...prev, [row.item.id]: quantityMode === 'current' ? String(Math.max(0, Math.round((row.item.qty - previousQty) * 1000) / 1000)) : String(row.item.qty) }
+                    if (slice) next[slice.id] = String(row.excessQty)
+                    return next
+                  })
+                }} />
+                </>
               ) : projectBoqWithPrev.length > 0 && exMode === 'lines' ? (
                 <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-700">
                   <table className="w-full text-[12px]" data-extract-boq-table>
@@ -2913,7 +3358,23 @@ export function ProjectExtractsPage() {
                 {getAdvanceBalance(selectedProject.id) + (editingExtract?.advanceRecoveryMinor ?? 0) > 0 && (
                   <Field
                     label={`استرداد من الدفعة المقدمة (${cur.symbol})`}
-                    hint={`رصيد الدفعة المقدمة: ${fmt(getAdvanceBalance(selectedProject.id) + (editingExtract?.advanceRecoveryMinor ?? 0))}`}
+                    hint={`رصيد الدفعة المقدمة: ${fmt(getAdvanceBalance(selectedProject.id) + (editingExtract?.advanceRecoveryMinor ?? 0))}${(() => {
+                      // معاينة الحصة الضريبية للاسترداد: تُطفئ 2109 بالصافي وتُقيَّد 2102 مديناً بالحصة — لا تُحتسب الضريبة مرتين
+                      const amount = exRecovery ? toMinor(exRecovery, cur.decimals) : 0
+                      const editingAllocations = editingExtract?.advanceAllocations ?? []
+                      if (!amount) return ''
+                      try {
+                        // عند التعديل: تُستبعد حصة هذا المستخلص من المسترد لأنها ستُعاد احتسابها
+                        const basis = clientAdvances.filter(advance => advance.projectId === selectedProject.id).map(advance => {
+                          const own = editingAllocations.filter(row => row.advanceId === advance.id)
+                          if (!own.length) return advance
+                          return { ...advance, recoveredMinor: advance.recoveredMinor - own.reduce((sum, row) => sum + row.amountMinor, 0), recoveredVatMinor: (advance.recoveredVatMinor ?? 0) - own.reduce((sum, row) => sum + (row.vatMinor ?? 0), 0) }
+                        })
+                        const preview = allocateProjectAdvance(selectedProject.id, basis, amount)
+                        if (preview.recoveredVatMinor > 0) return ` · منها ضريبة تُعكس على 2102: ${fmt(preview.recoveredVatMinor)}`
+                      } catch { /* الرصيد غير كافٍ — يُرفض عند الحفظ برسالة واضحة */ }
+                      return ''
+                    })()}`}
                   >
                     <input value={exRecovery} onChange={(e) => setExRecovery(e.target.value)} inputMode="decimal" className={inputCls} dir="ltr" placeholder="0" />
                   </Field>
@@ -2981,6 +3442,34 @@ export function ProjectExtractsPage() {
                 <div className="rounded-xl bg-orange-500/10 p-3"><div className="text-[11px] text-slate-500">الصافي المستحق</div><div className="font-black text-orange-600" data-extract-view-due>{fmt(viewingExtract.totals.dueMinor)}</div></div>
               </div>
 
+              {viewingExtract.costPlus && (
+                <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-700" data-extract-view-cost-plus>
+                  <table className="w-full text-[12px]">
+                    <thead className="bg-orange-500/10 text-orange-800 dark:text-orange-200">
+                      <tr>{['الفئة', 'بنود مؤهلة', 'التكلفة المؤهلة', 'الهامش ٪', 'قيمة الهامش', 'المستحق'].map((h) => <th key={h} className="px-3 py-2 text-right font-bold">{h}</th>)}</tr>
+                    </thead>
+                    <tbody>
+                      {viewingExtract.costPlus.categories.map((row) => (
+                        <tr key={row.kind} className="border-t border-slate-100 dark:border-slate-800">
+                          <td className="px-3 py-2 font-bold">{row.label}</td>
+                          <td className="px-3 py-2 text-center tabular-nums">{row.costsCount}</td>
+                          <td className="px-3 py-2 text-left tabular-nums">{fmt(row.eligibleMinor)}</td>
+                          <td className="px-3 py-2 text-center tabular-nums">{row.marginPercent}٪</td>
+                          <td className="px-3 py-2 text-left tabular-nums">{fmt(row.markupMinor)}</td>
+                          <td className="px-3 py-2 text-left font-bold tabular-nums">{fmt(row.billableMinor)}</td>
+                        </tr>
+                      ))}
+                      <tr className="border-t border-slate-200 bg-slate-50 dark:bg-slate-800/40 font-bold">
+                        <td className="px-3 py-2" colSpan={2}>تراكمي حتى {viewingExtract.costPlus.asOfDate} · السابق {fmt(viewingExtract.costPlus.priorClaimedMinor)}{viewingExtract.costPlus.capMinor != null ? ` · سقف ${fmt(viewingExtract.costPlus.capMinor)}` : ''}</td>
+                        <td className="px-3 py-2 text-left tabular-nums">{fmt(viewingExtract.costPlus.eligibleMinor)}</td>
+                        <td className="px-3 py-2" />
+                        <td className="px-3 py-2 text-left tabular-nums">{fmt(viewingExtract.costPlus.markupMinor)}</td>
+                        <td className="px-3 py-2 text-left tabular-nums text-emerald-600">{fmt(viewingExtract.totals.grossMinor)}</td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+              )}
               {viewingExtract.lines && viewingExtract.lines.length > 0 && (
                 <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-700" data-extract-view-lines>
                   <table className="w-full text-[12px]">
@@ -3030,6 +3519,9 @@ export function ProjectExtractsPage() {
                 <Btn onClick={() => printClientInvoice(viewingExtract)} data-extract-client-invoice-print>
                   <FileText size={14} /> طباعة فاتورة للعميل
                 </Btn>
+                <Btn variant="ghost" onClick={() => { openSalesInvoiceWindow(undefined, { projectId: viewingExtract.projectId, projectBilling: 'documentation', docExtractIds: [viewingExtract.id], notes: `أعمال مستخلص ${viewingExtract.extractNumber}` }); toast.show('فُتحت فاتورة ضريبية (توثيق) مرتبطة بالمستخلص — أضف سطراً بالمبلغ واحفظ') }} data-extract-tax-invoice title="فاتورة ضريبية (توثيق) للمستخلص: مستند ضريبي لمبالغ سبق ترحيلها — بلا تكرار إيراد">
+                  <FilePlus2 size={14} /> فاتورة ضريبية (توثيق)
+                </Btn>
                 <Btn variant="ghost" onClick={() => printExtractDoc(viewingExtract)}>
                   <Printer size={14} /> طباعة المستخلص الهندسي
                 </Btn>
@@ -3059,6 +3551,7 @@ export function ProjectExtractsPage() {
             hasRetentionRelease={retentionReleases.some(row => row.projectId === refundingExtract.projectId)}
             hasDocumentationInvoice={sales.some(row => row.projectId === refundingExtract.projectId && row.projectBilling === 'documentation' && (!Array.isArray(row.extractIds) || row.extractIds.length !== 1 || row.extractIds[0] === refundingExtract.id))}
             currencySymbol={cur.symbol}
+            requireCreditNoteEvidence={setup.countryCode === 'SA'}
             fmt={fmt}
             terminalOriginal={(() => { const x = paymentTerminalTransactions.find((row) => row.kind === 'charge' && row.documentType === 'project_extract' && row.documentId === String(refundingExtract.id)); return x ? { transactionId: x.id, terminalName: paymentTerminals.find((t) => t.id === x.terminalId)?.nameAr ?? x.terminalId } : undefined })()}
             onSubmit={(a) => { void (async () => {

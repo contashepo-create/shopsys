@@ -23,7 +23,7 @@ export function InvoiceDraftsModal({
 }: {
   open: boolean
   onClose: () => void
-  kind: 'sale' | 'purchase' | 'purchase_order' | 'quotation' | 'project'
+  kind: 'sale' | 'purchase' | 'purchase_order' | 'quotation' | 'project' | 'delivery_note'
   drafts: AdvancedInvoiceDraft[]
   currency: CurrencyConfig
   currentDraftId?: string
@@ -33,8 +33,8 @@ export function InvoiceDraftsModal({
   templatesOnly?: boolean
 }) {
   const [query, setQuery] = useState('')
-  const partyWord = kind === 'sale' ? 'العميل' : kind === 'quotation' ? 'العميل/الجهة' : kind === 'project' ? 'العميل' : 'المورد'
-  const kindWord = kind === 'sale' ? 'المبيعات' : kind === 'quotation' ? 'عروض الأسعار' : kind === 'project' ? 'المشروعات' : kind === 'purchase_order' ? 'أوامر الشراء' : 'المشتريات'
+  const partyWord = kind === 'sale' ? 'العميل' : kind === 'quotation' ? 'العميل/الجهة' : kind === 'project' ? 'العميل' : kind === 'delivery_note' ? 'العميل' : 'المورد'
+  const kindWord = kind === 'sale' ? 'المبيعات' : kind === 'quotation' ? 'عروض الأسعار' : kind === 'project' ? 'المشروعات' : kind === 'purchase_order' ? 'أوامر الشراء' : kind === 'delivery_note' ? 'سندات التسليم' : 'المشتريات'
   const rows = useMemo(() => {
     const needle = query.trim().toLowerCase()
     return drafts

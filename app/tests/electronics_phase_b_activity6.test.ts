@@ -89,16 +89,24 @@ describe('سد فجوة فورية #2 — النشاط #6 (أجهزة كهربا
     expect(() => S().scheduleDelivery({ saleId: sale.id, scheduledAt: '20-10-2026' })).toThrow()
   })
 
-  it('setDeliveryStatus ينقل الحالة ويختم completedAt تلقائياً عند done فقط', () => {
+  it('setDeliveryStatus ينقل الحالة؛ «done» بتوقيع العميل فقط ويختم completedAt تلقائياً', () => {
     const sale = makeSale()
     const job = S().scheduleDelivery({ saleId: sale.id, scheduledAt: '2026-10-20' })
     expect(S().deliveryJobs[0].completedAt).toBeFalsy()
     S().setDeliveryStatus(job.id, 'in_progress')
     expect(S().deliveryJobs[0].status).toBe('in_progress')
     expect(S().deliveryJobs[0].completedAt).toBeFalsy()
-    S().setDeliveryStatus(job.id, 'done')
+    // مراجعة ممنهجة: لا «تم التسليم» بلا توقيع — منع تجاوز قاعدة التوقيع من صفحة التقارير
+    expect(() => S().setDeliveryStatus(job.id, 'done')).toThrow(/توقيع/)
+    expect(() => S().completeDeliveryWithSignature(job.id, '  ')).toThrow(/فارغ/)
+    expect(() => S().completeDeliveryWithSignature(job.id, 'ليس توقيعاً')).toThrow(/صورة/)
+    S().completeDeliveryWithSignature(job.id, 'data:image/png;base64,iVBORw0KGgo=')
     expect(S().deliveryJobs[0].status).toBe('done')
     expect(S().deliveryJobs[0].completedAt).toBeTruthy()
+    expect(S().deliveryJobs[0].deliverySignatureDataUrl).toBe('data:image/png;base64,iVBORw0KGgo=')
+    // المهمة المُسلَّمة نهائية: لا تُعيد التوقيع ولا تعود لجارية
+    expect(() => S().completeDeliveryWithSignature(job.id, 'data:image/png;base64,iVBORw0KGgo=')).toThrow(/مُسلَّم/)
+    expect(() => S().setDeliveryStatus(job.id, 'in_progress')).toThrow(/مُسلَّم/)
   })
 
   it('setDeliveryStatus يرفض طلب توصيل غير موجود، وdeleteDeliveryJob يحذف بالمعرّف', () => {
@@ -107,6 +115,11 @@ describe('سد فجوة فورية #2 — النشاط #6 (أجهزة كهربا
     const job = S().scheduleDelivery({ saleId: sale.id, scheduledAt: '2026-10-20' })
     S().deleteDeliveryJob(job.id)
     expect(S().deliveryJobs).toHaveLength(0)
+    // مراجعة ممنهجة: لا حذف لمهمة بدأ تنفيذها أو سُلِّمت (كان الحظر في الواجهة فقط)
+    const job2 = S().scheduleDelivery({ saleId: sale.id, scheduledAt: '2026-10-21' })
+    S().setDeliveryStatus(job2.id, 'in_progress')
+    expect(() => S().deleteDeliveryJob(job2.id)).toThrow(/بدأ تنفيذه|سُلّم/)
+    expect(S().deliveryJobs).toHaveLength(1)
   })
 })
 

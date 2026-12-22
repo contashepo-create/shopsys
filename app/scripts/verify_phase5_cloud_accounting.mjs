@@ -113,7 +113,7 @@ assertInvariants('قبل المزامنة', c)
 
 /* ③ هوية الجهاز لا تُزامَن */
 {
-  assert.ok(RUNNER.includes("LOCAL_SESSION_KEYS = ['currentUserId', 'loggedOut']"), 'مفاتيح الجلسة المحلية غير محددة')
+  assert.ok(RUNNER.includes("LOCAL_SESSION_KEYS = ['currentUserId', 'loggedOut', 'loginGuard']"), 'مفاتيح الجلسة المحلية غير محددة (loginGuard محلي منذ 2026-12-15)')
   const serializeFn = RUNNER.slice(RUNNER.indexOf('function serializeStore'), RUNNER.indexOf('function serializeStore') + 320)
   assert.ok(serializeFn.includes('delete state[k]'), 'التسلسل لا يحذف مفاتيح الجلسة')
   assert.ok(RUNNER.includes('for (const k of LOCAL_SESSION_KEYS) delete parsed[k]'), 'التطبيق لا يحمي جلسة الجهاز')

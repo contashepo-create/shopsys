@@ -17,7 +17,7 @@ const css = read('index.css')
   assert.ok(/const width = paper \+ 28[\s\S]{0,200}window\.innerWidth - width\) \/ 2/.test(preview), 'المعاينة لا تفتح في منتصف الشاشة')
   assert.ok(/const startDrag = useCallback/.test(preview) && /data-thermal-drag/.test(preview), 'المعاينة لا تُسحب بحرية')
   assert.ok(/style=\{\{ width: '100%', maxWidth: paper \}\}/.test(preview), 'ورقة المعاينة قد تسبب تمريراً أفقياً')
-  assert.ok(/overflow-x: hidden/.test(css.slice(css.indexOf('.thermal-preview-paper'), css.indexOf('.thermal-preview footer'))),
+  assert.ok(/overflow-x: (?:hidden|clip)/.test(css.slice(css.indexOf('.thermal-preview-paper'), css.indexOf('.thermal-preview footer'))),
     'حاوية الورقة تسمح بالتمرير الأفقي')
   assert.ok(!/inset-inline-end: 1\.2rem; bottom: 3\.2rem/.test(css), 'المعاينة ما زالت درجاً جانبياً')
   R.ok('معاينة الطباعة نافذة حرة وسط الشاشة تُسحب بحرية وبلا تمرير أفقي')
@@ -72,7 +72,7 @@ const css = read('index.css')
   assert.ok(/setMini\(true\); nav\('\/settings\/printing'\)/.test(preview), 'الإعدادات الإضافية لا تصغّر المعاينة وتفتح قسم الطباعة')
   assert.ok(/data-thermal-mini/.test(preview) && /data-thermal-expand/.test(preview), 'لا وضع مصغّر حي أسفل الشاشة')
   assert.ok(/receipt === receiptRef\.current\) return/.test(preview) && /refresh\(\)/.test(preview), 'المعاينة لا تتحدث فورياً مع إعدادات الطباعة')
-  assert.ok(/silent: useAppStore\.getState\(\)\.receipt\.silentPrint \?\? false/.test(preview), 'الطباعة من المعاينة لا تقرأ مفتاح الصامتة لحظة الطباعة')
+  assert.ok(/current\.settingsKind === 'report' \? false : useAppStore\.getState\(\)\.receipt\.silentPrint \?\? false/.test(preview), 'الفاتورة لا تقرأ الصامتة لحظة الطباعة أو التقرير يرث إعدادها')
   /* الوضع المصغّر لا يختطق لوحة المفاتيح (المستخدم يعمل في قسم الطباعة)،
      وحقول الإدخال لا تُفجّر الطباعة بEnter */
   assert.ok(/if \(!open \|\| mini\) return/.test(preview), 'المعاينة المصغّرة تختطف لوحة مفاتيح قسم الطباعة')

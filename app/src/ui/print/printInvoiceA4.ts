@@ -5,7 +5,8 @@
  * مع تحكم كامل من الإعدادات: شعار، علامة مائية، لون رئيسي، وإظهار/إخفاء كل عنصر.
  * دوال خالصة بالكامل — تُفحص في verify_receipt.
  */
-import { invoiceHeaderLines, type ReceiptModel, type ReceiptSettings, type A4Style } from '../../core/receipt.ts'
+import { invoiceHeaderLines, resolvePrintBackground, type ReceiptModel, type ReceiptSettings, type A4Style } from '../../core/receipt.ts'
+import { safeLogoUrl } from '../../core/reportPrint.ts'
 import type { CurrencyConfig } from '../../core/money.ts'
 import { formatMinor } from '../../core/money.ts'
 
@@ -74,8 +75,16 @@ export function amountInWords(minor: number, cur: CurrencyConfig): string {
 
 const safeColor = (c: string, fallback: string) => (/^#[0-9a-f]{6}$/i.test(c) ? c : fallback)
 
+/** الترويسة المصوَّرة تحمل بيانات المنشأة (الاسم/السطور/الشعار) فتُخفى كلها — طلب المالك 2026-12-06 */
+function identityHidden(s: ReceiptSettings): boolean {
+  return resolvePrintBackground(s).headerImageHidesIdentity
+}
+function companyHidden(s: ReceiptSettings): boolean {
+  return s.showCompanyName === false || identityHidden(s)
+}
+
 function logoImg(s: ReceiptSettings, size: number, radius: number): string {
-  if (!s.showLogo || !s.logoDataUrl) return ''
+  if (!s.showLogo || !s.logoDataUrl || identityHidden(s)) return ''
   // تحكم كامل بالحجم والشفافية (طلب المالك) — الحجم بالمليمتر أدق للطباعة من البكسل
   const h = Math.min(60, Math.max(10, s.logoSizeMm || Math.round(size / 3.78)))
   const op = Math.min(100, Math.max(10, s.logoOpacity || 100)) / 100
@@ -94,7 +103,7 @@ function watermark(s: ReceiptSettings): string {
 }
 
 function headerLinesHtml(m: ReceiptModel, s: ReceiptSettings, cls = 'hl'): string {
-  if (!s.showHeaderLines) return ''
+  if (!s.showHeaderLines || identityHidden(s)) return ''
   return m.headerLines.map((l) => `<div class="${cls}">${esc(l)}</div>`).join('')
 }
 
@@ -103,7 +112,8 @@ function headerLinesHtml(m: ReceiptModel, s: ReceiptSettings, cls = 'hl'): strin
  * side = بجانب الاسم · above = فوق الاسم في المنتصف · center = منتصف عرض الرأس كاملاً
  */
 function whoBlock(m: ReceiptModel, s: ReceiptSettings, accent: string, size: number, radius: number): string {
-  const name = `<div class="shop" style="color:${accent}">${esc(m.shopName)}</div>${headerLinesHtml(m, s)}`
+  if (identityHidden(s)) return ''
+  const name = `${companyHidden(s) ? '' : `<div class="shop" style="color:${accent}">${esc(m.shopName)}</div>`}${headerLinesHtml(m, s)}`
   const pos = s.logoPosition || 'side'
   if (pos === 'above') {
     return `<div class="who" style="display:block;text-align:center;">${logoImg(s, size, radius)}${name}</div>`
@@ -114,14 +124,26 @@ function whoBlock(m: ReceiptModel, s: ReceiptSettings, accent: string, size: num
   return `<div class="who">${logoImg(s, size, radius)}<div>${name}</div></div>`
 }
 
+/** اسم العميل + سطور بياناته التفصيلية الممتلئة فقط (جوال/رقم ضريبي/عنوان…) تحت الاسم — أو الاسم وحده كما كان */
+function customerHtml(m: ReceiptModel): string {
+  return `${esc(m.customerName)}${(m.customerLines ?? []).map((line) => `<div class="cl">${esc(line)}</div>`).join('')}`
+}
+
 function metaRows(m: ReceiptModel, s: ReceiptSettings): string {
-  const rows: string[] = [`<tr><td class="k">رقم الفاتورة</td><td class="v">${esc(m.invoiceNumber)}</td></tr>`]
+  const rows: string[] = [`<tr><td class="k">${m.documentary ? 'رقم المستند' : 'رقم الفاتورة'}</td><td class="v">${esc(m.invoiceNumber)}</td></tr>`]
   if (m.refCode) rows.push(`<tr><td class="k">مرجع التتبع</td><td class="v" dir="ltr">${esc(m.refCode)}</td></tr>`)
   if (s.showDate) rows.push(`<tr><td class="k">التاريخ</td><td class="v">${esc(m.dateLabel)}</td></tr>`)
-  if (s.showCustomer) rows.push(`<tr><td class="k">العميل</td><td class="v">${esc(m.customerName)}</td></tr>`)
-  if (s.showPayment) rows.push(`<tr><td class="k">طريقة الدفع</td><td class="v">${esc(m.paymentLabel)}</td></tr>`)
+  if (s.showCustomer) rows.push(`<tr><td class="k">العميل</td><td class="v">${customerHtml(m)}</td></tr>`)
+  // مستند بلا دفع (عرض سعر) يمرر تسمية فارغة فلا يُطبع صف «طريقة الدفع» أصلاً — لا حقل فارغ
+  if (s.showPayment && m.paymentLabel.trim()) rows.push(`<tr><td class="k">طريقة الدفع</td><td class="v">${esc(m.paymentLabel)}</td></tr>`)
+  for (const row of m.meta ?? []) if (row.value.trim()) rows.push(`<tr><td class="k">${esc(row.label)}</td><td class="v">${esc(row.value)}</td></tr>`)
   if (m.operatorName?.trim()) rows.push(`<tr><td class="k">طبع بواسطة</td><td class="v">${esc(m.operatorName)}</td></tr>`)
   return `<table class="meta">${rows.join('')}</table>`
+}
+
+/** بطاقات بيانات المستند الخاصة (عرض السعر: عنوان الأعمال/سريانه) — للأنماط البطاقية التي لا تعرض metaRows */
+function metaCards(m: ReceiptModel, accent: string): string {
+  return (m.meta ?? []).filter((row) => row.value.trim()).map((row) => `<div class="card" style="background:${accent}0a;border:1px solid ${accent}20"><div class="ct" style="color:${accent}">${esc(row.label)}</div><b>${esc(row.value)}</b></div>`).join('')
 }
 
 function itemsTable(m: ReceiptModel, cur: CurrencyConfig, s: ReceiptSettings, opts: { dense?: boolean; classic?: boolean; elegant?: boolean }): string {
@@ -168,28 +190,41 @@ function totalsBlock(m: ReceiptModel, cur: CurrencyConfig, s: ReceiptSettings, d
     if (nonTaxableMinor > 0) rows.push(`<div class="tr"><span>مبالغ غير خاضعة للضريبة (على حساب العميل)</span><b>${fmt(nonTaxableMinor)}</b></div>`)
   }
   // الدفع المجزأ (بلاغ المالك): المدفوع والمتبقي يظهران على المطبوعة
-  const paidRows = m.remainingMinor > 0
+  const paidRows = !m.documentary && m.remainingMinor > 0
     ? `<div class="tr"><span>المدفوع</span><b>${fmt(m.paidMinor)}</b></div>
        <div class="tr" style="color:#b45309"><span>المتبقي (آجل)</span><b>${fmt(m.remainingMinor)} ${esc(cur.symbol)}</b></div>`
     : ''
   return `<div class="totals ${dark ? 'dark' : ''}">
     ${rows.join('')}
-    <div class="grand"><span>الإجمالي المستحق</span><span class="g">${fmt(m.totalMinor)} ${esc(cur.symbol)}</span></div>
+    <div class="grand"><span>${m.documentary ? 'قيمة البضاعة المُسلَّمة' : 'الإجمالي المستحق'}</span><span class="g">${fmt(m.totalMinor)} ${esc(cur.symbol)}</span></div>
     ${paidRows}
   </div>`
 }
 
 function wordsBlock(m: ReceiptModel, cur: CurrencyConfig, s: ReceiptSettings): string {
-  if (!s.showWords || s.hidePrices) return ''
+  if (!s.showWords || s.hidePrices || m.documentary) return ''
   return `<div class="words"><div class="wt">المبلغ كتابةً</div><div class="wv">${esc(amountInWords(m.totalMinor, cur))}</div></div>`
 }
 
-function signatures(s: ReceiptSettings): string {
+function signatures(m: ReceiptModel, s: ReceiptSettings): string {
   if (!s.showSignatures) return ''
+  // خانات توقيع خاصة بالمستند (سند التسليم: المستلم باسمه وهويته وتوقيعه المرسوم)
+  if (m.signatureBlocks?.length) {
+    /* خانات التوقيع الخاصة (سند التسليم) — صف واحد، خليتا ارتفاع واحد: التسمية فوق صندوق
+       التوقيع ثابت الارتفاع (يُرسَم فيه التوقيع أو يُوقَّع يدويًا)، والاسم/الهوية تحته.
+       بلاغ المالك 2026-12-07: «التوقيعات أسفل بعضها ومكان التوقيع غير متناسق» — كان كل div
+       داخل .sig يرث خطًا متقطعًا علويًا فتتكدس الخطوط وتختلف ارتفاعات الخانة المرسومة عن الفارغة. */
+    const cells = m.signatureBlocks.map((block) => {
+      const image = safeLogoUrl(block.dataUrl)
+      return `<div class="sigcell"><div class="sigrole">${esc(block.role)}</div><div class="sigbox" data-signature-box>${image ? `<img class="sigimg" src="${image}" alt="توقيع" />` : ''}</div><div class="sigcap">${block.caption ? esc(block.caption) : '&nbsp;'}</div></div>`
+    }).join('')
+    return `<div class="siggrid" data-signature-blocks style="grid-template-columns:repeat(${m.signatureBlocks.length},minmax(0,1fr))">${cells}</div>`
+  }
   return `<div class="sig"><div>توقيع البائع</div><div>توقيع المستلم</div></div>`
 }
 
 function footer(m: ReceiptModel, s: ReceiptSettings): string {
+  if (resolvePrintBackground(s).footerImageHidesFooterText && !m.qrDataUrl) return ''
   const qr = m.qrDataUrl
     ? `<div style="text-align:center;margin-top:4mm"><img src="${esc(m.qrDataUrl)}" alt="الرمز الضريبي" style="width:28mm;height:auto"/><div style="font-size:9px;color:#64748b">رمز الفاتورة الضريبية</div></div>`
     : ''
@@ -215,7 +250,7 @@ function renderModern(m: ReceiptModel, cur: CurrencyConfig, s: ReceiptSettings, 
       ${wordsBlock(m, cur, s)}
       ${totalsBlock(m, cur, s)}
     </div>
-    ${signatures(s)}${footer(m, s)}
+    ${signatures(m, s)}${footer(m, s)}
   </div>`
 }
 
@@ -234,7 +269,7 @@ function renderClassic(m: ReceiptModel, cur: CurrencyConfig, s: ReceiptSettings,
       ${wordsBlock(m, cur, s)}
       ${totalsBlock(m, cur, s)}
     </div>
-    ${signatures(s)}${footer(m, s)}
+    ${signatures(m, s)}${footer(m, s)}
   </div>`
 }
 
@@ -243,20 +278,20 @@ function renderCompact(m: ReceiptModel, cur: CurrencyConfig, s: ReceiptSettings,
   <div class="sheet compact">
     <div class="head slim">
       <div class="who">${logoImg(s, 40, 7)}<div>
-        <span class="shop sm" style="color:${accent}">${esc(m.shopName)}</span>
-        ${s.showHeaderLines && m.headerLines.length ? `<span class="hl inline">${m.headerLines.map(esc).join(' — ')}</span>` : ''}
+        ${companyHidden(s) ? '' : `<span class="shop sm" style="color:${accent}">${esc(m.shopName)}</span>`}
+        ${s.showHeaderLines && !identityHidden(s) && m.headerLines.length ? `<span class="hl inline">${m.headerLines.map(esc).join(' — ')}</span>` : ''}
       </div></div>
       <div class="mini"><b style="color:${accent}">${esc(m.docTitle ?? 'فاتورة مبيعات')}</b>
         <span>${esc(m.invoiceNumber)}${m.refCode ? ` | <span dir="ltr">${esc(m.refCode)}</span>` : ''}${s.showDate ? ` | ${esc(m.dateLabel)}` : ''}</span>
       </div>
     </div>
-    ${s.showCustomer || s.showPayment || m.operatorName ? `<div class="strip">${s.showCustomer ? `العميل: <b>${esc(m.customerName)}</b>` : ''}${s.showCustomer && s.showPayment ? ' — ' : ''}${s.showPayment ? `الدفع: <b>${esc(m.paymentLabel)}</b>` : ''}${(s.showCustomer || s.showPayment) && m.operatorName ? ' — ' : ''}${m.operatorName ? `طبع بواسطة: <b>${esc(m.operatorName)}</b>` : ''}</div>` : ''}
+    ${s.showCustomer || s.showPayment || m.operatorName || m.meta?.length ? `<div class="strip">${s.showCustomer ? `العميل: <b>${esc(m.customerName)}</b>` : ''}${s.showCustomer && s.showPayment && m.paymentLabel.trim() ? ' — ' : ''}${s.showPayment && m.paymentLabel.trim() ? `الدفع: <b>${esc(m.paymentLabel)}</b>` : ''}${(s.showCustomer || (s.showPayment && m.paymentLabel.trim())) && m.operatorName ? ' — ' : ''}${m.operatorName ? `طبع بواسطة: <b>${esc(m.operatorName)}</b>` : ''}${m.meta?.length ? ` — ${m.meta.filter((r) => r.value.trim()).map((r) => `${esc(r.label)}: <b>${esc(r.value)}</b>`).join(' — ')}` : ''}${m.customerLines?.length ? `<div class="cl">${m.customerLines.map(esc).join(' · ')}</div>` : ''}</div>` : ''}
     ${itemsTable(m, cur, s, { dense: true })}
     <div class="bottom">
       ${wordsBlock(m, cur, s)}
       ${totalsBlock(m, cur, s)}
     </div>
-    ${signatures(s)}${footer(m, s)}
+    ${signatures(m, s)}${footer(m, s)}
   </div>`
 }
 
@@ -265,21 +300,22 @@ function renderElegant(m: ReceiptModel, cur: CurrencyConfig, s: ReceiptSettings,
   <div class="sheet elegant" style="border:1px solid ${accent}26;">
     <div class="head center" style="border-bottom:1px solid ${accent}26;">
       ${logoImg(s, 62, 16)}
-      <div class="shop" style="color:${accent}">${esc(m.shopName)}</div>
+      ${companyHidden(s) ? '' : `<div class="shop" style="color:${accent}">${esc(m.shopName)}</div>`}
       ${headerLinesHtml(m, s)}
       <div class="pill" style="background:${accent}12;color:${accent}">${esc(m.docTitle ?? 'فاتورة مبيعات')} ${esc(m.invoiceNumber)}${m.refCode ? ` • <span dir="ltr">${esc(m.refCode)}</span>` : ''}${s.showDate ? ` • ${esc(m.dateLabel)}` : ''}</div>
     </div>
     ${s.showCustomer || s.showPayment || m.operatorName ? `<div class="cards">
-      ${s.showCustomer ? `<div class="card" style="background:${accent}0a;border:1px solid ${accent}20"><div class="ct" style="color:${accent}">العميل</div><b>${esc(m.customerName)}</b></div>` : ''}
-      ${s.showPayment ? `<div class="card" style="background:${accent}0a;border:1px solid ${accent}20"><div class="ct" style="color:${accent}">طريقة الدفع</div><b>${esc(m.paymentLabel)}</b></div>` : ''}
+      ${s.showCustomer ? `<div class="card" style="background:${accent}0a;border:1px solid ${accent}20"><div class="ct" style="color:${accent}">العميل</div><b>${customerHtml(m)}</b></div>` : ''}
+      ${s.showPayment && m.paymentLabel.trim() ? `<div class="card" style="background:${accent}0a;border:1px solid ${accent}20"><div class="ct" style="color:${accent}">طريقة الدفع</div><b>${esc(m.paymentLabel)}</b></div>` : ''}
       ${m.operatorName ? `<div class="card" style="background:${accent}0a;border:1px solid ${accent}20"><div class="ct" style="color:${accent}">طبع بواسطة</div><b>${esc(m.operatorName)}</b></div>` : ''}
+      ${metaCards(m, accent)}
     </div>` : ''}
     <div class="tbl-wrap" style="border:1px solid ${accent}26;">${itemsTable(m, cur, s, { elegant: true })}</div>
     <div class="bottom dark" style="background:${accent};">
-      ${s.showWords ? `<div class="words dark"><div class="wt">المبلغ كتابةً</div><div class="wv">${esc(amountInWords(m.totalMinor, cur))}</div></div>` : '<div></div>'}
+      ${s.showWords && !s.hidePrices && !m.documentary ? `<div class="words dark"><div class="wt">المبلغ كتابةً</div><div class="wv">${esc(amountInWords(m.totalMinor, cur))}</div></div>` : '<div></div>'}
       ${totalsBlock(m, cur, s, true)}
     </div>
-    ${signatures(s)}${footer(m, s)}
+    ${signatures(m, s)}${footer(m, s)}
   </div>`
 }
 
@@ -297,16 +333,16 @@ function renderRoyal(m: ReceiptModel, cur: CurrencyConfig, s: ReceiptSettings, a
       </div>
     </div>
     ${s.showCustomer || s.showPayment || m.operatorName ? `<div class="cards" style="margin-top:10px">
-      ${s.showCustomer ? `<div class="card" style="background:${accent}0d;border:1px solid ${accent}33"><div class="ct" style="color:${accent}">العميل</div><b>${esc(m.customerName)}</b></div>` : ''}
-      ${s.showPayment ? `<div class="card" style="background:${accent}0d;border:1px solid ${accent}33"><div class="ct" style="color:${accent}">طريقة الدفع</div><b>${esc(m.paymentLabel)}</b></div>` : ''}
+      ${s.showCustomer ? `<div class="card" style="background:${accent}0d;border:1px solid ${accent}33"><div class="ct" style="color:${accent}">العميل</div><b>${customerHtml(m)}</b></div>` : ''}
+      ${s.showPayment && m.paymentLabel.trim() ? `<div class="card" style="background:${accent}0d;border:1px solid ${accent}33"><div class="ct" style="color:${accent}">طريقة الدفع</div><b>${esc(m.paymentLabel)}</b></div>` : ''}
       ${m.operatorName ? `<div class="card" style="background:${accent}0d;border:1px solid ${accent}33"><div class="ct" style="color:${accent}">طبع بواسطة</div><b>${esc(m.operatorName)}</b></div>` : ''}
     </div>` : ''}
     <div class="tbl-wrap" style="border:1.5px solid ${accent}44;border-radius:10px;overflow:hidden;margin-top:10px">${itemsTable(m, cur, s, { elegant: true })}</div>
     <div class="bottom dark" style="background:linear-gradient(135deg, ${night}, #292524);border-radius:10px;border-inline-start:4px solid ${accent}">
-      ${s.showWords ? `<div class="words dark"><div class="wt" style="color:${accent}">المبلغ كتابةً</div><div class="wv">${esc(amountInWords(m.totalMinor, cur))}</div></div>` : '<div></div>'}
+      ${s.showWords && !s.hidePrices && !m.documentary ? `<div class="words dark"><div class="wt" style="color:${accent}">المبلغ كتابةً</div><div class="wv">${esc(amountInWords(m.totalMinor, cur))}</div></div>` : '<div></div>'}
       ${totalsBlock(m, cur, s, true)}
     </div>
-    ${signatures(s)}${footer(m, s)}
+    ${signatures(m, s)}${footer(m, s)}
   </div>`
 }
 
@@ -317,32 +353,49 @@ function renderLedger(m: ReceiptModel, cur: CurrencyConfig, s: ReceiptSettings, 
     <div class="ledger-meta">${metaRows(m, s)}</div>
     <div class="section-title">بيان البنود</div>${itemsTable(m, cur, s, { classic: true })}
     <div class="ledger-summary">${totalsBlock(m, cur, s)}${wordsBlock(m, cur, s)}</div>
-    ${signatures(s)}${footer(m, s)}
+    ${signatures(m, s)}${footer(m, s)}
   </div>`
 }
 function renderSplit(m: ReceiptModel, cur: CurrencyConfig, s: ReceiptSettings, accent: string): string {
   return `<div class="sheet split"><div class="split-heading"><h1>${esc(m.docTitle ?? 'فاتورة مبيعات')}</h1></div>
     <div class="split-columns"><div class="split-company">${whoBlock(m, s, accent, 56, 0)}</div><div class="split-document">${metaRows(m, s)}</div></div>
     ${itemsTable(m, cur, s, {})}<div class="split-summary">${wordsBlock(m, cur, s)}${totalsBlock(m, cur, s)}</div>
-    ${signatures(s)}${footer(m, s)}</div>`
+    ${signatures(m, s)}${footer(m, s)}</div>`
 }
 function renderLetter(m: ReceiptModel, cur: CurrencyConfig, s: ReceiptSettings, accent: string): string {
   return `<div class="sheet letter"><div class="letter-head">${whoBlock(m, s, accent, 56, 0)}</div>
     <div class="letter-title"><h1>${esc(m.docTitle ?? 'فاتورة مبيعات')}</h1><span dir="ltr">${esc(m.invoiceNumber)}</span></div>
     ${metaRows(m, s)}<div class="letter-body">${itemsTable(m, cur, s, {})}</div>
-    <div class="letter-totals">${totalsBlock(m, cur, s)}</div>${wordsBlock(m, cur, s)}${signatures(s)}${footer(m, s)}</div>`
+    <div class="letter-totals">${totalsBlock(m, cur, s)}</div>${wordsBlock(m, cur, s)}${signatures(m, s)}${footer(m, s)}</div>`
 }
 function renderRegister(m: ReceiptModel, cur: CurrencyConfig, s: ReceiptSettings, accent: string): string {
   return `<div class="sheet register"><div class="register-heading">${whoBlock(m, s, accent, 50, 0)}<div><h1>${esc(m.docTitle ?? 'فاتورة مبيعات')}</h1><b dir="ltr">${esc(m.invoiceNumber)}</b></div></div>
     <div class="register-info">${metaRows(m, s)}</div><div class="section-title">تفاصيل المستند</div>
     ${itemsTable(m, cur, s, { dense: true, classic: true })}<div class="register-totals">${totalsBlock(m, cur, s)}</div>
-    ${wordsBlock(m, cur, s)}${footer(m, s)}${signatures(s)}</div>`
+    ${wordsBlock(m, cur, s)}${footer(m, s)}${signatures(m, s)}</div>`
 }
 function renderProject(m: ReceiptModel, cur: CurrencyConfig, s: ReceiptSettings, accent: string): string {
   return `<div class="sheet project"><div class="project-head">${whoBlock(m, s, accent, 56, 0)}<div class="project-ref">${metaRows(m, s)}</div></div>
     <div class="project-title"><small>بيان الأعمال والخدمات</small><h1>${esc(m.docTitle ?? 'فاتورة مبيعات')}</h1></div>
     ${itemsTable(m, cur, s, {})}<div class="project-summary">${totalsBlock(m, cur, s)}${wordsBlock(m, cur, s)}</div>
-    ${footer(m, s)}${signatures(s)}</div>`
+    ${footer(m, s)}${signatures(m, s)}</div>`
+}
+
+/* ─── خلفية الطباعة: خلفية الصفحة · ترويسة مصوَّرة · تذييل مصوَّر (طلب المالك 2026-12-06) ─── */
+function pageBackground(s: ReceiptSettings): string {
+  const layer = resolvePrintBackground(s)
+  if (!layer.backgroundDataUrl) return ''
+  return `<div class="pbg" data-print-background style="opacity:${layer.backgroundOpacity / 100}"><img src="${safeLogoUrl(layer.backgroundDataUrl)}" alt="" /></div>`
+}
+function headerImageBlock(s: ReceiptSettings): string {
+  const layer = resolvePrintBackground(s)
+  if (!layer.headerImageDataUrl) return ''
+  return `<div class="phead" data-print-header-image><img src="${safeLogoUrl(layer.headerImageDataUrl)}" alt="ترويسة" style="max-height:${layer.headerImageHeightMm}mm" /></div>`
+}
+function footerImageBlock(s: ReceiptSettings): string {
+  const layer = resolvePrintBackground(s)
+  if (!layer.footerImageDataUrl) return ''
+  return `<div class="pfoot" data-print-footer-image><img src="${safeLogoUrl(layer.footerImageDataUrl)}" alt="تذييل" style="max-height:${layer.footerImageHeightMm}mm" /></div>`
 }
 
 /* ─── التجميع النهائي ─── */
@@ -392,10 +445,28 @@ export function renderInvoiceA4Html(model: ReceiptModel, cur: CurrencyConfig, se
   .totals .grand { font-size: 12.5px !important; }
   .words .wv { font-size: 10px !important; }
   .sig { gap: 40px !important; margin-top: 18px !important; font-size: 9.5px !important; }
+  .siggrid { gap: 6mm !important; margin-top: 5mm !important; font-size: 9.5px !important; }
+  .siggrid .sigbox { height: 18mm !important; }
+  .siggrid .sigrole { font-size: 10px !important; }
+  .siggrid .sigcap { font-size: 9px !important; }
   .head { padding-bottom: 8px !important; margin-bottom: 8px !important; }
   .bottom { margin-top: 8px !important; }
   .foot { margin-top: 9px !important; }` : ''}
   .sheet { position: relative; overflow: hidden; }
+  /* خلفية الصفحة خلف كل المحتوى (z-index سالب: فوق بياض الورقة وتحت كل العناصر) */
+  .pbg { position: fixed; inset: 0; z-index: -1; pointer-events: none; }
+  .pbg img { width: 100%; height: 100%; object-fit: cover; }
+  .phead { position: relative; z-index: 1; text-align: center; margin: 0 0 5mm; }
+  .phead img { max-width: 100%; object-fit: contain; }
+  .pfoot { position: relative; z-index: 1; text-align: center; margin-top: 6mm; }
+  .pfoot img { max-width: 100%; object-fit: contain; }
+  /* خانات التوقيع الخاصة (سند التسليم): صف واحد، صندوق ثابت الارتفاع لكل خانة — لا خطوط متقطعة متداخلة */
+  .siggrid { display: grid; gap: 10mm; margin-top: 8mm; text-align: center; color: #334155; font-size: 11px; break-inside: avoid; page-break-inside: avoid; }
+  .sigcell { display: flex; flex-direction: column; gap: 2mm; min-width: 0; }
+  .siggrid .sigrole { font-weight: 800; font-size: 11.5px; }
+  .siggrid .sigbox { height: 24mm; border: 1px solid #94a3b8; border-radius: 3mm; background: #f8fafc; display: flex; align-items: center; justify-content: center; overflow: hidden; }
+  .siggrid .sigimg { max-width: 92%; max-height: 88%; object-fit: contain; }
+  .siggrid .sigcap { font-size: 10.5px; color: #475569; min-height: 1.5em; }
   /* العلامة المائية فوق كل المحتوى (z-index:5) — الشفافية المنخفضة تمنعها من إعاقة القراءة
      (إصلاح: كانت z-index:0 فتختفي خلف خلفيات جدول الأصناف) */
   .wm { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center;
@@ -421,6 +492,7 @@ export function renderInvoiceA4Html(model: ReceiptModel, cur: CurrencyConfig, se
   .meta { width: 100%; margin-top: 7px; font-size: 11px; border-collapse: collapse; }
   .meta .k { padding: 2px; color: #64748b; text-align: right; }
   .meta .v { padding: 2px; text-align: left; font-weight: 800; }
+  .cl { font-size: 8.5pt; font-weight: 600; color: #475569; line-height: 1.4; margin-top: 1px; }
   .strip { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 7px; padding: 6px 10px; margin-bottom: 8px; font-size: 11px; }
   .cards { display: flex; gap: 12px; margin: 14px 0; }
   .card { flex: 1; border-radius: 14px; padding: 10px 13px; font-size: 12px; }
@@ -492,7 +564,10 @@ export function renderInvoiceA4Html(model: ReceiptModel, cur: CurrencyConfig, se
   }
 
 </style></head><body>
+${pageBackground(settings)}
 ${watermark(settings)}
+${headerImageBlock(settings)}
 ${body}
+${footerImageBlock(settings)}
 </body></html>`
 }

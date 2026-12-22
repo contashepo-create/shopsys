@@ -88,6 +88,18 @@ export async function withDeadline<T>(work: Promise<T>, ms: number, message: str
 }
 
 
+/** انتهاء المهلة يلغي العمل تعاونياً قبل أن يُستأنف التطبيق. */
+export async function withAbortDeadline<T>(work: (signal: AbortSignal) => Promise<T>, ms: number, message: string): Promise<T> {
+  const controller = new AbortController()
+  try {
+    return await withDeadline(work(controller.signal), ms, message)
+  } catch (error) {
+    controller.abort()
+    throw error
+  }
+}
+
+
 export interface SilentInstaller {
   on(event: 'error', listener: (error: Error) => void): unknown
   off(event: 'error', listener: (error: Error) => void): unknown

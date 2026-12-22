@@ -14,7 +14,7 @@ import { getCountry } from '../../core/countries.ts'
 import { localIsoTimestamp, todayLocalIso } from '../../core/time.ts'
 import { formatMinor, toMinor } from '../../core/money.ts'
 import {
-  computeRentalTotals, rentalReport, utilizationReport, isRentalOverdue, rentalExpectedEnd, rentalInvoiceDoc,
+  computeRentalTotals, rentalReport, utilizationReport, isRentalOverdue, rentalExpectedEnd, rentalInvoiceDoc, rentalContractRevenueMinor,
   DEFAULT_RENTAL_RESPONSIBILITY, RENTAL_RESPONSIBILITY_LABELS, EXPENSE_BEARER_LABELS, COST_LAYER_LABELS,
   type RentalPaymentMode, type RentalBillingMode, type RentalResponsibilityMatrix, type ExpenseBearer, type EquipmentCostLayer, type RentalInvoice,
 } from '../../core/rental.ts'
@@ -1002,9 +1002,8 @@ export function RentalContractsPage() {
         {viewing && (() => {
           const drv = employees.find((emp) => emp.id === viewing.driverEmployeeId)
           const resp = viewing.responsibility ?? DEFAULT_RENTAL_RESPONSIBILITY
-          const contractRevenueMinor = viewing.billingMode === 'reference'
-            ? viewInvoices.reduce((s, inv) => s + inv.netMinor, 0) + viewing.extraMinor + viewing.deductMinor - (viewing.refundedMinor ?? 0)
-            : viewing.totals.rentMinor + viewing.extraMinor + viewing.deductMinor - (viewing.refundedMinor ?? 0)
+          // إيراد العقد الصافي بدالة واحدة (`rentalContractRevenueMinor`) تطابق الدفتر: إيجار + تجاوز + خصم تأمين − مرتجع صافي (بلا ضريبته)
+          const contractRevenueMinor = rentalContractRevenueMinor(viewing, viewInvoices.reduce((s, inv) => s + inv.netMinor, 0))
           const ownerCosts = viewCosts.filter((c) => c.borneBy !== 'customer')
           const customerBorneCosts = viewCosts.filter((c) => c.borneBy === 'customer')
           const directOwnerMinor = ownerCosts.filter((c) => (c.costLayer ?? 'direct') === 'direct').reduce((s, c) => s + c.amountMinor, 0)

@@ -340,6 +340,7 @@ export function EquipmentPage() {
                   return (
                     <div className="mt-2 rounded-xl bg-slate-50 dark:bg-slate-800/50 p-2 text-[11px] space-y-0.5">
                       <div className="flex justify-between"><span className="text-slate-400">إيراد الإيجار</span><b className="text-emerald-600">{fmtRate(pr.revenueMinor)}</b></div>
+                      {pr.damageCompensationMinor > 0 && <div className="flex justify-between text-[10px]" title="مخصوم من التأمين عند الإقفال — إيراد عام في 4104 لا إيراد تشغيل للمعدة؛ إيراد التشغيل + التعويض = دفتر العقد"><span className="text-slate-400">↳ تعويض أضرار من التأمين (إيراد عام، خارج ربح التشغيل)</span><span className="text-amber-600 font-bold">{fmtRate(pr.damageCompensationMinor)}</span></div>}
                       <div className="flex justify-between"><span className="text-slate-400">تكاليف على المالك</span><b className="text-rose-500">{fmtRate(pr.costsMinor)}</b></div>
                       {pr.driverCostsMinor > 0 && <div className="flex justify-between text-[10px]"><span className="text-slate-400 pr-2">↳ منها أجور السائق</span><span className="text-amber-600 font-bold">{fmtRate(pr.driverCostsMinor)}</span></div>}
                       {pr.customerBorneCostsMinor > 0 && <div className="flex justify-between text-[10px]"><span className="text-slate-400">مصاريف حُمِّلت على المستأجر</span><span className="text-sky-600 font-bold">{fmtRate(pr.customerBorneCostsMinor)}</span></div>}

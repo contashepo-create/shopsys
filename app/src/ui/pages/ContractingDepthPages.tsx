@@ -24,6 +24,11 @@ import { openPrintPreview } from '../components/printPreviewStore.ts'
 import { usePrintSwitches } from '../hooks/usePrintSwitches.ts'
 import { todayLocalIso } from '../../core/time.ts'
 import { FinancialDataReviewError } from '../../core/financialDataReview.ts'
+import { CommitmentOverBudgetError } from '../../core/contracting.ts'
+import { confirmDialog } from '../components/confirmStore.ts'
+import { renderStatementHtml } from '../print/printStatement.ts'
+import { printHtml } from '../print/printReceipt.ts'
+import type { StatementRow } from '../../core/statements.ts'
 
 const useCur = () => {
   const { setup } = useAppStore()
@@ -290,18 +295,26 @@ export function SubcontractorsPage() {
   }
 
   const saveContract = () => {
-    try {
-      if (projectId === '') throw new Error('اختر المشروع')
-      const c = addSubContract({
-        projectId: projectId as number, contractorName: name.trim(), scopeAr: scope.trim(),
-        supplierId: supplierId ? Number(supplierId) : null,
-        contractValueMinor: toMinor(value, cur.decimals), retentionPercent: Number(retention) || 0,
-        taxWithholdPercent: Number(withhold) || 0, boqItemIds: assignedBoq, advanceRecoveryPercent: Number(advPct) || 0,
-        startDate: todayLocalIso(),
-      })
-      toast.show(`أُنشئ عقد الباطن ${c.contractNumber} ✅`)
-      setOpen(false); setName(''); setScope(''); setValue(''); setSupplierId(''); setWithhold('0'); setAdvPct('0'); setAssignedBoq([])
-    } catch (e) { toast.show((e as Error).message, 'error') }
+    const payload = (confirmCommitmentOverBudget?: boolean) => ({
+      projectId: projectId as number, contractorName: name.trim(), scopeAr: scope.trim(),
+      supplierId: supplierId ? Number(supplierId) : null,
+      contractValueMinor: toMinor(value, cur.decimals), retentionPercent: Number(retention) || 0,
+      taxWithholdPercent: Number(withhold) || 0, boqItemIds: assignedBoq, advanceRecoveryPercent: Number(advPct) || 0,
+      startDate: todayLocalIso(),
+      ...(confirmCommitmentOverBudget ? { confirmCommitmentOverBudget: true } : {}),
+    })
+    const done = (c: SubContract) => { toast.show(`أُنشئ عقد الباطن ${c.contractNumber} ✅`); setOpen(false); setName(''); setScope(''); setValue(''); setSupplierId(''); setWithhold('0'); setAdvPct('0'); setAssignedBoq([]) }
+    if (projectId === '') { toast.show('اختر المشروع', 'error'); return }
+    void (async () => {
+      try { done(addSubContract(payload())) }
+      catch (e) {
+        // عقد الباطن التزام من اعتماده: تجاوز موازنة «مقاولون» يحتاج تأكيدًا صريحًا (قرار المالك 2026-12-07)
+        if (!(e instanceof CommitmentOverBudgetError)) { toast.show((e as Error).message, 'error'); return }
+        const ok = await confirmDialog({ title: 'التزام فوق الموازنة', message: `${e.message}\n\nمتابعة اعتماد العقد؟`, confirmLabel: 'اعتماد رغم التجاوز', cancelLabel: 'تراجع', testId: 'commitment-over-budget' })
+        if (!ok) return
+        try { done(addSubContract(payload(true))); toast.show('اعتُمد العقد كالتزام فوق الموازنة بموافقتك ⚠') } catch (e2) { toast.show((e2 as Error).message, 'error') }
+      }
+    })()
   }
 
   const saveCert = () => {
@@ -692,8 +705,8 @@ export function BondsPage() {
                       {b.status === 'active' && (
                         <div className="flex gap-1.5 justify-end">
                           <button onClick={() => openBondEdit(b)} data-bond-edit title="تعديل بيانات الخطاب — القيمة والهامش مقفولان" className="p-1.5 rounded-lg text-slate-400 hover:text-sky-600 hover:bg-sky-500/10 transition-all"><Pencil size={15} /></button>
-                          <Btn variant="soft" onClick={() => settle(b, 'released')} className="!px-2 !py-1 !text-[11px]">رد الخطاب</Btn>
-                          <Btn variant="danger" onClick={() => settle(b, 'forfeited')} className="!px-2 !py-1 !text-[11px]">مصادرة</Btn>
+                          <Btn variant="soft" title="يُغلق الخطاب بعد الإفراج عنه، ويعود الهامش المحتجز إلى البنك. مصروف الإصدار لا يُسترد تلقائياً." onClick={() => settle(b, 'released')} className="!px-2 !py-1 !text-[11px]">رد الخطاب</Btn>
+                          <Btn variant="danger" title="يُسجل مصادرة الهامش المحتجز وتحويله إلى مصروف عام؛ راجع مستند البنك والقيمة قبل التأكيد." onClick={() => settle(b, 'forfeited')} className="!px-2 !py-1 !text-[11px]">مصادرة</Btn>
                         </div>
                       )}
                     </td>
@@ -770,7 +783,7 @@ export function BondsPage() {
 
 /* ═══════════ عمال اليومية ═══════════ */
 export function DailyWorkersPage() {
-  const { projects, dailyWorkers, dailyWorkRecords, addDailyWorker, updateDailyWorker, addDailyWorkRecord, settleDailyWorker } = useDataStore()
+  const { projects, journal, dailyWorkers, dailyWorkRecords, addDailyWorker, updateDailyWorker, addDailyWorkRecord, updateDailyWorkRecord, settleDailyWorker } = useDataStore()
   const cur = useCur()
   const toast = useToast()
   const fmt = (m: number) => formatMinor(m, cur, false)
@@ -797,10 +810,41 @@ export function DailyWorkersPage() {
   const [recProject, setRecProject] = useState<number | ''>('')
   const [recDate, setRecDate] = useState(todayLocalIso())
   const [recDays, setRecDays] = useState('1')
+  const [recWage, setRecWage] = useState('')
+  const [recNotes, setRecNotes] = useState('')
 
   const [settleTreasury, setSettleTreasury] = useState('1101')
+  const [settleFor, setSettleFor] = useState<number | null>(null)
+  const [settleAmount, setSettleAmount] = useState('')
+  const [statementWorkerId, setStatementWorkerId] = useState<number | null>(null)
+  const [editRecordId, setEditRecordId] = useState<number | null>(null)
+  const [editDate, setEditDate] = useState(''); const [editDays, setEditDays] = useState(''); const [editWage, setEditWage] = useState(''); const [editNotes, setEditNotes] = useState('')
+  const paidOf = (r: (typeof dailyWorkRecords)[number]) => r.settled ? r.wageMinor : (r.payments ?? []).reduce((sum, p) => sum + p.amountMinor, 0)
+
 
   const unsettledOf = (workerId: number) => dailyWorkRecords.filter((r) => r.workerId === workerId && !r.settled)
+
+  const statementWorker = dailyWorkers.find(w => w.id === statementWorkerId)
+  const statementRows = (workerId: number): StatementRow[] => {
+    const items: Omit<StatementRow, 'balanceMinor'>[] = []
+    for (const record of dailyWorkRecords.filter(r => r.workerId === workerId)) {
+      const project = record.projectId == null ? 'تشغيل عام' : projects.find(p => p.id === record.projectId)?.nameAr ?? `مشروع #${record.projectId}`
+      items.push({ date: record.date, docLabel: `يومية #${record.id} — ${record.days} يوم — ${project}${record.notes ? ` — ${record.notes}` : ''}`, debitMinor: record.wageMinor, creditMinor: 0 })
+      const payments = record.payments?.length ? record.payments : record.settled ? [{ entryId: record.settlementId, amountMinor: record.wageMinor }] : []
+      for (const payment of payments) {
+        const entry = journal.find(j => j.id === payment.entryId)
+        items.push({ date: entry?.date ?? 'غير مثبت', docLabel: `دفعة لليومية #${record.id} — قيد #${payment.entryId ?? 'غير مثبت'}${entry ? '' : ' — تاريخ الدفعة غير مثبت'}`, debitMinor: 0, creditMinor: payment.amountMinor })
+      }
+    }
+    let balance = 0
+    return items.sort((a, b) => a.date.localeCompare(b.date) || b.debitMinor - a.debitMinor).map(row => ({ ...row, balanceMinor: balance += row.debitMinor - row.creditMinor }))
+  }
+  const printStatement = () => {
+    if (!statementWorker) return
+    const workerId = statementWorker.id
+    const build = () => renderStatementHtml({ shopName: useAppStore.getState().setup.shopName, headerLines: [], title: 'كشف يوميات ودفعات العامل', partyName: statementWorker.nameAr, partyDetails: statementWorker.phone ? [statementWorker.phone] : [], rows: statementRows(workerId), debitLabel: 'أجور العمل', creditLabel: 'المدفوع', balanceMeaning: ['متبقي للعامل', 'رصيد زائد'], cur })
+    printHtml(build(), { preview: { title: 'معاينة كشف العامل', rebuild: build } })
+  }
 
   const saveWorker = () => {
     try {
@@ -814,7 +858,7 @@ export function DailyWorkersPage() {
     if (recFor == null) return
     try {
       // المشروع اختياري (أمر التعديل): بلا مشروع = عمالة تشغيل عام → مصروف عمومي 5108
-      const r = addDailyWorkRecord({ workerId: recFor, projectId: recProject === '' ? null : (recProject as number), date: recDate, days: Number(recDays) || 0 })
+      const r = addDailyWorkRecord({ workerId: recFor, projectId: recProject === '' ? null : (recProject as number), date: recDate, days: Number(recDays) || 0, notes: recNotes, ...(recWage.trim() ? { wageMinor: toMinor(recWage, cur.decimals) } : {}) })
       toast.show(`سُجل ${r.days} يوم عمل بأجر ${fmt(r.wageMinor)}${r.projectId == null ? ' — تشغيل عام' : ''} ✅`)
       setRecFor(null)
     } catch (e) { toast.show((e as Error).message, 'error') }
@@ -822,7 +866,8 @@ export function DailyWorkersPage() {
 
   const doSettle = (workerId: number) => {
     try {
-      const r = settleDailyWorker(workerId, settleTreasury)
+      const r = settleDailyWorker(workerId, settleTreasury, settleAmount.trim() ? toMinor(settleAmount, cur.decimals) : undefined)
+      setSettleFor(null)
       toast.show(`سُويت ${r.recordCount} سجلاً بإجمالي ${fmt(r.total)} — دخلت تكاليف مشاريعها ✅`)
     } catch (e) { toast.show((e as Error).message, 'error') }
   }
@@ -836,7 +881,7 @@ export function DailyWorkersPage() {
           <Btn onClick={() => setOpen(true)}><Plus className="w-4 h-4" /> عامل جديد</Btn>
         </div>
       </div>
-      <div className="text-sm text-slate-500">سجّل أيام العمل أولاً بأول — المربوط بمشروع يدخل تكاليفه (5110)، وبلا مشروع يُرحَّل مصروف تشغيل عام (5108) تلقائياً</div>
+      <div className="text-sm text-slate-500">سجّل أيام العمل أولاً بأول — عند الصرف يدخل الجزء المربوط بمشروع تكاليفه (5110)، وبلا مشروع يُرحَّل مصروف تشغيل عام (5108)</div>
 
       {dailyWorkers.length === 0 ? (
         <EmptyState icon="⛏️" title="لا عمال يومية" sub="عمال المواقع بأجر يومي خارج المسير الشهري: سجّل أيامهم على المشاريع وسوِّ مستحقاتهم أسبوعياً" />
@@ -844,7 +889,7 @@ export function DailyWorkersPage() {
         <div className="grid md:grid-cols-2 gap-3">
           {dailyWorkers.map((w) => {
             const unsettled = unsettledOf(w.id)
-            const due = unsettled.reduce((s, r) => s + r.wageMinor, 0)
+            const due = unsettled.reduce((s, r) => s + r.wageMinor - paidOf(r), 0)
             return (
               <div key={w.id} className={`${card} p-4 space-y-2 anim-up`}>
                 <div className="flex items-center justify-between">
@@ -857,17 +902,24 @@ export function DailyWorkersPage() {
                     <div className={`font-black ${due > 0 ? 'text-rose-500' : 'text-emerald-600'}`}>{fmt(due)}</div>
                   </div>
                 </div>
-                {unsettled.length > 0 && (
-                  <div className="text-[11px] text-slate-500 bg-slate-50 dark:bg-slate-800/50 rounded-lg p-2">
-                    {unsettled.slice(-3).map((r) => (
-                      <div key={r.id}>• {r.date}: {r.days} يوم على {r.projectId == null ? 'تشغيل عام' : projects.find((p) => p.id === r.projectId)?.nameAr ?? '—'} = {fmt(r.wageMinor)}</div>
+                {dailyWorkRecords.some(r => r.workerId === w.id) && (
+                  <details className="text-xs text-slate-600 dark:text-slate-300"><summary className="cursor-pointer font-bold">سجلات العمل والدفعات</summary>
+                    {dailyWorkRecords.filter(r => r.workerId === w.id).map(r => (
+                      <div key={r.id} className="border-b py-2">
+                        <div>{r.date} — {r.days} يوم — {r.projectId == null ? 'تشغيل عام' : projects.find(p => p.id === r.projectId)?.nameAr ?? 'مشروع غير موجود'}</div>
+                        {r.notes && <div>البيان: {r.notes}</div>}
+                        <div>الأجر {fmt(r.wageMinor)} — المدفوع {fmt(paidOf(r))} — المتبقي {fmt(r.wageMinor - paidOf(r))}</div>
+                        {(r.payments ?? []).map((p, i) => <div key={i}>دفعة {fmt(p.amountMinor)} — قيد #{p.entryId}</div>)}
+                        {r.settled && !r.payments?.length && <div>تسوية سابقة — قيد #{r.settlementId ?? 'غير محدد'}</div>}
+                        {!r.settled && r.settlementId == null && !r.payments?.length && <button type="button" className="text-sky-600 underline" onClick={() => { setEditRecordId(r.id); setEditDate(r.date); setEditDays(String(r.days)); setEditWage(String(r.wageMinor / 10 ** cur.decimals)); setEditNotes(r.notes ?? '') }}>تعديل سجل العمل</button>}
+                      </div>
                     ))}
-                    {unsettled.length > 3 && <div>… و{unsettled.length - 3} سجلات أخرى</div>}
-                  </div>
+                  </details>
                 )}
+                <button type="button" className="text-xs font-bold text-sky-700 underline" onClick={() => setStatementWorkerId(w.id)}>كشف العمل والدفعات والطباعة</button>
                 <div className="flex gap-2">
-                  <Btn variant="soft" onClick={() => { setRecFor(w.id); setRecProject('') }} className="flex-1 !text-[12px]">+ يوم عمل</Btn>
-                  <Btn onClick={() => doSettle(w.id)} disabled={due <= 0} className="flex-1 !text-[12px]">تسوية {due > 0 && fmt(due)}</Btn>
+                  <Btn variant="soft" onClick={() => { setRecFor(w.id); setRecProject(''); setRecDays('1'); setRecWage(''); setRecNotes(''); setRecDate(todayLocalIso()) }} className="flex-1 !text-[12px]">+ يوم عمل</Btn>
+                  <Btn onClick={() => { setSettleFor(w.id); setSettleAmount('') }} disabled={due <= 0} className="flex-1 !text-[12px]">تسوية {due > 0 && fmt(due)}</Btn>
                   <button onClick={() => openWorkerEdit(w)} data-dw-edit title="تعديل بيانات العامل وأجره — الأجر يسري على الأيام القادمة" className="p-2 rounded-lg text-slate-400 hover:text-sky-600 hover:bg-sky-500/10 transition-all"><Pencil size={15} /></button>
                 </div>
               </div>
@@ -900,8 +952,41 @@ export function DailyWorkersPage() {
             <Field label="التاريخ"><input type="date" value={recDate} onChange={(e) => setRecDate(e.target.value)} className={inputCls} /></Field>
             <Field label="عدد الأيام" hint="نصف يوم = 0.5"><input value={recDays} onChange={(e) => setRecDays(e.target.value)} inputMode="decimal" className={inputCls} /></Field>
           </div>
+          <Field label={`أجر هذا السجل (${cur.symbol}) — اختياري`} hint="اتركه فارغاً لحساب الأجر تلقائياً من عدد الأيام واليومية؛ أو اكتب الأجر المتفق عليه لهذا السجل فقط.">
+            <input aria-label="أجر سجل العمل" value={recWage} onChange={(e) => setRecWage(e.target.value)} inputMode="decimal" className={inputCls} placeholder="يُحسب تلقائياً" />
+          </Field>
+          {recFor != null && !recWage.trim() && <p className="text-xs text-slate-500">الأجر المحسوب: {fmt(Number.isFinite(Number(recDays)) && Number(recDays) >= 0 && Number(recDays) <= 31 ? Math.round((dailyWorkers.find(w => w.id === recFor)?.dailyWageMinor ?? 0) * Number(recDays)) : 0)}</p>}
+          <Field label="بيان العمل / ملاحظات (اختياري)"><textarea aria-label="ملاحظات يوم العمل" value={recNotes} onChange={e => setRecNotes(e.target.value)} maxLength={500} className={inputCls} placeholder="مثال: أعمال دهان الدور الأول" /></Field>
           <DocOutcome>الأثر: <b>لا قيد</b> لحظة تسجيل اليوم — يتراكم على العامل؛ وعند تسوية أيامه يُقيَّد <b>5110 تكلفة تنفيذ المشاريع</b> بما ارتبط بمشروع و<b>5108 مصروفات عمومية</b> بما كان تشغيلاً عاماً، مقابل <b>الخزينة</b> دائناً.</DocOutcome>
           <Btn onClick={saveRecord} shortcut="F9" className="w-full">تسجيل</Btn>
+        </div>
+      </Modal>
+
+      <Modal open={statementWorkerId != null} onClose={() => setStatementWorkerId(null)} title="كشف يوميات ودفعات العامل" subtitle={statementWorker?.nameAr ?? ''}>
+        {statementWorker && <div className="space-y-3" data-daily-worker-statement>
+          <p className="text-xs text-slate-500">سجل تشغيلي: تضاف اليومية عند تسجيلها، ويخصم الصرف بتاريخ قيده. القيد المحاسبي للتكلفة يُثبت عند الصرف.</p>
+          <div className="overflow-x-auto"><table className="w-full text-sm text-right"><thead><tr><th>التاريخ</th><th>البيان</th><th>أجور العمل</th><th>المدفوع</th><th>الرصيد</th></tr></thead><tbody>
+            {statementRows(statementWorker.id).map((row, i) => <tr key={i} className="border-t"><td>{row.date}</td><td>{row.docLabel}</td><td>{row.debitMinor ? fmt(row.debitMinor) : '—'}</td><td>{row.creditMinor ? fmt(row.creditMinor) : '—'}</td><td>{fmt(row.balanceMinor)}</td></tr>)}
+          </tbody></table></div>
+          <Btn onClick={printStatement}><Printer size={14} /> طباعة الكشف</Btn>
+        </div>}
+      </Modal>
+
+      <Modal open={settleFor != null} onClose={() => setSettleFor(null)} title="صرف أجور العامل" subtitle="توزع الدفعة على أقدم السجلات أولاً">
+        <div className="space-y-3">
+          <p>المتبقي: {fmt(settleFor == null ? 0 : unsettledOf(settleFor).reduce((sum, r) => sum + r.wageMinor - paidOf(r), 0))}</p>
+          <Field label={`المبلغ المصروف (${cur.symbol})`} hint="اتركه فارغاً لسداد الرصيد كاملاً"><input aria-label="مبلغ الدفعة" value={settleAmount} onChange={e => setSettleAmount(e.target.value)} inputMode="decimal" className={inputCls} /></Field>
+          <DocOutcome>عند الصرف: تكلفة المشروع <b>5110 مديناً</b> أو مصروف التشغيل <b>5108 مديناً</b> مقابل <b>الخزينة دائناً</b>؛ التسجيل لا ينشئ قيد استحقاق.</DocOutcome>
+          <Btn onClick={() => { if (settleFor != null) doSettle(settleFor) }} className="w-full">تأكيد صرف الدفعة</Btn>
+        </div>
+      </Modal>
+      <Modal open={editRecordId != null} onClose={() => setEditRecordId(null)} title="تعديل سجل العمل" subtitle="متاح فقط قبل صرف أي دفعة لهذا السجل">
+        <div className="space-y-3">
+          <Field label="التاريخ"><input aria-label="تاريخ سجل العمل" type="date" value={editDate} onChange={e => setEditDate(e.target.value)} className={inputCls} /></Field>
+          <Field label="عدد الأيام"><input aria-label="أيام سجل العمل" value={editDays} onChange={e => setEditDays(e.target.value)} inputMode="decimal" className={inputCls} /></Field>
+          <Field label="أجر السجل"><input aria-label="تعديل أجر السجل" value={editWage} onChange={e => setEditWage(e.target.value)} inputMode="decimal" className={inputCls} /></Field>
+          <Field label="بيان العمل / ملاحظات"><textarea aria-label="تعديل ملاحظات يوم العمل" value={editNotes} onChange={e => setEditNotes(e.target.value)} maxLength={500} className={inputCls} /></Field>
+          <Btn className="w-full" onClick={() => { try { if (editRecordId == null) return; updateDailyWorkRecord(editRecordId, { date: editDate, days: Number(editDays), wageMinor: toMinor(editWage, cur.decimals), notes: editNotes }); setEditRecordId(null); toast.show('عُدّل سجل العمل') } catch (e) { toast.show((e as Error).message, 'error') } }}>حفظ سجل العمل</Btn>
         </div>
       </Modal>
 

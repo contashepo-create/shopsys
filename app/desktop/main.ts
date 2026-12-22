@@ -10,14 +10,14 @@
  */
 import { app, BrowserWindow, dialog, ipcMain, net, Notification, safeStorage, shell, type WebContents } from 'electron'
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
-import { randomBytes } from 'node:crypto'
+import { randomBytes, randomUUID } from 'node:crypto'
 import { join, dirname } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { ShopsysDatabase, type OutboxEventDto, type SaveSnapshotInput, type SnapshotDto } from './sqlite/storage.ts'
 import { describeDeviceKeyOutcome, resolveDeviceKey, storeRecoveredDeviceKey, type DeviceKeyIo } from './deviceKeyStore.ts'
 import { KEY_RECOVERY_MAX_FILE_BYTES, keyRecoveryFileName, unwrapDeviceKey, validateRecoveryPassphrase, wrapDeviceKey } from './keyRecovery.ts'
 import { mergeTrialAnchor } from './trialAnchor.ts'
-import { persistedAuthState, authorizeDesktopIdentity, hasConfiguredDesktopAuth, canReadDesktopSnapshot } from './sessionAuthorization.ts'
+import { persistedAuthState, authorizeDesktopIdentity, hasConfiguredDesktopAuth, canReadDesktopSnapshot, canTrustAppSender } from './sessionAuthorization.ts'
 import { generateDeviceIdFromBytes, mergeDeviceIdentity } from './deviceIdentity.ts'
 import { initLanHostIpc } from './hostServerMain.ts'
 import { initSatelliteWindows, broadcastSnapshotChanged, satellitesOpenCount, satelliteWebContents, confirmAndCloseAllSatellites } from './satelliteWindows.ts'
@@ -33,15 +33,18 @@ import { shieldDatabaseAt, type ShieldOutcome } from './dbShield.ts'
 import { cleanStagedProbeFiles, discardStagedBackup, fingerprintRestoreFile, replaceWithStagedBackup, stageFileRestore } from './fileRestoreStage.ts'
 import { assertBackupRestoreHistory, assertFileRestoreHistory } from './fileRestoreHistory.ts'
 import { gracefulShutdown } from './shutdown.ts'
-import { isUnsafeDatabaseLocation, protectDatabaseAt, recoverMissingDatabaseAt, recoveryBackupDirs, rememberDatabaseIdentity, assertSafeUpdateLocation, changedDrivePaths } from './databaseSafety.ts'
+import { isUnsafeDatabaseLocation, protectDatabaseAt, recoverMissingDatabaseAt, recoveryBackupDirs, rememberDatabaseIdentity, assertSafeUpdateLocation, changedDrivePaths, copyDatabaseSafely, copyOpenDatabaseSafely } from './databaseSafety.ts'
+import { createRetentionCheckedBackup, backupsToPrune, mayPruneBackupBatch, backupDestinationsDistinct, inspectPrunableHistories, inspectPruningPlans } from './backupRetentionSafety.ts'
+import { BackupCancellationGroup } from './backupCancellationGroup.ts'
 import { freshStartCutoffAt, freshStartEligibleFilesAt, isCurrentFreshStartDataAt, readFreshStartMarkerAt, startFreshDatabaseAt, startFreshWithoutDatabaseAt } from './freshStart.ts'
 import { probeSnapshotKey } from './snapshotKeyProbe.ts'
 import { DESKTOP_APP_NAME, preserveCurrentUserData, selectRuntimeUserData } from './runtimeData.ts'
-import { installSilentUpdate, withDeadline, requestSilentInstall, assertDownloadedInstaller, observeUpdateCheck, decideManualCheck, UPDATE_CHECK_INTERVAL_MS, updateCheckRetryDelay } from './updateLifecycle.ts'
+import { moveDatabaseWithRecovery } from './databaseMove.ts'
+import { installSilentUpdate, withDeadline, withAbortDeadline, requestSilentInstall, assertDownloadedInstaller, observeUpdateCheck, decideManualCheck, UPDATE_CHECK_INTERVAL_MS, updateCheckRetryDelay } from './updateLifecycle.ts'
 import { CHROMIUM_ERR_ABORTED, MAIN_FRAME_ABORT_RETRY_LIMIT, classifyMainFrameLoadFailure, type MainFrameLoadState } from './mainLoad.ts'
 import { readSupportMainLog } from './supportDiagnostic.ts'
 import {
-  ROTATION, PRE_UPDATE_KEEP, filesToPrune, newestFirst, bestExistingCandidate,
+  ROTATION, PRE_UPDATE_KEEP, newestFirst, bestExistingCandidate,
   type CustomLocationStatus, type ExistingDataCandidate,
   type RotationKind,
 } from './storagePolicy.ts'
@@ -534,41 +537,87 @@ function resolveDbPath(): { dbPath: string; isCustom: boolean } {
 }
 
 /** المكان الثاني الافتراضي للنسخ: مجلد مستندات المستخدم (يبقى مع ملفاته عند إعادة تثبيت الويندوز إن نُقلت المستندات) */
-function resolveSecondaryBackupDir(): { dir: string; isDefault: boolean } {
+function resolveSecondaryBackupDir(): { dir: string; isDefault: boolean; configuredUnavailable: boolean } {
   const cfg = readDbLocation()
-  if (cfg.secondaryBackupDir && existsSync(cfg.secondaryBackupDir) && !isUnsafeDatabaseLocation(cfg.secondaryBackupDir, installationDir(), userDataDir())) return { dir: cfg.secondaryBackupDir, isDefault: false }
-  return { dir: join(app.getPath('documents'), 'Tahakom-Backups'), isDefault: true }
+  if (cfg.secondaryBackupDir && existsSync(cfg.secondaryBackupDir) && !isUnsafeDatabaseLocation(cfg.secondaryBackupDir, installationDir(), userDataDir())) return { dir: cfg.secondaryBackupDir, isDefault: false, configuredUnavailable: false }
+  // قد يكون القرص الذي اختاره المستخدم غير موصول؛ لا نعُد البديل الافتراضي
+  // نجاحاً للمكان المخصص ولا نُخفي التعذر عن صفحة النسخ.
+  return { dir: join(app.getPath('documents'), 'Tahakom-Backups'), isDefault: true, configuredUnavailable: !!cfg.secondaryBackupDir }
 }
+
+const backupJobs = new BackupCancellationGroup()
 
 /** نسخة ملفية SQLite في المكانين: بجوار القاعدة + المكان الثاني — تُستدعى يدوياً وعند الإقلاع (يومياً) */
 async function backupDatabaseFile(tag: 'manual' | 'auto', database: ShopsysDatabase | null, dbPath: string): Promise<string[]> {
-  const stamp = new Date().toISOString().replace(/[:.]/g, '-')
-  const written: string[] = []
-  const targets = [
-    join(dirname(dbPath), 'backups', tag),
-    join(resolveSecondaryBackupDir().dir, tag),
-  ]
-  for (const dir of targets) {
-    try {
-      mkdirSync(dir, { recursive: true })
-      const dest = join(dir, `${tag}-${stamp}.db`)
-      if (database) await database.raw.backup(dest)
-      else copyFileSync(dbPath, dest)
-      // تنظيف: أحدث 20 نسخة لكل مكان (لا امتلاء قرص بلا نهاية)
-      const files = freshStartEligibleFilesAt(userDataDir(), readdirSync(dir)
-        .filter((file) => file.endsWith('.db')).map((file) => ({ file, path: join(dir, file) })))
-        .map(({ file }) => file).sort()
-      for (const old of files.slice(0, Math.max(0, files.length - 20))) unlinkSync(join(dir, old))
-      written.push(dest)
-    } catch (error) {
-      logLine('backup', `تعذّرت النسخة إلى ${dir}: ${(error as Error).message}`)
+  if (shuttingDown) throw new Error('جارٍ إغلاق البرنامج — لم تبدأ النسخة الجديدة')
+  return backupJobs.run(undefined, async signal => {
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-')
+    const written: string[] = []
+    const completed: { dir: string; name: string }[] = []
+    const reviewPaths: string[] = []
+    let degraded = false
+    const secondary = resolveSecondaryBackupDir()
+    const targets = [...new Set([
+      join(dirname(dbPath), 'backups', tag),
+      join(secondary.dir, tag),
+    ])]
+    for (const dir of targets) {
+      signal.throwIfAborted()
+      try {
+        mkdirSync(dir, { recursive: true })
+        const name = `${tag}-${stamp}-${randomUUID()}.db`, dest = join(dir, name)
+        const result = await createRetentionCheckedBackup(dest, review => database ? copyOpenDatabaseSafely(database.raw, review) : copyDatabaseSafely(dbPath, review), signal)
+        signal.throwIfAborted()
+        if (!result.ok) {
+          degraded = true
+          reviewPaths.push(result.path)
+          logLine('backup', `حُفظت نسخة خام للمراجعة ${result.path} لكن ${result.message} — حُفظت النسخ الأقدم ولم تُحذف`)
+          continue
+        }
+        written.push(dest)
+        completed.push({ dir, name })
+      } catch (error) {
+        signal.throwIfAborted()
+        logLine('backup', `تعذّرت النسخة إلى ${dir}: ${(error as Error).message}`)
+      }
     }
-  }
-  if (tag === 'auto') {
-    const cfg = readDbLocation()
-    writeDbLocation({ ...cfg, lastFileBackupAt: new Date().toISOString() })
-  }
-  return written
+    signal.throwIfAborted()
+    // أسماء مختلفة أو رابط رمزي لا تثبت وجود وجهتين مختلفتين.
+    const distinctTargets = backupDestinationsDistinct(targets)
+    const completeBatch = !secondary.configuredUnavailable && distinctTargets && mayPruneBackupBatch(written.length, 2, degraded)
+    // افحص خطتي الوجهتين كاملتين قبل حذف أول ملف من أي منهما.
+    let historyWarning = false
+    const plans: { dir: string; publishedPath: string; candidates: { path: string }[] }[] = []
+    if (completeBatch) {
+      for (const { dir, name } of completed) {
+        try {
+          const files = freshStartEligibleFilesAt(userDataDir(), readdirSync(dir)
+            .filter((file) => file.endsWith('.db') && file !== name).map((file) => ({ file, path: join(dir, file) })))
+            .map(({ file }) => file).sort()
+          const candidates = files.slice(0, Math.max(0, files.length - 19)).map(file => ({ path: join(dir, file) }))
+          plans.push({ dir, publishedPath: join(dir, name), candidates })
+        } catch (error) { historyWarning = true; logLine('backup', `تعذّر فحص تدوير النسخ في ${dir}: ${(error as Error).message}`); break }
+      }
+      if (!historyWarning) {
+        const history = inspectPruningPlans(plans, deviceEncryptionKey)
+        if (!history.ok) { historyWarning = true; logLine('backup', history.message) }
+      }
+      if (!historyWarning) for (const { dir, candidates } of plans) {
+        try { for (const old of candidates) unlinkSync(old.path) }
+        catch (error) { logLine('backup', `تعذّر تدوير النسخ في ${dir}: ${(error as Error).message}`) }
+      }
+    }
+    // فشل أحد المكانين لا يؤجل إعادة المحاولة يوماً كاملاً.
+    if (tag === 'auto' && completeBatch && !historyWarning) {
+      const cfg = readDbLocation()
+      writeDbLocation({ ...cfg, lastFileBackupAt: new Date().toISOString() })
+    }
+    if (degraded) throw new Error(`حُفظت نسخة خام للمراجعة في: ${reviewPaths.join('، ')}. تعذر تأكيد اتساق أدلة اليومية؛ لم تُحذف النسخ الأقدم. لا تعتمد النسخة قبل مراجعتها، فهي تحتوي بياناتك المحلية.`)
+    if (secondary.configuredUnavailable) throw new Error('موقع النسخة المخصص غير متاح أو غير آمن؛ جرت محاولة النسخ للموقع البديل دون احتساب الدفعة ناجحة أو حذف النسخ القديمة. أوصل الموقع المخصص وتحقق من النسخ.')
+    if (!distinctTargets && written.length) throw new Error('تعذر إثبات اختلاف مجلدي النسخ؛ حُفظت النسخة المتاحة ولم تُحذف النسخ الأقدم. اختر وجهتين مختلفتين واحتفظ بنسخة خارج الجهاز.')
+    if (historyWarning) throw new Error('حُفظت النسخ الجديدة، لكن تعذر إثبات حفظ أدلة إحدى النسخ القديمة؛ لم يُحذف أي ملف قديم. راجع مساحة التخزين وسجل النسخ.')
+    return written
+  })
 }
 
 /* ── v1.0.9: درع البيانات — فحص سلامة عند الإقلاع واسترداد تلقائي من أحدث نسخة سليمة ──
@@ -827,6 +876,13 @@ async function openDatabase(): Promise<ShopsysDatabase> {
       if (Date.now() - lastAuto > 24 * 60 * 60 * 1000) {
         void backupDatabaseFile('auto', db, dbPath).then((files) => {
           if (files.length) logLine('backup', `نسخة تلقائية في ${files.length} مكان: ${files.join(' | ')}`)
+          if (files.length < 2 && !shuttingDown) void dialog.showMessageBox({ type: 'warning', title: 'تنبيه النسخ الاحتياطي', message: 'لم تكتمل النسخ في المكانين', detail: 'راجع صلاحيات ومكانَي النسخ، واحتفظ بنسخة خارج الجهاز. ستُعاد المحاولة عند الإقلاع التالي.', buttons: ['حسناً'] }).catch(() => undefined)
+        }).catch((error: unknown) => {
+          const message = error instanceof Error ? error.message : String(error)
+          logLine('backup', `تنبيه النسخة التلقائية: ${message}`)
+          // لا نفتح حواراً جديداً أثناء إغلاق البرنامج أو تثبيت التحديث؛
+          // لا تُسجَّل الدفعة الملغاة ناجحة، فتُعاد المحاولة عند الإقلاع.
+          if (!shuttingDown) void dialog.showMessageBox({ type: 'warning', title: 'تنبيه النسخ الاحتياطي', message: 'يلزم مراجعة النسخة الاحتياطية', detail: message, buttons: ['حسناً'] }).catch(() => undefined)
         })
       }
       return db
@@ -1152,6 +1208,12 @@ function wireUpdater(): void {
     // نُدير الإغلاق والحفظ يدوياً ثم نطلق المثبّت الصامت؛ لا نكرر معالج quit.
     autoUpdater.autoInstallOnAppQuit = false
     autoUpdater.autoRunAppAfterInstall = true
+    /* D-1 (قرار المالك 2026-12-16: بلا توقيع كود حاليًا) — تقوية مجانية بلا أثر على العملاء:
+       القناة المستقرة فقط (لا تُثبَّت نسخة تجريبية) ومنع الرجوع إلى إصدار أقدم عبر تغيير القناة
+       (هجوم الرجوع إلى نسخة قديمة ضعيفة). القيم الافتراضية هي نفسها، لكنها تُثبَّت صراحةً
+       كي لا تتغير مع ترقية electron-updater. */
+    autoUpdater.allowDowngrade = false
+    autoUpdater.allowPrerelease = false
     if (process.platform === 'win32') (autoUpdater as import('electron-updater').NsisUpdater).installDirectory = installationDir()
     ensureUpdaterFeed(autoUpdater)
     autoUpdater.on('checking-for-update', () => recordUpdaterState({ status: 'checking' }))
@@ -1195,14 +1257,17 @@ function wireUpdater(): void {
    الدالة فتخرج فوراً بلا نسخة — الآن تُمرَّر القاعدة المغلقة للنسخ). */
 let backupTimer: NodeJS.Timeout | null = null
 
-function pruneGeneration(kind: RotationKind): void {
+function pruneGeneration(kind: RotationKind, publishedPath: string): void {
   const dir = join(app.getPath('userData'), 'backups', kind)
   if (!existsSync(dir)) return
   const files = readdirSync(dir).filter((file) => file.endsWith('.db')).map((file) => ({
     path: join(dir, file), mtimeMs: statSync(join(dir, file)).mtimeMs,
   }))
   const currentFiles = freshStartEligibleFilesAt(userDataDir(), files)
-  for (const file of filesToPrune(currentFiles, ROTATION[kind].keep)) {
+  const candidates = backupsToPrune(currentFiles, ROTATION[kind].keep, publishedPath)
+  const history = inspectPrunableHistories(candidates, publishedPath, deviceEncryptionKey)
+  if (!history.ok) { logLine('backup', history.message); return }
+  for (const file of candidates) {
     try {
       unlinkSync(file.path)
     } catch {
@@ -1211,46 +1276,64 @@ function pruneGeneration(kind: RotationKind): void {
   }
 }
 
-async function rotateBackups(target: ShopsysDatabase | null = database): Promise<void> {
-  if (!target) return
-  const stamp = new Date().toISOString().replace(/[:.]/g, '-')
-  for (const kind of Object.keys(ROTATION) as RotationKind[]) {
-    const dest = join(app.getPath('userData'), 'backups', kind, `${kind}-${stamp}.db`)
-    const lastKey = `backup_last_${kind}`
-    try {
-      /* داخل try: فشل المجلد (قرص ممتلئ/صلاحيات) لا يُسقط الإقلاع (بلاغ: فجوات الإقلاع) */
-      mkdirSync(join(app.getPath('userData'), 'backups', kind), { recursive: true })
-      const last = target.getMeta(lastKey)
-      const lastMs = last ? Date.parse(last) : 0
-      if (Date.now() - lastMs < ROTATION[kind].ms) continue
-      await target.raw.backup(dest)
-      target.setMeta(lastKey, new Date().toISOString())
-      pruneGeneration(kind)
-    } catch (error) {
-      logLine('backup', `تعذّرت النسخة ${kind}: ${(error as Error).message}`)
+async function rotateBackups(target: ShopsysDatabase | null = database, parentSignal?: AbortSignal): Promise<void> {
+  if (!target || (shuttingDown && !parentSignal)) return
+  return backupJobs.run(parentSignal, async (signal) => {
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-')
+    for (const kind of Object.keys(ROTATION) as RotationKind[]) {
+      if (signal?.aborted) return
+      const dest = join(app.getPath('userData'), 'backups', kind, `${kind}-${stamp}-${randomUUID()}.db`)
+      const lastKey = `backup_last_${kind}`
+      try {
+        /* داخل try: فشل المجلد (قرص ممتلئ/صلاحيات) لا يُسقط الإقلاع (بلاغ: فجوات الإقلاع) */
+        mkdirSync(join(app.getPath('userData'), 'backups', kind), { recursive: true })
+        const last = target.getMeta(lastKey)
+        const lastMs = last ? Date.parse(last) : 0
+        if (Date.now() - lastMs < ROTATION[kind].ms) continue
+        const result = await createRetentionCheckedBackup(dest, review => copyOpenDatabaseSafely(target.raw, review), signal)
+        if (signal?.aborted) return
+        if (!result.ok) {
+          logLine('backup', `حُفظت نسخة ${kind} خام للمراجعة ${result.path} لكن ${result.message} — لم تُحذف النسخ الأقدم`)
+          continue
+        }
+        // لا تؤجل محاولة لاحقة إذا لم تُنشر نسخة سليمة.
+        target.setMeta(lastKey, new Date().toISOString())
+        pruneGeneration(kind, dest)
+      } catch (error) {
+        if (signal?.aborted) return
+        logLine('backup', `تعذّرت النسخة ${kind}: ${(error as Error).message}`)
+      }
     }
-  }
+  })
 }
 
 /** v1.0.22: نسخة قبل التحديث — مستقلة عن الجداول الزمنية، تُؤخذ فور اكتمال تنزيل التحديث */
 let preUpdateBackup: Promise<string | null> | null = null
 
-async function backupBeforeUpdate(version: string): Promise<string | null> {
-  if (!database) return null
-  const dir = join(app.getPath('userData'), 'backups', 'pre-update')
-  mkdirSync(dir, { recursive: true })
-  const stamp = new Date().toISOString().replace(/[:.]/g, '-')
-  const dest = join(dir, `pre-update-${version}-${stamp}.db`)
-  await database.raw.backup(dest)
-  const files = readdirSync(dir).filter((f) => f.endsWith('.db')).map((f) => ({
-    path: join(dir, f), mtimeMs: statSync(join(dir, f)).mtimeMs,
-  }))
-  const currentFiles = freshStartEligibleFilesAt(userDataDir(), files)
-  for (const old of filesToPrune(currentFiles, PRE_UPDATE_KEEP)) {
-    try { unlinkSync(old.path) } catch { /* مشغول — الجولة القادمة */ }
-  }
-  logLine('backup', `نسخة قبل التحديث إلى ${version}: ${dest}`)
-  return dest
+async function backupBeforeUpdate(version: string, parentSignal?: AbortSignal): Promise<string | null> {
+  const target = database
+  if (!target || (shuttingDown && !parentSignal)) return null
+  return backupJobs.run(parentSignal, async signal => {
+    const dir = join(app.getPath('userData'), 'backups', 'pre-update')
+    mkdirSync(dir, { recursive: true })
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-')
+    const dest = join(dir, `pre-update-${version}-${stamp}-${randomUUID()}.db`)
+    const result = await createRetentionCheckedBackup(dest, review => copyOpenDatabaseSafely(target.raw, review), signal)
+    signal.throwIfAborted()
+    if (!result.ok) throw new Error(`حُفظت نسخة خام قبل التحديث للمراجعة في ${result.path}، لكن ${result.message}؛ لم تُحذف النسخ الأقدم ولم يبدأ التحديث`)
+    const files = readdirSync(dir).filter((f) => f.endsWith('.db')).map((f) => ({
+      path: join(dir, f), mtimeMs: statSync(join(dir, f)).mtimeMs,
+    }))
+    const currentFiles = freshStartEligibleFilesAt(userDataDir(), files)
+    const candidates = backupsToPrune(currentFiles, PRE_UPDATE_KEEP, dest)
+    const history = inspectPrunableHistories(candidates, dest, deviceEncryptionKey)
+    if (history.ok) for (const old of candidates) {
+      try { unlinkSync(old.path) } catch { /* مشغول — الجولة القادمة */ }
+    }
+    else logLine('backup', history.message)
+    logLine('backup', `نسخة قبل التحديث إلى ${version}: ${dest}`)
+    return dest
+  })
 }
 
 /* ── IPC ── */
@@ -1433,6 +1516,17 @@ function wireIpc(): void {
     })) throw new Error('مصدر قراءة لقطة قاعدة البيانات غير موثوق')
     return db().getSnapshot(storeName)
   })
+  // نفس سياسة قراءتي الترطيب؛ اللقطتان تؤخذان من معاملة SQLite واحدة.
+  ipcMain.handle('database:getSnapshotPair', (event): readonly [SnapshotDto, SnapshotDto] => {
+    const knownWindowIds = new Set([
+      ...(mainWindow && !mainWindow.isDestroyed() ? [mainWindow.webContents.id] : []),
+      ...satelliteWebContents().map((webContents) => webContents.id),
+    ])
+    for (const storeName of ['shopsys-app', 'shopsys-data']) {
+      if (!canReadDesktopSnapshot({ senderId: event.sender.id, knownWindowIds, senderUrl: event.sender.getURL(), appIndexFileUrl: APP_INDEX_FILE_URL, devOrigin, storeName })) throw new Error('مصدر قراءة لقطتي قاعدة البيانات غير موثوق')
+    }
+    return db().getSnapshotPair()
+  })
   ipcMain.handle('database:saveSnapshot', (event, input: SaveSnapshotInput) => {
     requireAuthorizedWebContents(event.sender.id)
     const result = db().saveSnapshot(input)
@@ -1462,14 +1556,18 @@ function wireIpc(): void {
   ipcMain.handle('database:integrityCheck', (event) => { requireAuthorizedWebContents(event.sender.id); return db().integrityCheck() })
   ipcMain.handle('database:schemaVersion', (event) => { requireAuthorizedWebContents(event.sender.id); return db().schemaVersion() })
 
-  ipcMain.handle('print:print', async (_event, html: string, silent: boolean, printerName?: string) => {
+  ipcMain.handle('print:print', async (event, html: string, silent: boolean, printerName?: string) => {
+    if (!trustedAppSender(event.sender)) throw new Error('طلب طباعة من مصدر غير موثوق')
     await printHtml(html, silent, printerName)
   })
   ipcMain.handle('print:printers', () => listPrinters())
 
   /* v1.0.13 — إرسال مستند PDF عبر واتساب: توليد + حفظ + حافظة + فتح المحادثة */
-  ipcMain.handle('pdf:export-share', (_event, html: string, fileName: string, waLink?: string) =>
-    exportPdfShare(html, fileName, waLink))
+  ipcMain.handle('pdf:export-share', (event, html: string, fileName: string, waLink?: string) => {
+    /* مراجعة 2026-12-16: نفس تحقق print:print — القناة تكتب ملفًا في التنزيلات ويفتح رابطًا خارجيًا، فلا تُترك لأي مُصيّر يحمل الـpreload فقط. */
+    if (!trustedAppSender(event.sender)) throw new Error('طلب تصدير PDF من مصدر غير موثوق')
+    return exportPdfShare(html, fileName, waLink)
+  })
 
   /* §102 — مضيف شبكة المحل: خادم ws في هذه العملية، منطق المضيف في المُصيّر */
   initLanHostIpc(() => mainWindow)
@@ -1542,7 +1640,7 @@ function wireIpc(): void {
     }
     const result = mainWindow ? await dialog.showSaveDialog(mainWindow, options) : await dialog.showSaveDialog(options)
     if (result.canceled || !result.filePath) return { ok: false as const, canceled: true as const }
-    await database.raw.backup(result.filePath)
+    await copyOpenDatabaseSafely(database.raw, result.filePath)
     logLine('export', `نسخة كاملة للتنزيل: ${result.filePath}`)
     return { ok: true as const, path: result.filePath }
   })
@@ -1600,7 +1698,20 @@ function wireIpc(): void {
     }
   })
 
-  ipcMain.handle('keyRecovery:export', async (_event, args: { passphrase?: unknown; deviceId?: unknown }) => {
+  /* مراجعة 2026-12-13 (أمن): شاشات الاسترداد تعمل قبل الجلسة، لكن لا يصل إليها إلا مرسل من
+     نوافذ التطبيق المعروفة التي تعرض صفحة التطبيق نفسها — مثل قراءة اللقطة و«بدء قاعدة جديدة». */
+  const trustedAppSender = (webContents: Electron.WebContents): boolean => canTrustAppSender({
+    senderId: webContents.id,
+    knownWindowIds: new Set<number>([
+      ...(mainWindow && !mainWindow.isDestroyed() ? [mainWindow.webContents.id] : []),
+      ...satelliteWebContents().map((webContents) => webContents.id),
+    ]),
+    senderUrl: webContents.getURL(),
+    appIndexFileUrl: APP_INDEX_FILE_URL,
+    devOrigin,
+  })
+  ipcMain.handle('keyRecovery:export', async (event, args: { passphrase?: unknown; deviceId?: unknown }) => {
+    if (!trustedAppSender(event.sender)) return { ok: false as const, reason: 'طلب غير موثوق' }
     const passphrase = typeof args?.passphrase === 'string' ? args.passphrase : ''
     const deviceId = typeof args?.deviceId === 'string' ? args.deviceId : 'unknown'
     const problem = validateRecoveryPassphrase(passphrase)
@@ -1619,7 +1730,8 @@ function wireIpc(): void {
     return { ok: true as const, path: result.filePath }
   })
 
-  ipcMain.handle('keyRecovery:import', async (_event, args: { passphrase?: unknown }) => {
+  ipcMain.handle('keyRecovery:import', async (event, args: { passphrase?: unknown }) => {
+    if (!trustedAppSender(event.sender)) return { ok: false as const, reason: 'طلب غير موثوق' }
     const passphrase = typeof args?.passphrase === 'string' ? args.passphrase : ''
     if (!passphrase.trim()) return { ok: false as const, reason: 'أدخل كلمة مرور ملف الاسترداد' }
     const options = {
@@ -1745,7 +1857,9 @@ function wireIpc(): void {
       isCustom,
       secondaryBackupDir: secondary.dir,
       secondaryIsDefault: secondary.isDefault,
+      secondaryUnavailable: secondary.configuredUnavailable,
       lastFileBackupAt: readDbLocation().lastFileBackupAt,
+      collectionMirrorsDeferred: database?.hasDeferredCollectionMirrors() ?? false,
     }
   })
 
@@ -1857,27 +1971,24 @@ function wireIpc(): void {
       return { ok: false as const, error }
     }
     const { dbPath } = resolveDbPath()
+    if (!database || !activeDatabasePath || activeDatabasePath !== dbPath) return { ok: false as const, error: 'تغير مسار قاعدة التشغيل أو أُغلق الاتصال — أعد تشغيل التطبيق قبل النقل' }
     const dest = join(dir, 'shopsys.db')
     if (dest === dbPath) return { ok: false as const, canceled: true as const }
-    if (existsSync(dest)) {
-      const confirm = await dialog.showMessageBox(mainWindow!, {
-        type: 'warning',
-        title: 'يوجد ملف قاعدة بهذا الاسم',
-        message: `يوجد ملف shopsys.db في المجلد المختار. سيُستبدل بنسخة قاعدتك الحالية — واصل؟`,
-        buttons: ['إلغاء', 'استبدال ونقل'],
-        defaultId: 0, cancelId: 0,
-      })
-      if (confirm.response !== 1) return { ok: false as const, canceled: true as const }
-    }
+    // لا نستبدل أي قاعدة موجودة، حتى إن وافق المستخدم على اختيار المجلد نفسه.
+    // copyDatabaseSafely يفحص أيضاً الملفات المرافقة وسباق إنشاء الوجهة.
+    if (existsSync(dest)) return { ok: false as const, error: 'يوجد ملف shopsys.db في المجلد — اختر مجلداً فارغاً، لم يُستبدل أي ملف' }
     try {
-      if (database) { database.close(); database = null }
-      mkdirSync(dir, { recursive: true })
-      copyFileSync(dbPath, dest)
-      for (const ext of ['-wal', '-shm']) {
-        const src = dbPath + ext
-        if (existsSync(src)) copyFileSync(src, dest + ext)
-      }
-      writeDbLocation({ ...readDbLocation(), customDbPath: dest, customDbOpenedAt: null })
+      await moveDatabaseWithRecovery({
+        flush: flushRenderer,
+        close: () => { if (!database) throw new Error('قاعدة البيانات غير مفتوحة'); database.close(); database = null },
+        copy: () => copyDatabaseSafely(dbPath, dest),
+        point: () => writeDbLocation({ ...readDbLocation(), customDbPath: dest, customDbOpenedAt: null }),
+        reopenOriginal: async () => { database = await ShopsysDatabase.open(dbPath, { backupsDir: join(dirname(dbPath), 'backups') }) },
+        resume: () => {
+          mainWindow?.webContents.send('persistence:resume')
+          for (const wc of satelliteWebContents()) wc.send('persistence:resume')
+        },
+      })
       logLine('db-move', `نُقلت القاعدة إلى ${dest} — الأصل باقٍ في ${dbPath} كنسخة أمان`)
       // ردّ الجواب أولاً ثم أعد التشغيل كي يستلمه المُصيّر
       setTimeout(() => { app.relaunch(); app.exit(0) }, 600)
@@ -1919,6 +2030,8 @@ let shutdownWork: Promise<void> | null = null
 function shutdownApplication(update: boolean): Promise<void> {
   if (shutdownWork) return shutdownWork
   shuttingDown = true
+  // أوقف نشر/تقليم النسخ الجارية (الدوارة واليدوية والتلقائية) قبل الإغلاق.
+  backupJobs.cancelAll()
   mainWindow?.setEnabled(false)
   shutdownWork = (async () => {
     const closing = database
@@ -1927,6 +2040,9 @@ function shutdownApplication(update: boolean): Promise<void> {
       await installSilentUpdate({
         flush: flushRenderer,
         protect: async () => {
+          // النسخ الملغاة قد تبقى داخل SQLite حتى يعود النسخ الأصلي؛ لا نبدأ
+          // المثبّت أو نغلق الاتصال حتى تنتهي، ولو تطلّب ذلك إلغاء التحديث.
+          await withAbortDeadline(signal => backupJobs.waitForIdle(signal), 30_000, 'لم تنتهِ عمليات النسخ السابقة — لم يُثبَّت التحديث')
           if (!activeDatabasePath) throw new Error('تعذّر معرفة مسار قاعدة التشغيل')
           // حماية المسار تمت قبل فتح SQLite؛ لا نحرّك المؤشر تحت اتصال حي. نتحقق هنا
           // بعد flush من أن الاتصال الحي ما زال يشير إلى الملف المحمي خارج مجلد التثبيت.
@@ -1941,7 +2057,7 @@ function shutdownApplication(update: boolean): Promise<void> {
         backup: async () => {
           if (preUpdateBackup) await withDeadline(preUpdateBackup, 30_000, 'لم تنتهِ نسخة ما قبل التحديث — لم يُثبَّت التحديث')
           // نسخة حديثة بعد تفريغ طوابير الواجهة، لا نسخة وقت التنزيل فقط.
-          const backed = await withDeadline(backupBeforeUpdate(downloadedUpdateVersion!), 30_000, 'تجاوزت النسخة قبل التحديث مهلة الانتظار — لم يُثبَّت التحديث')
+          const backed = await withAbortDeadline(signal => backupBeforeUpdate(downloadedUpdateVersion!, signal), 30_000, 'تجاوزت النسخة قبل التحديث مهلة الانتظار — لم يُثبَّت التحديث')
           if (!backed) throw new Error('تعذّرت النسخة الاحتياطية قبل التحديث — لم يُثبَّت التحديث')
         },
         close: () => { closing.close(); database = null; if (backupTimer) clearInterval(backupTimer) },
@@ -1955,8 +2071,18 @@ function shutdownApplication(update: boolean): Promise<void> {
     } else {
       await flushRenderer()
       await gracefulShutdown({
-        backup: () => rotateBackups(closing),
-        closeDb: () => { closing.close(); database = null; if (backupTimer) clearInterval(backupTimer) },
+        backup: async (signal) => {
+          await backupJobs.waitForIdle(signal)
+          await rotateBackups(closing, signal)
+        },
+        closeDb: () => {
+          // الإغلاق يجب أن ينتهي حتى لو علقت النسخة الأصلية؛ لا نغلق اتصالاً
+          // تستخدمه عملية نسخ حيّة، بل نترك النظام يغلقه عند خروج العملية.
+          if (backupJobs.hasActive) logLine('shutdown', 'نسخة سابقة لم تنتهِ — يُترك الاتصال للنظام عند الخروج')
+          else closing.close()
+          database = null
+          if (backupTimer) clearInterval(backupTimer)
+        },
         exit: (code) => app.exit(code), log: logLine, timeoutMs: 8_000,
       })
     }

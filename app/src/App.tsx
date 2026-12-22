@@ -34,6 +34,7 @@ import { pathAllowedForSetup } from './core/coaVisibility.ts'
 import { labelFor } from './core/activityLabels.ts'
 import { useEffectiveBranchScope } from './ui/hooks/useNavSections.ts'
 import { FirstRunWizard } from './ui/setup/FirstRunWizard.tsx'
+import { useFirstRunCommit } from './data/firstRunPersistence.ts'
 import { LegalGate, LegalPage } from './ui/LegalGate.tsx'
 import { LEGAL_VERSION } from './core/legal.ts'
 import { MainLayout } from './ui/layout/MainLayout.tsx'
@@ -73,6 +74,7 @@ const ContractingInvoicesPage = lazy(() => import('./ui/pages/ContractingInvoice
 const SaleReturnsPage = lazy(() => import('./ui/pages/SaleReturnsPage.tsx').then((module) => ({ default: module.SaleReturnsPage })))
 const ShiftsPage = lazy(() => import('./ui/pages/ShiftsPage.tsx').then((module) => ({ default: module.ShiftsPage })))
 const DeliveryTasksPage = lazy(() => import('./ui/pages/DeliveryTasksPage.tsx').then((module) => ({ default: module.DeliveryTasksPage })))
+const DeliveryNotesPage = lazy(() => import('./ui/pages/DeliveryNotesPage.tsx').then((module) => ({ default: module.DeliveryNotesPage })))
 const JournalPage = lazy(() => import('./ui/pages/JournalPage.tsx').then((module) => ({ default: module.JournalPage })))
 const CoaPage = lazy(() => import('./ui/pages/CoaPage.tsx').then((module) => ({ default: module.CoaPage })))
 const TrialBalancePage = lazy(() => import('./ui/pages/TrialBalancePage.tsx').then((module) => ({ default: module.TrialBalancePage })))
@@ -155,6 +157,7 @@ const AppearancePage = lazy(() => import('./ui/pages/AppearancePage.tsx').then((
 const TelegramPage = lazy(() => import('./ui/pages/TelegramPage.tsx').then((module) => ({ default: module.TelegramPage })))
 const AssetsPage = lazy(() => import('./ui/pages/AssetsPage.tsx').then((module) => ({ default: module.AssetsPage })))
 const ExternalCommissionsPage = lazy(() => import('./ui/pages/ExternalCommissionsPage.tsx').then((module) => ({ default: module.ExternalCommissionsPage })))
+const IfrsProvisionsPage = lazy(() => import('./ui/pages/IfrsProvisionsPage.tsx').then((module) => ({ default: module.IfrsProvisionsPage })))
 
 function usePageTitle(): string {
   const { pathname } = useLocation()
@@ -219,6 +222,7 @@ const APP_ROUTES = (<>
 <Route path="/parties/installments" element={<InstallmentsPage />} />
 <Route path="/maintenance/tickets" element={<MaintenancePage />} />
 <Route path="/sales/delivery-tasks" element={<DeliveryTasksPage />} />
+<Route path="/sales/delivery-notes" element={<DeliveryNotesPage />} />
 <Route path="/laundry/orders" element={<LaundryPage />} />
 <Route path="/bookings" element={<BookingsPage />} />
 <Route path="/rental/fleet" element={<EquipmentPage />} />
@@ -266,6 +270,7 @@ const APP_ROUTES = (<>
 <Route path="/accounting/payment-terminals" element={<PaymentTerminalsPage />} />
 <Route path="/accounting/cheques" element={<ChequesPage />} />
 <Route path="/accounting/assets" element={<AssetsPage />} />
+<Route path="/accounting/ifrs" element={<IfrsProvisionsPage />} />
 <Route path="/accounting/external-commissions" element={<ExternalCommissionsPage />} />
 <Route path="/branches" element={<BranchesPage />} />
 <Route path="/reports" element={<ReportsPage />} />
@@ -608,6 +613,7 @@ export default function App() {
      حقيقي، وفشل القراءة يعرض شاشة استرداد بدل المعالج (والكتابة ممنوعة). */
   const [hydrationFailure, setHydrationFailure] = useState<string | null>(null)
   const [storageConflict, setStorageConflict] = useState<{ storeName: string; message: string } | null>(null)
+  const [hydrationTimeout, setHydrationTimeout] = useState(false)
   useEffect(() => {
     const onConflict = (event: Event) => {
       const detail = (event as CustomEvent<{ storeName?: unknown; message?: unknown }>).detail
@@ -639,7 +645,14 @@ export default function App() {
     const offData = useDataStore.persist.onFinishHydration(check)
     check()
     const poll = setInterval(check, 500) /* فشل الترطيب لا يُطلق onFinishHydration */
-    return () => { offApp(); offData(); clearInterval(poll) }
+    /* 1.0.84: لا انتظار بلا نهاية — إن لم تُفتح القاعدة ولم يُبلَّغ عن سبب خلال
+       دقيقتين تُعرض رسالة تشرح الحالة مع إعادة المحاولة (كانت الدوّارة تدور أبدًا). */
+    const timeout = setTimeout(() => {
+      if (!useAppStore.persist.hasHydrated() || !useDataStore.persist.hasHydrated()) {
+        setHydrationTimeout(true)
+      }
+    }, 120_000)
+    return () => { offApp(); offData(); clearInterval(poll); clearTimeout(timeout) }
   }, [storesHydrated])
   // ترحيل سنوات ما قبل عزل الفروع: تُسند الفترات القديمة غير الموسومة إلى الرئيسي
   // قبل إظهار التطبيق؛ وإلا قد تُعامل فترة قديمة كأنها تغطي دفاتر كل الفروع.
@@ -677,6 +690,7 @@ export default function App() {
   const legal = legalCurrent && legalCurrent.version === LEGAL_VERSION ? legalCurrent : null
   /* لا يُرسل أي شيء يحمل معرّف الجهاز قبل قبول الإصدار الحالي من الاتفاقية — وإلا
      فالمحدَّث الذي لم يوافق بعد على الإفصاح الجديد يرسل بياناته قبل موافقته. */
+  const firstRunCommitPending = useFirstRunCommit((s) => s.pending)
   const legalAccepted = legal !== null
   const seed = useDataStore((s) => s.seed)
 
@@ -1064,7 +1078,7 @@ export default function App() {
 
   /* ث1: لا حكم على الترخيص (ولا شاشة قفل) قبل انتهاء إعادة التحقق من التوقيع —
      وإلا ومضت شاشة «انتهى اشتراكك» لعميل مفعّل في نافذة الفحص. */
-  if (setup.completed && licenseAudit.status === 'checking') {
+  if (setup.completed && !firstRunCommitPending && licenseAudit.status === 'checking') {
     return (
       <>
         <div className="min-h-screen flex items-center justify-center bg-slate-50 dark:bg-slate-950">
@@ -1080,7 +1094,7 @@ export default function App() {
   }
 
   // القفل (القرار 28): بعد اكتمال الإعداد، أي حالة غير سارية ⇒ الشاشة المقفلة فقط
-  if (setup.completed && lockReason) {
+  if (setup.completed && !firstRunCommitPending && lockReason) {
     return (
       <>
         <LockScreen reason={lockReason} state={licenseState} />
@@ -1122,14 +1136,32 @@ export default function App() {
         <DataRecoveryScreen reason={hydrationFailure} />
       ) : !storesHydrated || !satClaimed ? (
         <div className="min-h-screen flex items-center justify-center bg-slate-50 dark:bg-slate-950">
-          <div className="text-center space-y-3">
+          <div className="text-center space-y-3 px-6">
             <div className="text-4xl animate-pulse">🏛️</div>
-            <div className="text-[13px] font-black text-slate-400">تَحَكَّم — جارٍ فتح قاعدة البيانات…</div>
+            {hydrationTimeout ? (
+              <>
+                <div className="text-[13px] font-black text-slate-600 dark:text-slate-300" data-hydration-timeout="true">
+                  تَحَكَّم — تعذّر فتح قاعدة البيانات خلال دقيقتين
+                </div>
+                <p className="text-xs text-slate-500 dark:text-slate-400 max-w-sm">
+                  لم يُبلَّغ عن خطأ محدد. أغلق التطبيق وافتحه مرة أخرى؛ إن تكرر الأمر فاستعد آخر نسخة احتياطية
+                  من مجلد النسخ بجانب قاعدة البيانات، أو تواصل مع الدعم مع ملف السجل main.log.
+                </p>
+                <button
+                  onClick={() => window.location.reload()}
+                  className="px-5 py-2 rounded-xl text-sm font-bold text-white bg-brand-600 hover:bg-brand-700 transition-colors"
+                >
+                  🔄 إعادة المحاولة
+                </button>
+              </>
+            ) : (
+              <div className="text-[13px] font-black text-slate-400">تَحَكَّم — جارٍ فتح قاعدة البيانات…</div>
+            )}
           </div>
         </div>
       ) : !legal ? (
         <><LegalGate /></>
-      ) : setup.completed ? (
+      ) : setup.completed && !firstRunCommitPending ? (
         satDescriptor?.type === 'view'
           ? <SatelliteViewRoot descriptor={satDescriptor} />
           : <Shell satellite={satelliteBoot} />

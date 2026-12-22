@@ -13,11 +13,35 @@
  */
 
 import { localStampCompact } from './time.ts'
+import { openingKey } from './openingBalances.ts'
 
 export interface ExportSheet {
   nameAr: string
   headers: string[]
   rows: (string | number | null | undefined)[][]
+}
+
+/**
+ * ورقة طرف (عميل/مورد) — الرصيد الافتتاحي يُقرأ من **الدفتر**: خريطة `openingBalances` التي تُرحَّل منها
+ * قيود الافتتاح (1104/2101) وتقرؤها كشوف الأطراف وث7. البند 7 (متابعة 4): كان العمود يقرأ حقلاً
+ * `openingBalanceMinor` لا يملكه `Customer`/`Supplier` أصلاً، فيُصدَّر **فارغاً دائماً** بينما الدفتر
+ * يحمل الرصيد — المحاسب يطابق التصدير بالكشف فيجد فرقاً ليس في الدفتر (تصدير ≠ كشف ≠ دفتر).
+ * سجل قديم يحمل رقماً في ذلك الحقل (شكل قديم/استيراد) لا يطابق الدفتر ⇒ يُعلَّم في «ملاحظة» ولا يُخمَّن
+ * ولا يُنسخ إلى العمود؛ قرار المعالجة في شاشة الأرصدة الافتتاحية.
+ */
+function partySheet(nameAr: string, s: Snapshot, parties: Snapshot[], kind: 'customer' | 'supplier'): ExportSheet {
+  const map: Record<string, unknown> = s.openingBalances && typeof s.openingBalances === 'object' ? s.openingBalances : {}
+  const ledgerOpening = (id: unknown): number => { const v = map[openingKey(kind, Number(id))]; return typeof v === 'number' && Number.isFinite(v) ? v : 0 }
+  const note = (party: Snapshot, ledgerMinor: number): string => {
+    const legacy = party.openingBalanceMinor
+    if (typeof legacy !== 'number' || !Number.isFinite(legacy) || legacy === ledgerMinor) return ''
+    return `حقل افتتاحي قديم ${(legacy / 100).toFixed(2)} لا يطابق الدفتر ${(ledgerMinor / 100).toFixed(2)} — راجع شاشة الأرصدة الافتتاحية`
+  }
+  return {
+    nameAr,
+    headers: ['المعرف', 'الاسم', 'الهاتف', 'العنوان', 'الرصيد الافتتاحي', 'نشط', 'ملاحظة'],
+    rows: parties.map((c) => { const ledger = ledgerOpening(c.id); return [c.id, c.nameAr, c.phone ?? '', c.address ?? '', money(ledger), c.active === false ? 'لا' : 'نعم', note(c, ledger)] }),
+  }
 }
 
 /* eslint-disable @typescript-eslint/no-explicit-any — استقبال لقطة المتجر كما هي */
@@ -42,20 +66,8 @@ export function buildFullExportSheets(s: Snapshot): ExportSheet[] {
       ]),
     })
   }
-  if (Array.isArray(s.customers)) {
-    sheets.push({
-      nameAr: 'العملاء',
-      headers: ['المعرف', 'الاسم', 'الهاتف', 'العنوان', 'الرصيد الافتتاحي', 'نشط'],
-      rows: s.customers.map((c: Snapshot) => [c.id, c.nameAr, c.phone ?? '', c.address ?? '', money(c.openingBalanceMinor), c.active === false ? 'لا' : 'نعم']),
-    })
-  }
-  if (Array.isArray(s.suppliers)) {
-    sheets.push({
-      nameAr: 'الموردون',
-      headers: ['المعرف', 'الاسم', 'الهاتف', 'العنوان', 'الرصيد الافتتاحي', 'نشط'],
-      rows: s.suppliers.map((c: Snapshot) => [c.id, c.nameAr, c.phone ?? '', c.address ?? '', money(c.openingBalanceMinor), c.active === false ? 'لا' : 'نعم']),
-    })
-  }
+  if (Array.isArray(s.customers)) sheets.push(partySheet('العملاء', s, s.customers, 'customer'))
+  if (Array.isArray(s.suppliers)) sheets.push(partySheet('الموردون', s, s.suppliers, 'supplier'))
   if (Array.isArray(s.employees)) {
     sheets.push({
       nameAr: 'الموظفون',

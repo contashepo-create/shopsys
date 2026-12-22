@@ -66,8 +66,11 @@ const interfaceStart = repoSource.indexOf('interface DataState {')
 const interfaceEnd = repoSource.indexOf('\n}\n', interfaceStart)
 const operations = [...new Set([...repoSource.slice(interfaceStart, interfaceEnd).matchAll(/^ {2}([A-Za-z_$][\w$]*): \(/gm)].map((m) => m[1]))]
 
+/* خريطة صلاحيات الأفعال وقائمة الأفعال المُؤرَّخة باليوم (2026-12-14) تُعدّدان أسماء الأفعال نصًا بلا استدعاء — ليستا واجهة،
+   فلا تُحسب توصيلًا (وإلا صار كل فعل غير موصول «موصولًا»). */
+const NON_UI_CORPUS = [join('src', 'data', 'repo.ts'), join('src', 'core', 'actionPermissions.ts'), join('src', 'core', 'todayDatedPostingActions.ts')]
 const productionCorpus = [...reachable]
-  .filter((file) => !file.endsWith(join('src', 'data', 'repo.ts')))
+  .filter((file) => !NON_UI_CORPUS.some((excluded) => file.endsWith(excluded)))
   .map((file) => readFileSync(file, 'utf8'))
   .join('\n')
 
@@ -109,6 +112,16 @@ R.ok(`${orphan.length} عملية غير موصولة — كل واحدة موث
 
 /* ——— ملفات لا يستوردها أحد: إما موت أو مدخل خلفي مقصود ——— */
 const DOCUMENTED_DEAD_FILES = new Map([
+  ['desktop/sqlite/design/core-domain-codec.ts', 'تصميم وتحويل في الذاكرة فقط — مختبر وغير موصل بالترحيل أو التشغيل'],
+  ['desktop/sqlite/businessMigrationTrial.ts', 'تجربة ترحيل أعمال معزولة — مختبرة وغير موصلة بالإنتاج'],
+  ['desktop/sqlite/inventoryMigrationTrial.ts', 'تجربة مخزون ومشتريات معزولة — مختبرة وغير موصلة بالإنتاج'],
+  ['desktop/sqlite/journalMigrationTrial.ts', 'تجربة اليومية المعزولة — مختبرة وغير موصلة بالإنتاج'],
+  ['desktop/sqlite/migrationInventory.ts', 'جرد ترحيل للقراءة فقط — أداة اختبار غير موصلة بالإنتاج'],
+  ['desktop/sqlite/mirrorReconciliation.ts', 'مقارنة مرايا للقراءة فقط — أداة اختبار غير موصلة بالإنتاج'],
+  ['desktop/sqlite/ledgerReconciliation.ts', 'مطابقة اليومية والتدقيق للقراءة فقط — أداة اختبار غير موصلة بالإنتاج'],
+  ['desktop/sqlite/ledgerRepairTrial.ts', 'تجربة تصحيح أدلة على نسخة معزولة — غير موصلة بالإنتاج'],
+  ['desktop/sqlite/shadowProjection.ts', 'إسقاط لقطات معزول — مختبر وغير موصل بالإنتاج'],
+  ['desktop/sqlite/snapshotBundleTrial.ts', 'حزمة قاعدة ومرفقات تجريبية معزولة — مختبرة وغير موصلة بالإنتاج'],
   ['src/vite-env.d.ts', 'بيان أنواع لـVite لا يُستورد وقت التشغيل'],
   ['src/core/commercialDocument.ts', 'محرك مستند تجاري موازٍ — يستورده commercialDocumentRepository وحده'],
   ['src/data/commercialDocumentRepository.ts', 'مستودع المستند التجاري الموازي — لا مستورد له (السطح ميت كاملاً)'],
@@ -123,7 +136,6 @@ const DOCUMENTED_DEAD_FILES = new Map([
   ['src/core/documentTax.ts', 'ضريبة المستند — يستورده taxResolution وحده'],
   ['src/core/documentTotals.ts', 'إجماليات مستند — مختبر بلا مستهلك (الإجماليات الفعلية في repo)'],
   ['src/core/paymentTerms.ts', 'جدول سداد آجل — مختبر بلا مستهلك'],
-  ['src/core/projectAdvanceCreditEntry.ts', 'قيد دفعة مقدمة مشروع — مختبر بلا مستهلك'],
   ['src/core/releaseReadiness.ts', 'قائمة جاهزية إصدار — بلا مستورد وبلا اختبار'],
   ['src/core/taxDocumentGuard.ts', 'حارس ضريبة المستند — مختبر بلا مستهلك'],
   ['src/core/taxPricing.ts', 'تسعير ضريبي — مختبر بلا مستهلك'],

@@ -9,6 +9,8 @@
  *   + صندوق التراكمي ونسبة الإنجاز + توقيعات ثلاثية متوازنة.
  * كل حقل بصف مستقل محاذى — لا تداخل خطوط ولا أعمدة عائمة.
  */
+import { currentPrintBackground, printBackgroundFragments, type PrintBackgroundArg } from '../../core/printBackgroundHtml.ts'
+
 const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
 
 interface QuantityPrintLine {
@@ -29,6 +31,37 @@ function renderQuantityTable(lines: readonly QuantityPrintLine[]): string {
   if (!measured.length) return ''
   const value = (n: number | undefined) => n == null || !Number.isFinite(n) ? '—' : esc(String(n))
   return `<section class="quantity-detail"><h3>حصر كميات الأعمال</h3><table class="quantity-table"><thead><tr><th>البند / الوحدة</th><th>كمية العقد</th><th>سعر الوحدة</th><th>الكمية السابقة</th><th>كمية المستخلص</th><th>الكمية التراكمية</th><th>الكمية المتبقية</th></tr></thead><tbody>${measured.map(line => `<tr><td>${esc(line.code)} — ${esc(line.descriptionAr)}${line.unit ? ` (${esc(line.unit)})` : ''}</td><td class="pct">${value(line.boqQty)}</td><td class="num">${esc(line.unitPrice ?? '—')}</td><td class="pct">${line.previousQtyEstimated ? 'تقديري ≈ ' : ''}${value(line.previousQty)}</td><td class="pct">${value(line.currentQty)}</td><td class="pct">${value(line.cumulativeQty)}</td><td class="pct">${value(line.remainingQty)}</td></tr>`).join('')}</tbody></table>${measured.some(line => line.previousQtyEstimated) ? '<p>≈ الكمية السابقة تقديرية مستنتجة من نسبة تاريخية وليست قياساً مؤكداً.</p>' : ''}</section>`
+}
+
+/** البند 2: بنود مستخلص «تكلفة + هامش» — كل مبلغ منسق نصياً في المستدعي (لا أرقام خام في الطباعة). */
+export interface ExtractCostPlusPrintBlock {
+  asOfDate: string
+  rows: { label: string; costsCount: number; eligible: string; markupPercent: number; markup: string; billable: string }[]
+  eligibleTotal: string
+  markupTotal: string
+  /** السقف التعاقدي المنسق أو null */
+  cap: string | null
+  /** ما خفّضه السقف من التراكمي (منسق) أو null إن لم يُطبَّق */
+  capApplied: string | null
+  /** المستحق التراكمي بعد السقف (منسق) */
+  cumulative: string
+  /** المستخلصات السابقة الصافية (منسق) */
+  priorClaimed: string
+}
+
+/** جدول فئات التكلفة + الهامش — يُعرض بدل جدول BOQ في مستخلصات عقود التكلفة + هامش. */
+function renderCostPlusTable(cp: ExtractCostPlusPrintBlock): string {
+  const active = cp.rows.filter((row) => row.costsCount > 0)
+  return `<div class="sect"><span class="t">بنود التكلفة المستخلصة — تكلفة + هامش (حتى ${esc(cp.asOfDate)})</span><span class="rule"></span></div>
+    <table class="costplus">
+      <colgroup><col style="width:22%"><col style="width:12%"><col style="width:22%"><col style="width:10%"><col style="width:16%"><col style="width:18%"></colgroup>
+      <thead><tr><th>الفئة</th><th>بنود مؤهلة</th><th>التكلفة المؤهلة</th><th>الهامش</th><th>قيمة الهامش</th><th>المستحق</th></tr></thead>
+      <tbody>
+        ${active.map((row) => `<tr><td class="desc">${esc(row.label)}</td><td class="pct">${row.costsCount}</td><td class="num">${esc(row.eligible)}</td><td class="pct">${row.markupPercent}٪</td><td class="num">${esc(row.markup)}</td><td class="num">${esc(row.billable)}</td></tr>`).join('')}
+        <tr class="total"><td colspan="2">إجمالي التراكمي حتى التاريخ</td><td class="num">${esc(cp.eligibleTotal)}</td><td></td><td class="num">${esc(cp.markupTotal)}</td><td class="num">${esc(cp.cumulative)}${cp.capApplied ? `<small style="display:block;color:#b45309">بعد السقف ${esc(cp.cap ?? '')} (خفّض ${esc(cp.capApplied)})</small>` : ''}</td></tr>
+        <tr><td colspan="5" style="text-align:left;color:#475569">المستخلصات السابقة الصافية (بعد الإشعارات الدائنة)</td><td class="num">− ${esc(cp.priorClaimed)}</td></tr>
+      </tbody>
+    </table>`
 }
 
 export interface ExtractPrintLine extends QuantityPrintLine {
@@ -58,6 +91,8 @@ export function renderExtractHtml(args: {
   retentionPercent: number
   /** §94: بنود المستخلص من BOQ — تُعرض جدولاً تفصيلياً إن وُجدت */
   lines?: ExtractPrintLine[]
+  /** البند 2: تفصيل فئات التكلفة + هامش لمستخلص عقد cost_plus — يُعرض بدل جدول BOQ */
+  costPlus?: ExtractCostPlusPrintBlock
   /** §94: ما استُرد من الدفعة المقدمة في هذا المستخلص — منسق، '' = لا استرداد */
   advanceRecovery?: string
   due: string // الصافي المستحق
@@ -65,7 +100,9 @@ export function renderExtractHtml(args: {
   currencySymbol?: string
   isFinal?: boolean
   projectHasRefunds?: boolean
-}): string {
+} & PrintBackgroundArg): string {
+  const pb = printBackgroundFragments(args.print ?? currentPrintBackground())
+
   const sym = args.currencySymbol ?? ''
   const lines = args.lines ?? []
   return `<!doctype html><html dir="rtl" lang="ar"><head><meta charset="utf-8"><title>مستخلص ${esc(args.extractNumber)}</title><style>
@@ -135,10 +172,11 @@ export function renderExtractHtml(args: {
     .foot { margin-top: 16px; text-align: center; font-size: 10px; color: #94a3b8; border-top: 1px solid #e2e8f0; padding-top: 6px; }
     @media print { .noprint { display: none; } }
   </style></head><body>
+    ${pb.pageBackground}${pb.headerImage}
     ${args.projectHasRefunds ? '<div role="status" style="border:1px solid #b45309;background:#fffbeb;color:#78350f;padding:9px;margin:0 0 10px;font-weight:bold">تنبيه: توجد إشعارات دائن على مستخلصات المشروع. الأرقام في هذا المستند أصلية عند الإصدار ولا تمثل الرصيد الحالي؛ راجع الإشعارات وكشف حساب العميل قبل الاعتماد.</div>' : ''}
     <div class="doc-head">
       <div class="brand">
-        <div class="shop">${esc(args.shopName)}</div>
+        ${pb.identityHidden ? '' : `<div class="shop">${esc(args.shopName)}</div>`}
         <div class="kind">مستخلص أعمال مقدم للجهة المالكة — نشاط المقاولات</div>
       </div>
       <div class="docid">
@@ -154,10 +192,10 @@ export function renderExtractHtml(args: {
       <div class="cell"><span class="lbl">الجهة المالكة / العميل</span><span class="val">${esc(args.clientName || '—')}</span></div>
       ${args.contractValue ? `<div class="cell"><span class="lbl">قيمة العقد الأصلي</span><span class="val">${esc(args.contractValue)}</span></div>` : ''}
       <div class="cell"><span class="lbl">نسبة المحتجز (ضمان)</span><span class="val">${args.retentionPercent}٪</span></div>
-      <div class="cell"><span class="lbl">عدد بنود المستخلص</span><span class="val">${lines.length > 0 ? String(lines.length) : 'مبلغ إجمالي'}</span></div>
+      <div class="cell"><span class="lbl">عدد بنود المستخلص</span><span class="val">${args.costPlus ? `${args.costPlus.rows.length} فئات تكلفة` : lines.length > 0 ? String(lines.length) : 'مبلغ إجمالي'}</span></div>
     </div>
 
-    ${lines.length > 0 ? `
+    ${args.costPlus ? renderCostPlusTable(args.costPlus) : lines.length > 0 ? `
     <div class="sect"><span class="t">بنود الأعمال من جدول الكميات (BOQ)</span><span class="rule"></span></div>
     <table>
       <colgroup><col style="width:11%"><col style="width:42%"><col style="width:11%"><col style="width:11%"><col style="width:12.5%"><col style="width:12.5%"></colgroup>
@@ -211,6 +249,7 @@ export function renderExtractHtml(args: {
     </div>
 
     <div class="foot">المبالغ عند الإصدار ولا تعكس التحصيلات أو الإشعارات اللاحقة. مستند مُصدر آلياً من منظومة المحاسبة — مستخلص ${esc(args.extractNumber)} · ${esc(args.dateIso.slice(0, 10))}${lines.length > 0 ? ' · بندي من جدول الكميات' : ' · مبلغ إجمالي'}</div>
+    ${pb.footerImage}
   </body></html>`
 }
 
@@ -260,7 +299,11 @@ export function renderExtractClientInvoiceHtml(args: {
   isFinal?: boolean
   projectHasRefunds?: boolean
   lines?: ExtractClientInvoicePrintLine[]
-}): string {
+  /** البند 2: تفصيل فئات التكلفة + هامش (عقد cost_plus) — يُعرض بدل صف الأعمال الإجمالي */
+  costPlus?: ExtractCostPlusPrintBlock
+} & PrintBackgroundArg): string {
+  const pb = printBackgroundFragments(args.print ?? currentPrintBackground())
+
   const sym = args.currencySymbol ?? ''
   const lines = args.lines ?? []
   return `<!doctype html><html dir="rtl" lang="ar"><head><meta charset="utf-8"><title>فاتورة مستخلص ${esc(args.extractNumber)}</title><style>
@@ -311,10 +354,11 @@ export function renderExtractClientInvoiceHtml(args: {
     .sig .line { border-top: 1.5px solid #334155; padding-top: 4px; font-size: 10.5px; color: #64748b; }
     .foot { margin-top: 18px; text-align: center; font-size: 10.5px; color: #64748b; border-top: 1px solid #e2e8f0; padding-top: 6px; }
   </style></head><body>
+    ${pb.pageBackground}${pb.headerImage}
     ${args.projectHasRefunds ? '<div role="status" style="border:1px solid #b45309;background:#fffbeb;color:#78350f;padding:9px;margin:0 0 10px;font-weight:bold">تنبيه: توجد إشعارات دائن على مستخلصات المشروع. الأرقام في هذا المستند أصلية عند الإصدار ولا تمثل الرصيد الحالي؛ راجع الإشعارات وكشف حساب العميل قبل الاعتماد.</div>' : ''}
     <div class="inv-banner">
       <div class="company">
-        <div class="name">${esc(args.shopName)}</div>
+        ${pb.identityHidden ? '' : `<div class="name">${esc(args.shopName)}</div>`}
         <div class="sub">فاتورة مطالبة مالية عن أعمال مقاولات منفذة (مستخلص أعمال للعميل)</div>
         ${args.shopTaxId ? `<div class="sub">الرقم الضريبي: <b>${esc(args.shopTaxId)}</b></div>` : ''}
         ${args.shopPhone || args.shopAddress ? `<div class="sub">${esc([args.shopPhone, args.shopAddress].filter(Boolean).join(' · '))}</div>` : ''}
@@ -382,6 +426,7 @@ export function renderExtractClientInvoiceHtml(args: {
     </table>
 
     ${renderQuantityTable(lines)}
+    ${args.costPlus ? renderCostPlusTable(args.costPlus) : ''}
     <div class="summary-grid">
       <div class="cum-card">
         <div class="head">كشف الموقف التراكمي للأعمال حتى هذه الفاتورة</div>
@@ -411,6 +456,7 @@ export function renderExtractClientInvoiceHtml(args: {
     </div>
 
     <div class="foot">المبالغ عند الإصدار ولا تعكس التحصيلات أو الإشعارات اللاحقة. فاتورة مستخلص أعمال للعميل رقم ${esc(args.extractNumber)} · مشروع ${esc(args.projectCode)} (${esc(args.projectName)}) · تاريخ ${esc(args.dateIso.slice(0, 10))}</div>
+    ${pb.footerImage}
   </body></html>`
 }
 

@@ -32,6 +32,8 @@ interface Session extends LanSessionHandle {
   ready: boolean
   /** هل سجّل هذا الجهاز دخوله؟ لا تنفذ أي عملية قبل ذلك — كل عملية باسم صاحبها. */
   loggedIn: boolean
+  /** يبطل النداءات القديمة عند إعادة تسليم الاتصال. */
+  generation: number
 }
 
 /** عدد محاولات الاقتران الخاطئة قبل إغلاق الاقتران مؤقتاً (مراجعة 2026-10-11) */
@@ -135,7 +137,7 @@ export class LanHostCore {
   /** تسجيل اتصال جهاز جديد — يُرد بمعرفه لتمرير رسائله اللاحقة وقطعه. */
   attach(handle: LanSessionHandle): number {
     const id = this.nextSessionId++
-    this.sessions.set(id, { ...handle, token: null, userId: null, ready: false, loggedIn: false })
+    this.sessions.set(id, { ...handle, token: null, userId: null, ready: false, loggedIn: false, generation: 0 })
     return id
   }
 
@@ -151,6 +153,12 @@ export class LanHostCore {
   handle(id: number, msg: LanMsg): void {
     const session = this.sessions.get(id)
     if (!session) return
+    // مراجعة 2026-12-15 (W-9): رسالة ليست كائنًا (null/رقم/نص JSON) كانت ترمي TypeError
+    // داخل مستمع IPC في المضيف — تُرفض برسالة ولا تصل المحوّل
+    if (!msg || typeof msg !== 'object' || Array.isArray(msg)) {
+      session.send({ op: 'error', message: 'رسالة غير صالحة من جهاز العميل' })
+      return
+    }
     switch (msg.op) {
       case 'pair':
         this.handlePair(session, msg.code, msg.deviceName)
@@ -197,6 +205,10 @@ export class LanHostCore {
     }
     session.token = token
     session.deviceName = deviceName
+    // لا ترث إعادة تسليم الاتصال هوية أو صلاحية الجلسة السابقة.
+    session.generation += 1
+    session.userId = null
+    session.loggedIn = false
     session.ready = true
     session.send({ op: 'welcome', snapshot: lanSnapshotOf(this.store.getState()), rev: this.rev, hostName: this.hostName })
   }
@@ -218,16 +230,25 @@ export class LanHostCore {
       session.send({ op: 'result', id: callId, ok: false, error: 'هذه العملية الإدارية تُنفَّذ من جهاز المالك مباشرة ولا تُتاح عبر الشبكة' })
       return
     }
+    const generation = session.generation
     this.chain = this.chain.then(async () => {
-      const state = this.store.getState()
-      const target = (state as Record<string, unknown>)[fn]
-      if (typeof target !== 'function') {
+      // التحقق وقت الاستلام لا يكفي: قد يقع خروج أو قطع أو تسليم جديد أثناء الانتظار.
+      if (this.sessions.get(sessionId) !== session || !session.ready) return
+      if (session.generation !== generation) {
+        session.send({ op: 'result', id: callId, ok: false, error: 'تغير اتصال الجهاز قبل بدء العملية — لم تُنفّذ' })
+        return
+      }
+      if (!session.loggedIn && fn !== 'login') {
+        session.send({ op: 'result', id: callId, ok: false, error: 'سجّل الدخول من هذا الجهاز أولاً — كل عملية تُنفّذ وتُسجَّل باسم صاحبها' })
+        return
+      }
+      let before = this.store.getState()
+      if (typeof (before as Record<string, unknown>)[fn] !== 'function') {
         session.send({ op: 'result', id: callId, ok: false, error: `دالة غير معروفة: ${fn}` })
         return
       }
       /* تجميع المفاتيح المتغيرة أثناء العملية — رقعة واحدة بعد الانتهاء */
       const changed = new Set<string>()
-      let before = this.store.getState()
       const stopCollecting = this.store.subscribe((_next, prev) => {
         for (const key of Object.keys(_next)) if (_next[key] !== prev[key]) changed.add(key)
       })
@@ -236,6 +257,17 @@ export class LanHostCore {
       const hostUser = before.currentUserId as number | null
       const wantUser = session.loggedIn ? session.userId : hostUser
       if (wantUser !== hostUser) this.store.setState({ currentUserId: wantUser })
+      /* يُلتقط الغلاف المحروس **بعد** ضبط الهوية: حارس الصلاحيات في المتجر يقرأ
+         currentUserId من الحالة المُلتقَطة وقت الالتقاط. التقاطها قبل التبديل كان
+         يُقيِّم كل نداء عبر الشبكة كمستخدم المضيف (المالك غالباً) فيتجاوز الحارس
+         كاملاً — مراجعة الويب/المزامنة 2026-12-15 (W-6). */
+      const state = this.store.getState()
+      const target = (state as Record<string, unknown>)[fn]
+      if (typeof target !== 'function') {
+        stopCollecting()
+        session.send({ op: 'result', id: callId, ok: false, error: `دالة غير معروفة: ${fn}` })
+        return
+      }
       let ok = true
       let value: unknown
       let error = ''
@@ -258,7 +290,10 @@ export class LanHostCore {
           stopCollecting()
         }
       }
-      if (ok) {
+      // النتيجة المتأخرة لا تعتمد جلسة تبدلت، لكن العملية التي بدأت قد تكون
+      // كتبت فعلاً: يجب بث رقعتها لبقية الأجهزة حتى لا تختلف مراياها.
+      const sameSession = this.sessions.get(sessionId) === session && session.ready && session.generation === generation
+      if (ok && sameSession) {
         const sessionFn = LAN_SESSION_FNS[fn]
         if (sessionFn) {
           const nextUser = sessionFn(args)
@@ -274,7 +309,8 @@ export class LanHostCore {
           session.userId = null
         }
       }
-      session.send(ok ? { op: 'result', id: callId, ok: true, value: normalized(value) } : { op: 'result', id: callId, ok: false, error })
+      if (sameSession) session.send(ok ? { op: 'result', id: callId, ok: true, value: normalized(value) } : { op: 'result', id: callId, ok: false, error })
+      else if (this.sessions.get(sessionId) === session && session.ready) session.send({ op: 'result', id: callId, ok: false, error: 'تغير اتصال الجهاز أثناء العملية؛ قد تكون اكتملت على المضيف — راجع نتيجتها قبل إعادة المحاولة' })
       /* رقعة واحدة حتمية بعد اكتمال العملية — للجميع بلا استثناء */
       const after = this.store.getState()
       const patch = lanPatchBetween(before, after, changed)
@@ -283,7 +319,6 @@ export class LanHostCore {
         this.rev += 1
         this.broadcast({ op: 'patch', rev: this.rev, patch })
       }
-      void sessionId
     })
   }
 

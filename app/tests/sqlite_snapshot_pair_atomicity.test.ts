@@ -93,7 +93,8 @@ it('فشل حفظ إيصال المعاملة بعد كتابة اللقطتين
 it('يرفض تداخل مجموعة قديمة حتى بعد إزالتها من اللقطة الجديدة', async () => {
  const { dir, db } = await setup()
  try {
-  db.saveSnapshot({ storeName: 'shopsys-data', expectedRevision: 1, payloadJson: wrap({ fiscalYears: [{ id: 9 }], items: [], journal: [] }) })
+  // محاكاة تداخل تركه إصدار أقدم قبل إضافة حارس الملكية.
+  db.raw.prepare("UPDATE snapshots SET revision=2, payload_json=? WHERE store_name='shopsys-data'").run(wrap({ fiscalYears: [{ id: 9 }], items: [], journal: [] }))
   expect(() => db.saveSnapshotPair(pair(1, 2))).toThrow(/متداخلة/)
   expect(db.getSnapshot('shopsys-app').payloadJson).toBe(app0); expect(db.getSnapshot('shopsys-data').revision).toBe(2)
  } finally { db.close(); rmSync(dir, { recursive: true, force: true }) }
@@ -105,4 +106,39 @@ it('يرفض اللقطة المحلية القديمة التي تحمل غلا
   expect(() => db.saveSnapshotPair(pair(2, 1))).toThrow(/اللقطة المحلية القديمة/)
   expect(db.getSnapshot('shopsys-app').payloadJson).toBe('{"state":null}'); expect(db.getSnapshot('shopsys-data').payloadJson).toBe(data0)
  } finally { db.close(); rmSync(dir, { recursive: true, force: true }) }
+})
+
+it('لا يعيد إيصالاً قديماً بعد تعديل أي لقطة أو حذفها من اتصال آخر', async () => {
+ for (const action of ['app','data','delete']) {
+  const {dir,path,db}=await setup();const other=await ShopsysDatabase.open(path)
+  try {
+   db.saveSnapshotPair(pair())
+   if(action==='app') other.saveSnapshot({storeName:'shopsys-app',expectedRevision:2,payloadJson:app0})
+   if(action==='data') other.saveSnapshot({storeName:'shopsys-data',expectedRevision:2,payloadJson:wrap({items:[{id:1,stockQty:9}],journal:[entry]})})
+   if(action==='delete') other.deleteSnapshot({storeName:'shopsys-data',expectedRevision:2})
+   const before=db.getSnapshotPair()
+   expect(()=>db.saveSnapshotPair(pair())).toThrow(/تغيرت إحدى اللقطتين/)
+   expect(db.getSnapshotPair()).toEqual(before)
+   expect(db.raw.prepare('SELECT COUNT(*) n FROM journal').get()).toEqual({n:1})
+  } finally {other.close();db.close();rmSync(dir,{recursive:true,force:true})}
+ }
+})
+it('يرفض إعادة إيصال تالف أو مخالف للمراجعة دون تغيير اللقطات', async () => {
+ for(const invalid of ['not-json','[]',JSON.stringify([{storeName:'shopsys-app',revision:200,updatedAt:'x'},{storeName:'shopsys-data',revision:2,updatedAt:'x'}])]) {
+  const {dir,db}=await setup()
+  try {
+   db.saveSnapshotPair(pair());const before=db.getSnapshotPair()
+   db.raw.prepare('UPDATE snapshot_pair_receipts SET result_json=?').run(invalid)
+   expect(()=>db.saveSnapshotPair(pair())).toThrow(/إيصال معاملة اللقطتين غير صالح/)
+   expect(db.getSnapshotPair()).toEqual(before)
+  } finally {db.close();rmSync(dir,{recursive:true,force:true})}
+ }
+})
+it('لا يؤكد الإيصال عندما تتغير الحمولة خارجياً دون زيادة مراجعتها', async () => {
+ const {dir,db}=await setup()
+ try {
+  db.saveSnapshotPair(pair());db.raw.prepare("UPDATE snapshots SET payload_json=? WHERE store_name='shopsys-app'").run(app0)
+  const before=db.getSnapshotPair()
+  expect(()=>db.saveSnapshotPair(pair())).toThrow(/تغيرت إحدى اللقطتين/);expect(db.getSnapshotPair()).toEqual(before)
+ } finally {db.close();rmSync(dir,{recursive:true,force:true})}
 })

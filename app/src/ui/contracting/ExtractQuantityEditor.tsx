@@ -1,10 +1,13 @@
 import type { BoqItem, Project } from '../../core/contracting.ts'
 import { quantityExtractBasis, type QuantityHistoryExtract } from '../../core/projectExtractQuantity.ts'
+import { quantityCeilingMilli } from '../../core/contracting.ts'
 import { quantityDraftPreview, quantityInputs, type QuantityDraft, type QuantityEntryMode } from './extractQuantityDraft.ts'
 
 /** واجهة مشتركة لكل محررات المستخلص؛ الوحدات المختلفة لا تجمع معاً. */
-export function ExtractQuantityEditor({ project, items, history, values, setValues, mode, setMode, acceptEstimatedPrior, setAcceptEstimatedPrior, fmt, currency }: {
+export function ExtractQuantityEditor({ project, items, history, values, setValues, mode, setMode, acceptEstimatedPrior, setAcceptEstimatedPrior, fmt, currency, tolerancePercent }: {
   project: Project | null
+  /** هامش تجاوز كمية العقد المسموح دون أمر تغيير (من المشروع؛ 0 افتراضاً). */
+  tolerancePercent?: number
   items: readonly BoqItem[]
   history: readonly QuantityHistoryExtract[]
   values: QuantityDraft
@@ -16,7 +19,7 @@ export function ExtractQuantityEditor({ project, items, history, values, setValu
   fmt: (minor: number) => string
   currency: string
 }) {
-  const preview = quantityDraftPreview(items, history, values, mode, acceptEstimatedPrior)
+  const preview = quantityDraftPreview(items, history, values, mode, acceptEstimatedPrior, tolerancePercent ?? 0)
   const hasEstimated = items.some(item => { try { return quantityExtractBasis(item, history).estimated } catch { return false } })
   const switchMode = (next: QuantityEntryMode) => {
     if (next === mode) return
@@ -50,7 +53,7 @@ export function ExtractQuantityEditor({ project, items, history, values, setValu
           const result = preview.computed.find(row => row.boqItemId === item.id)
           const cumulative = input?.cumulativeQty ?? basis?.previousQty
           const current = cumulative != null && basis ? (Math.round(cumulative * 1000) - Math.round(basis.previousQty * 1000)) / 1000 : undefined
-          const remaining = cumulative != null ? (Math.round(item.qty * 1000) - Math.round(cumulative * 1000)) / 1000 : undefined
+          const remaining = cumulative != null ? (quantityCeilingMilli(item.qty, tolerancePercent ?? 0) - Math.round(cumulative * 1000)) / 1000 : undefined
           const section = project?.boqSections?.find(row => row.id === item.sectionId)?.nameAr
           return <tr key={item.id} className="border-t" data-extract-qty-row={item.id}>
             <td className="p-2 font-bold">{section ? `${section} — ` : ''}{item.code} — {item.descriptionAr} ({item.unit}){error && <span className="block text-rose-600">{error}</span>}</td>

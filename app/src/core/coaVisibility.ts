@@ -40,6 +40,11 @@ export const ACCOUNT_MODULE_MAP: Record<string, BusinessModule[]> = {
   '2112': ['contracting'], // ضريبة استقطاع مقاولي الباطن
   '4107': ['contracting'], // إيرادات مقاولات
   '5110': ['contracting'], // تكاليف مشروعات
+  // 1.0.83 (د4): تكاليف العقود ومخصص العقود الضعيفة للمقاولات؛ المخصص الائتماني (1199/5121) عام لكل الأنشطة
+  '1115': ['contracting'], // تكاليف الحصول على العقود
+  '1116': ['contracting'], // تكاليف الوفاء بالعقود
+  '2119': ['contracting'], // مخصص خسائر العقود الضعيفة
+  '5122': ['contracting'], // خسائر عقود ضعيفة
   // معمل التحاليل والعيادة
   '1110': ['lab', 'clinic'], // مطالبات جهات تأمين وتعاقد
   '2105': ['lab'], // عمولات أطباء مستحقة
@@ -174,6 +179,7 @@ export const MODULE_ROUTES: ModuleRoute[] = [
   { prefix: '/logistics', module: 'logistics' },
   { prefix: '/lab', module: 'lab' },
   { prefix: '/contracting/quotations' }, // مستند عام لكل الأنشطة، لا يفتح بقية المقاولات
+  { prefix: '/sales/delivery-notes' }, // سندات التسليم: مستند عام لكل الأنشطة (طلب المالك 2026-12-06)
   { prefix: '/contracting', module: 'contracting' },
   { prefix: '/clinic', module: 'clinic' },
   { prefix: '/cars', module: 'cars' },

@@ -31,7 +31,7 @@ it('يرفض الرصيد غير الكافي والخزينة نفسها أو �
 })
 it('يتحقق من صلاحيات طرفي التحويل قبل تسجيله', () => {
   const { s, dest } = fixture()
-  useRawDataStore.setState({ appUsers: [{ id: 9, nameAr: 'مستخدم', roleId: 'cashier', pinHash: 'x', active: true, treasuryAccess: { grants: [{ treasuryCode: '1101', operations: ['transfer_from'] }] } }] as never, currentUserId: 9 })
+  useRawDataStore.setState({ appUsers: [{ id: 9, nameAr: 'مستخدم', roleId: 'cashier', extraPerms: ['rep.sales'], pinHash: 'x', active: true, treasuryAccess: { grants: [{ treasuryCode: '1101', operations: ['transfer_from'] }] } }] as never, currentUserId: 9 })
   const before = useRawDataStore.getState()
   expect(() => s.transferFx({ currency: 'KWD', decimals: 3, fromTreasury: '1101', toTreasury: dest.code, amountMinor: 250 })).toThrow(/مسموح/)
   expect(useRawDataStore.getState().journal).toBe(before.journal)

@@ -40,17 +40,30 @@ it('الصفر المختار يترك استرداد المقدمة وقيده 
   expect(S().getProjectNetQuantityReport(project.id).rows[0]).toMatchObject({ issuedQty: 100, returnedQty: 40, netQty: 60 })
   expect(() => S().assertProjectExtractRefunds(project.id)).not.toThrow()
 })
-it('يرفض الإعادة الموجبة أو اختياراً غير صريح أو تجاوز المتبقي بعد المقدمة بلا أي كتابة', () => {
-  const { item, extract } = setup()
+it('يرفض الاختيار غير الصريح أو تجاوز الحدود/المتبقي بعد المقدمة بلا أي كتابة، ويقبل المقدمة المعادة موجبةً ضمن حدودها (د2)', () => {
+  const { item, extract, project } = setup()
   const before = S(), base = args(extract.id, item.id, 40)
-  expect(() => S().refundProjectExtract({ ...base, restoredAdvanceMinor: undefined })).toThrow(/اختيار صفر/)
-  expect(() => S().refundProjectExtract({ ...base, restoredAdvanceMinor: 1 })).toThrow(/اختيار صفر/)
-  expect(() => S().refundProjectExtract(args(extract.id, item.id, 90))).toThrow(/لا يغطي المقدمة/)
+  expect(() => S().refundProjectExtract({ ...base, restoredAdvanceMinor: undefined })).toThrow(/صراحةً/)
+  expect(() => S().refundProjectExtract({ ...base, restoredAdvanceMinor: 2001 })).toThrow(/غير صالح/)
+  expect(() => S().refundProjectExtract({ ...base, restoredAdvanceMinor: -1 })).toThrow(/صراحةً/)
+  expect(() => S().refundProjectExtract(args(extract.id, item.id, 90))).toThrow(/لا يغطي المقدمة|غير صالح/)
   expect(S().journal).toBe(before.journal); expect(S().projectExtracts).toBe(before.projectExtracts); expect(S().clientAdvances).toBe(before.clientAdvances)
-  S().refundProjectExtract(base)
+  const balanceBefore = S().getCustomerBalance(S().customers[0].id)
+  // موجب ضمن الحدود: 1,500 يعاد إلى المقدمة (المسترد 2,000 ⇐ 500) والباقي 2,700 تخفيض ذمة العميل
+  const refunded = S().refundProjectExtract({ ...base, restoredAdvanceMinor: 1500 })
+  expect(refunded.quantityCreditVersion).toBe(3)
+  expect(refunded.refunds!.at(-1)).toMatchObject({ amountMinor: 4200, restoredAdvanceMinor: 1500, restoredAdvanceAllocations: [{ advanceId: S().clientAdvances[0].id, amountMinor: 1500 }] })
+  expect(S().clientAdvances[0].recoveredMinor).toBe(500)
+  expect(S().getAdvanceBalance(project.id)).toBe(2500)
+  const entry = S().journal.at(-1)!
+  expect(entry.lines.find((line) => line.accountCode === '2109')).toMatchObject({ debit: 0, credit: 1500 })
+  expect(entry.lines.find((line) => line.accountCode === '1104')).toMatchObject({ debit: 0, credit: 2700 })
+  expect(entry.lines.find((line) => line.accountCode === '1105')).toMatchObject({ debit: 0, credit: 400 })
+  expect(S().getCustomerBalance(S().customers[0].id)).toBe(balanceBefore - 2700)
+  // بعد إشعار موجب: المتبقي من المستخلص لا يغطي المقدمة المستردة المتبقية
   const after = S()
-  expect(() => S().refundProjectExtract(args(extract.id, item.id, 41))).toThrow(/لا يغطي المقدمة/)
-  expect(S().journal).toBe(after.journal)
+  expect(() => S().refundProjectExtract(args(extract.id, item.id, 41))).toThrow(/لا يغطي المقدمة|غير صالح/)
+  expect(S().journal).toBe(after.journal); expect(S().clientAdvances).toBe(after.clientAdvances)
 })
 it('الرد النقدي يعكس الخزينة والمحتجز فقط ولا يغيّر المقدمة', () => {
   const { project, item, extract } = setup('cash')

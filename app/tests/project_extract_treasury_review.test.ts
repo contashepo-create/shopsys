@@ -15,7 +15,8 @@ beforeEach(() => {
 afterEach(() => { useRawDataStore.setState(original); useAppStore.setState(app); vi.useRealTimers() })
 const args = () => ({ projectId: S().projects[0].id, grossMinor: 10000, vatPercent: 0, payment: 'cash' as const, description: 'مستخلص', treasury: '1101' })
 function grant(operations: ('receipt' | 'refund')[], maxAmountMinor?: number) {
- useRawDataStore.setState({ currentUserId: 9, appUsers: [{ id: 9, nameAr: 'موظف', roleId: 'accountant', active: true, pinHash: '', treasuryAccess: { grants: [{ treasuryCode: '1101', operations, maxAmountMinor }] } }] })
+ // دور مدير الفرع يملك ops.activity.use (صلاحية صفحة المستخلصات) — حارس الأفعال المالية يرفض المحاسب عنها كما ترفض حراسة المسار
+  useRawDataStore.setState({ currentUserId: 9, appUsers: [{ id: 9, nameAr: 'موظف', roleId: 'branch_manager', active: true, pinHash: '', treasuryAccess: { grants: [{ treasuryCode: '1101', operations, maxAmountMinor }] } }] })
 }
 it('يرفض إصدار مستخلص نقدي على حساب غير مسجل أو دون صلاحية أو فوق حد التحصيل دون آثار', () => {
  const before = S()
@@ -61,7 +62,7 @@ it('يرفض خزينة فرع آخر عند إصدار مستخلص ويترك 
 
 it('يستخدم خزينة الفرع المعيّن للمستخدم عند عدم تمرير حساب حتى لو اختلف الفرع النشط العام', () => {
  const branches = [{ id: 1, nameAr: 'الرئيسي', isMain: true, active: true, warehouseId: 1, treasuryCode: '1101' }, { id: 2, nameAr: 'الثاني', isMain: false, active: true, warehouseId: 2, treasuryCode: '1102' }]
- useRawDataStore.setState({ branches, activeBranchId: 1, customers: S().customers.map(c => ({ ...c, branchId: 2 })), projects: S().projects.map(p => ({ ...p, branchId: 2 })), treasuries: [{ code: '1101', nameAr: 'الرئيسي', kind: 'cash', branchId: 1 }, { code: '1102', nameAr: 'الثاني', kind: 'bank', branchId: 2 }], currentUserId: 9, appUsers: [{ id: 9, nameAr: 'محاسب', roleId: 'accountant', branchId: 2, active: true, pinHash: '', treasuryAccess: { grants: [{ treasuryCode: '1102', operations: ['receipt', 'refund'] }] } }] })
+ useRawDataStore.setState({ branches, activeBranchId: 1, customers: S().customers.map(c => ({ ...c, branchId: 2 })), projects: S().projects.map(p => ({ ...p, branchId: 2 })), treasuries: [{ code: '1101', nameAr: 'الرئيسي', kind: 'cash', branchId: 1 }, { code: '1102', nameAr: 'الثاني', kind: 'bank', branchId: 2 }], currentUserId: 9, appUsers: [{ id: 9, nameAr: 'مدير فرع', roleId: 'branch_manager', branchId: 2, active: true, pinHash: '', treasuryAccess: { grants: [{ treasuryCode: '1102', operations: ['receipt', 'refund'] }] } }] })
  const { treasury: _treasury, ...input } = args()
  const ex = S().addProjectExtract(input)
  expect(S().journal.find(row => row.id === ex.journalEntryId)?.lines.find(line => line.debit === 10000)?.accountCode).toBe('1102')
@@ -103,7 +104,7 @@ it('يسمح بماكينة الفرع الصحيحة ويرفض تكرار ال
 
 it('يستعمل فرع المستخدم أيضاً في حساب القيد البديل عند تعديل المستخلص', () => {
  const branches = [{ id: 1, nameAr: 'الرئيسي', isMain: true, active: true, warehouseId: 1, treasuryCode: '1101' }, { id: 2, nameAr: 'الثاني', isMain: false, active: true, warehouseId: 2, treasuryCode: '1102' }]
- useRawDataStore.setState({ branches, activeBranchId: 1, customers: S().customers.map(c => ({ ...c, branchId: 2 })), projects: S().projects.map(p => ({ ...p, branchId: 2 })), treasuries: [{ code: '1101', nameAr: 'الرئيسي', kind: 'cash', branchId: 1 }, { code: '1102', nameAr: 'الثاني', kind: 'bank', branchId: 2 }], currentUserId: 9, appUsers: [{ id: 9, nameAr: 'محاسب', roleId: 'accountant', branchId: 2, active: true, pinHash: '', treasuryAccess: { grants: [{ treasuryCode: '1102', operations: ['receipt', 'refund'] }] } }] })
+ useRawDataStore.setState({ branches, activeBranchId: 1, customers: S().customers.map(c => ({ ...c, branchId: 2 })), projects: S().projects.map(p => ({ ...p, branchId: 2 })), treasuries: [{ code: '1101', nameAr: 'الرئيسي', kind: 'cash', branchId: 1 }, { code: '1102', nameAr: 'الثاني', kind: 'bank', branchId: 2 }], currentUserId: 9, appUsers: [{ id: 9, nameAr: 'مدير فرع', roleId: 'branch_manager', branchId: 2, active: true, pinHash: '', treasuryAccess: { grants: [{ treasuryCode: '1102', operations: ['receipt', 'refund'] }] } }] })
  const ex = S().addProjectExtract({ ...args(), treasury: '1102' })
  const edited = S().editProjectExtract({ extractId: ex.id, grossMinor: 8000, vatPercent: 0, payment: 'cash', description: 'تعديل', reason: 'تصحيح' })
  expect(S().journal.find(row => row.id === edited.journalEntryId)?.lines.some(line => line.accountCode === '1102' && line.debit === 8000)).toBe(true)

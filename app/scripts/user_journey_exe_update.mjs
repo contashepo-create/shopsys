@@ -1,8 +1,8 @@
 /**
  * 🖥️ رحلة مستخدم §101 التنفيذية: تثبيت 1.0.0 → يوم عمل → تحديث 1.0.1
  * يصل بترحيل مخطط → الترتيب الصارم للوثيقة (§3.3): تحديث ← نسخة احتياطية
- * قبلية ← ترحيل ← فحص سلامة ← إقلاع — والبيانات كما هي بلا فقد ولا ازدواج.
- * ثم «مسح بيانات المتصفح» لا يمس القاعدة إطلاقاً (قاعدة userData مستقلة).
+ * قبلية ← ترحيل افتراضي ← فحص سلامة وبقاء البيانات. يرفض الإصدار الحالي
+ * فتح المخطط المستقبلي؛ هذا ليس اختبار إقلاع إصدار مستقبلي فعلي.
  *
  * التشغيل: node --experimental-strip-types scripts/user_journey_exe_update.mjs
  */
@@ -11,7 +11,7 @@ import { mkdtempSync, readdirSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import Database from 'better-sqlite3'
-import { SCHEMA_VERSION } from '../desktop/sqlite/schema.ts'
+import { MIGRATIONS, SCHEMA_VERSION } from '../desktop/sqlite/schema.ts'
 import { ShopsysDatabase, applyMigrationsTo } from '../desktop/sqlite/storage.ts'
 
 let pass = 0
@@ -44,7 +44,7 @@ console.log('\n═══ 2) التحديث 1.0.1 يصل بترحيل افترا�
   raw.pragma('journal_mode = WAL')
   raw.pragma('foreign_keys = ON')
   const nextId = SCHEMA_VERSION + 1
-  const v2 = [{ id: nextId, name: 'رحلة الاختبار: عمود جهاز التثبيت على snapshots', sql: 'ALTER TABLE snapshots ADD COLUMN installed_by TEXT' }]
+  const v2 = [...MIGRATIONS, { id: nextId, name: 'رحلة الاختبار: عمود جهاز التثبيت على snapshots', sql: 'ALTER TABLE snapshots ADD COLUMN installed_by TEXT' }]
   await applyMigrationsTo(raw, backupsDir, v2)
   const backups = readdirSync(backupsDir).filter((f) => f.startsWith(`pre-migration-${nextId}-`))
   assert.equal(backups.length, 1, 'نسخة ما قبل الترحيل الإلزامية لم تُنشأ')
@@ -57,43 +57,27 @@ console.log('\n═══ 2) التحديث 1.0.1 يصل بترحيل افترا�
   ok('الترتيب الصارم: نسخة قبلية موجودة ← الترحيل نُفِّذ ← integrity_check سليم')
 }
 
-/* ═══ إقلاع النسخة الجديدة: البيانات كما هي ═══ */
-console.log('\n═══ 3) إقلاع 1.0.1: كل بيانات اليوم الأول كما كانت ═══')
-let payloadAfterUpdate
+/* الإصدار الحالي لا يمكنه التظاهر بأنه الإصدار المستقبلي؛ يجب أن يرفض فتحه. */
+console.log('\n═══ 3) حماية المخطط المستقبلي والتحقق من بقاء البيانات ═══')
 {
-  const db = await ShopsysDatabase.open(dbPath, { backupsDir })
-  assert.equal(db.schemaVersion(), SCHEMA_VERSION + 1, 'رقم المخطط لم يتقدم')
-  const snap = db.getSnapshot('shopsys-data')
-  assert.equal(snap.revision, 1, 'المراجعة تغيرت بالترحيل — لا يجوز')
-  assert.ok(snap.payloadJson.includes('S-0001'), 'بيانات اليوم الأول ضاعت بالتحديث')
-  assert.equal(db.raw.prepare('SELECT COUNT(*) n FROM journal').get().n, 1, 'اليومية ضاعت')
-  assert.equal(db.raw.prepare('SELECT COUNT(*) n FROM audit_log').get().n, 1, 'التدقيق ضاع')
-  assert.ok(db.getSnapshot('shopsys-app').payloadJson.includes('محل الرحلة'), 'إعدادات المتجر ضاعت')
-  assert.deepEqual(db.integrityCheck(), { ok: true, message: 'ok' })
-  /* يوم عمل جديد على النسخة الجديدة يكمل فوق القديم بلا مساس */
-  payloadAfterUpdate = snap.payloadJson
-  const save = db.saveSnapshot({ storeName: 'shopsys-data', expectedRevision: 1, payloadJson: payloadAfterUpdate, idempotencyKey: 'day2' })
-  assert.equal(save.revision, 2)
-  db.close()
-  ok('بعد التحديث الافتراضي: المخطط الجديد والمراجعة واليومية والتدقيق والإعدادات كما كانت — والحفظ الجديد يتكامل')
-}
-
-/* ═══ مسح بيانات المتصفح: لا يمس القاعدة إطلاقاً ═══ */
-console.log('\n═══ 4) «مسح بيانات المتصفح» — القاعدة في userData مستقلة تماماً ═══')
-{
-  /* نقضي أي أثر تخزين متصفحي (محاكاة مسح كامل) ثم نفتح القاعدة */
-  const db = await ShopsysDatabase.open(dbPath, { backupsDir })
-  assert.ok(db.getSnapshot('shopsys-data').payloadJson.includes('S-0001'), 'القاعدة تأثرت بمسح المتصفح')
-  assert.equal(db.getSnapshot('shopsys-data').revision, 2)
-  assert.equal(db.raw.prepare('SELECT COUNT(*) n FROM journal').get().n, 1)
-  db.close()
-  ok('مسح كامل لبيانات المتصفح لا يمس قاعدة userData — معيار قبول §101 حرفياً')
+  await assert.rejects(ShopsysDatabase.open(dbPath, { backupsDir }), /مخطط قاعدة البيانات/)
+  const db = new Database(dbPath, { readonly: true, fileMustExist: true })
+  try {
+    const snap = db.prepare('SELECT revision, payload_json FROM snapshots WHERE store_name = ?').get('shopsys-data')
+    assert.equal(snap.revision, 1)
+    assert.ok(snap.payload_json.includes('S-0001'))
+    assert.equal(db.prepare('SELECT COUNT(*) n FROM journal').get().n, 1)
+    assert.equal(db.prepare('SELECT COUNT(*) n FROM audit_log').get().n, 1)
+    assert.ok(db.prepare('SELECT payload_json FROM snapshots WHERE store_name = ?').get('shopsys-app').payload_json.includes('محل الرحلة'))
+    assert.equal(db.pragma('integrity_check', { simple: true }), 'ok')
+  } finally { db.close() }
+  ok('الإصدار الأقدم يرفض المخطط المستقبلي والبيانات باقية — دون ادعاء اختبار فتح إصدار لم يُبن بعد')
 }
 
 /* ═══ الخلاصة ═══ */
 {
   assert.ok(existsSync(dbPath))
-  ok('الرحلة كاملة: 1.0.0 يوم عمل → تحديث 1.0.1 بترحيل آمن → إقلاع سليم → متانة ضد مسح المتصفح')
+  ok('نسخة قبلية ← ترحيل افتراضي ← بقاء البيانات ← رفض الإصدار الأقدم')
 }
 
 console.log(`\n✅ رحلة مستخدم EXE والتحديث التلقائي: ${pass} فحوصاً ناجحة`)

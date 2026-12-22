@@ -61,3 +61,25 @@ describe('قراءة متحفظة لمخزني نسخة JSON', () => {
     await expect(promise).rejects.toThrow('تغيرت البيانات أو الإعدادات')
   })
 })
+
+describe('قراءة زوج SQLite في معاملة للنسخ', () => {
+  it('تقبل قراءة ذرية مطابقة لقراءة نافذة التطبيق', async () => {
+    const f = fixture(), readPair = vi.fn(async () => ({ appRaw: '{"state":{"fiscalYears":[]}}', storeRaw: '{"state":{"journal":[]}}' }))
+    expect(await readBackupSnapshot({ ...f.options, readPair })).toEqual({ appRaw: '{"state":{"fiscalYears":[]}}', storeRaw: '{"state":{"journal":[]}}' })
+    expect(readPair).toHaveBeenCalledOnce()
+  })
+  it.each(['appRaw', 'storeRaw'] as const)('توقف النسخة إن لم تطابق قراءة SQLite نافذة التطبيق: %s', async key => {
+    const f = fixture(), pair = { appRaw: '{"state":{"fiscalYears":[]}}', storeRaw: '{"state":{"journal":[]}}' }
+    pair[key] = '{"state":{"different":true}}'
+    await expect(readBackupSnapshot({ ...f.options, readPair: async () => pair })).rejects.toThrow('تغير تخزين SQLite')
+    expect(f.unsubscribe).toHaveBeenCalledOnce()
+  })
+  it('ترفض فشل الجسر بدلاً من الادعاء أن القراءة الذرية نجحت', async () => {
+    const f = fixture()
+    await expect(readBackupSnapshot({ ...f.options, readPair: async () => { throw new Error('SQLite unavailable') } })).rejects.toThrow('SQLite unavailable')
+  })
+  it('تُبقي توافق الغلاف القديم حين لا يدعم القراءة المشتركة', async () => {
+    const f = fixture()
+    expect((await readBackupSnapshot({ ...f.options, readPair: async () => null })).storeRaw).toContain('journal')
+  })
+})

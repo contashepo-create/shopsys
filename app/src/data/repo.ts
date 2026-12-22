@@ -12,7 +12,7 @@ import { captureCustomerContact, normalizeCustomerProfile, type CustomerContactE
 import { create } from 'zustand'
 import { parseBackup } from '../core/backup.ts'
 import { persist, createJSONStorage } from 'zustand/middleware'
-import { appStorage, registerExternalSnapshotApplier } from './persistentStorage.ts'
+import { appStorage, registerExternalSnapshotApplier, reportHydrationFailure } from './persistentStorage.ts'
 import type { Item, Category } from '../core/items.ts'
 import { draftFromCategory, nextSku } from '../core/items.ts'
 import { buildPartyNote, normalizePartyNoteText, type PartyNote, type PartyNoteKind } from '../core/partyNotes.ts'
@@ -28,12 +28,18 @@ import { roundCashAmount } from '../core/cashRounding.ts'
 /** طرق الدفع المعلنة في `PaymentMethod` — مرجع التحقق الوحيد عند الترحيل. */
 const PAYMENT_METHODS: ReadonlySet<string> = new Set(['cash', 'credit', 'card', 'terminal'])
 import { computeTotals, buildSaleEntry, buildSaleEntryWithAllocations, baseQty, normalizeMovementQty, normalizeSaleMovementLine, exceedsCreditLimit, CreditLimitError, SALE_PARTY_RECEIVABLE, type CartLine, type PaymentMethod, type CartTotals } from '../core/pos.ts'
-import { cumulativeSaleReturnTotals, buildReturnLines, buildReturnLinesPerLine, buildReturnEntryAlloc, allocationOf, validateRefundAllocation, deriveTaxConfig, returnCashRefundMinor, returnCreditRefundMinor, damagedCostOf, type RefundMode, type RefundAllocation, type ReturnLine, type ReturnLineSpec } from '../core/returns.ts'
+import { cumulativeSaleReturnTotals, buildReturnLines, buildReturnLinesPerLine, buildReturnEntryAlloc, allocationOf, validateRefundAllocation, deriveTaxConfig, returnCashRefundMinor, saleReturnCreditNoteNumber, returnCreditRefundMinor, damagedCostOf, type RefundMode, type RefundAllocation, type ReturnLine, type ReturnLineSpec } from '../core/returns.ts'
 import { saleEditBlocks } from '../core/invoiceEdit.ts'
 import { assertPurchaseExpenseCancellationsSafe } from '../core/purchaseExpenseCancellationGuard.ts'
+import { assertPurchaseExpenseReversalsSafe, planPurchaseExpenseReversal, PURCHASE_EXPENSE_REVERSAL_MODE_LABELS, type PurchaseExpenseReversalMode, type PriorReversalLike } from '../core/purchaseExpenseReversal.ts'
+import { computeBranchWipe, applyBranchWipe, isBranchWipeRow, type BranchWipePreview, type BranchWipeRecord } from '../core/branchWipe.ts'
+import { createPreWipeBackup } from './preWipeBackup.ts'
 import { auditFromPatch, appendAudit, sanitizeText, validateIssue, verifyPin, isModernPinHash, hashPin, DEFAULT_OWNER_PROFILE, type OwnerProfile, type AuditEvent, type AppUser, type IssueReport, type IssueStatus } from '../core/audit.ts'
-import { userPrefsKey, type UserPreferences } from '../core/userPreferences.ts'
+import { userPrefsKey, validUserSignature, type UserPreferences } from '../core/userPreferences.ts'
 import { effectivePermissionsFor, rolesWithOverrides } from '../core/permissions.ts'
+import { clearSupervisorApprovals, registerSupervisorApproval, resolveApprovalArgs, type ApprovalArgsContext } from '../core/supervisorApproval.ts'
+import { ACTION_APPROVAL_FIELDS, FINANCIAL_ACTION_PERMISSIONS, financialActionPermissionError } from '../core/actionPermissions.ts'
+import { TODAY_DATED_POSTING_ACTIONS } from '../core/todayDatedPostingActions.ts'
 import { isEligibleApprover, describeShiftContext } from '../core/refundApproval.ts'
 import {
   EMPTY_GUARD, registerFailure, lockoutMinutesLeft, tempPinExpired, validateResetRequest,
@@ -50,10 +56,12 @@ import { validatePriceList, validateCategoryRule, resolvePrice, type PriceList, 
 import { validatePromotion, promotionCartLines, promotionActiveOn, lossLeaderApprovedItems, promotionBelowCost, type Promotion, type PromotionInput } from '../core/promotions.ts'
 import { validateProvider, splitCoverage, buildInsuredEntry, buildClaimSettlementEntry, insuredPartialAmounts, type InsuranceProvider, type InsuranceClaim } from '../core/insurance.ts'
 import { variantKey, undistributedQty, hasVariantStock, validateVariantAssignment, planVariantDeduction, validatePurchaseVariantBreakdown, applyPurchaseVariantBreakdown, type VariantStock, type VariantBreakdownLine } from '../core/variants.ts'
-import { buildReceiptVoucherEntry, buildPaymentVoucherEntry, buildTransferEntry, validateManualEntry, type VoucherKind, type TreasuryAccount } from '../core/accounting.ts'
+import { buildReceiptVoucherEntry, buildPaymentVoucherEntry, buildTransferEntry, validateManualEntry, LOCKED_CONTROL_ACCOUNTS, type VoucherKind, type TreasuryAccount } from '../core/accounting.ts'
 import { buildInterBranchTransferLines, INTERBRANCH_PAYABLE, INTERBRANCH_RECEIVABLE } from '../core/branchAccounting.ts'
 import { STANDARD_COA, accountNature, buildReversalLines, assertBalanced, type JournalLine } from '../core/ledger.ts'
 import { FinancialDataReviewError } from '../core/financialDataReview.ts'
+import { computeCostPlusBreakdown, costPlusNothingToBillMessage, type CostPlusBreakdown } from '../core/costPlus.ts'
+import { projectAdditionalSales, type ProjectAdditionalSales } from '../core/projectAdditionalSales.ts'
 import { assertFinancialEntityProfiles, financialEntityBasis, type FinancialEntityInput, type FinancialEntityProfile } from '../core/financialEntities.ts'
 import { assertJournalIntegrity, normalizeJournalDates } from '../core/ledgerGuard.ts'
 import { SOURCE_REFERENCE_COLLECTIONS } from '../core/sourceTypes.ts'
@@ -64,6 +72,7 @@ import { validateCustomAccount, customAsAccounts, rootOfParent, type CustomAccou
 import { validateLaundryOrder, laundryTotal, buildLaundryPrepaidEntry, buildLaundryDeliverEntry, buildLaundryCancelEntry, assertLaundryTransition, type LaundryLine, type LaundryStatus } from '../core/laundry.ts'
 import { buildServiceRefundEntry, type ServiceRefundRecord } from '../core/serviceRefund.ts'
 import { planProjectCreditAmounts, projectCreditEvidence } from '../core/projectCreditAllocation.ts'
+import { planProjectExtractCreditEvidence, type ProjectExtractCreditEvidence, type ProjectExtractCreditEvidenceInput } from '../core/projectExtractCreditEvidence.ts'
 import type { ProjectRefundQuantity } from '../core/projectRefundQuantities.ts'
 import { assertQuantityChangeLinks, computeQuantityExtractLines, quantityChangeValue, type QuantityExtractInput } from '../core/projectExtractQuantity.ts'
 import { closeoutLines, closeoutNetLines, type ProjectCloseout } from '../core/projectCloseout.ts'
@@ -72,7 +81,16 @@ import { assertProjectExtractOriginalIntegrity, assertProjectExtractRefundIntegr
 import { creditedProjectRetention } from '../core/projectExtractNet.ts'
 import { fullRetentionAllocations, planRetentionAllocations, type RetentionExtractAllocation } from '../core/projectRetentionAllocation.ts'
 import { projectNetQuantityHistory, type ProjectNetQuantityReport } from '../core/projectNetQuantityHistory.ts'
-import { assertAdvanceRecoveryBasis, allocateProjectAdvance, undoProjectAdvanceRecovery, type ProjectAdvanceAllocation } from '../core/projectAdvanceRecovery.ts'
+import { assertAdvanceRecoveryBasis, allocateProjectAdvance, undoProjectAdvanceRecovery, restoredAdvanceVatShare, type ProjectAdvanceAllocation } from '../core/projectAdvanceRecovery.ts'
+import { planAdvanceCredit } from '../core/projectAdvanceCreditPlan.ts'
+import { planProjectAdvanceCreditEntry } from '../core/projectAdvanceCreditEntry.ts'
+import {
+  amortizationDueMinor, buildBadDebtWriteOffLines, buildContractCostAmortizationLines, buildContractCostCapitalizationLines, buildContractCostWriteOffLines, buildEclAdjustmentLines, buildOnerousProvisionLines,
+  CAPITALIZABLE_EXPENSE_ACCOUNTS, eclAdjustmentMinor, eclRequiredMinor, eclShareForDebts, IFRS_ACCOUNTS, onerousPosition, openDebtsFromStatement, pickOldestDebts, revenueBasedDueMinor, straightLineDueMinor, validateEclRates,
+  type AmortizationMethod, type BadDebtWriteOff, type ContractCostAsset, type ContractCostKind, type EclAdjustment, type EclRates, type OnerousEstimate,
+} from '../core/ifrsProvisions.ts'
+import { finalExtractLock, finalReopenNumber, projectHasCreditNotices, reopenedFinalExtractIds, reopenFinalBlockers, type FinalExtractLock, type FinalExtractReopen } from '../core/finalExtractReopen.ts'
+import { advanceTaxPortion, buildAdvanceRefundEntry, buildClientAdvanceTaxEntry, buildExtractEntryWithAdvanceTax, isValidAdvanceTaxEvidence, planProjectAdvanceTax, type ProjectAdvanceTaxEvidence, type ProjectAdvanceTaxFact } from '../core/projectAdvanceTax.ts'
 import { validateCommissionParty, buildEarnedAccrualEntry, buildEarnedCollectEntry, buildOwedAccrualEntry, buildOwedPayEntry, type CommissionParty, type CommissionDirection } from '../core/commissions.ts'
 import { validateStaffCommission, buildStaffCommissionAccrual, buildStaffCommissionPayout, buildStaffCommissionCancel, unpaidCommissionsMinor, type StaffCommission, type StaffCommissionSource } from '../core/staffCommissions.ts'
 import { commissionStatementRows } from '../core/staffCommissionStatement.ts'
@@ -91,7 +109,7 @@ import {
 } from '../core/logistics.ts'
 import {
   validateRental, computeRentalTotals, buildRentalOpenEntry, buildRentalCloseEntry,
-  buildReferenceDepositEntry, buildRentalInvoiceEntry, DEFAULT_RENTAL_RESPONSIBILITY,
+  buildReferenceDepositEntry, buildRentalInvoiceEntry, DEFAULT_RENTAL_RESPONSIBILITY, rentalContractRevenueMinor,
   type RentalInput, type RentalPaymentMode, type RentalTotals, type RentalBillingMode,
   type ExpenseBearer, type EquipmentCostLayer, type RentalResponsibilityMatrix, type RentalInvoice,
 } from '../core/rental.ts'
@@ -116,15 +134,15 @@ import { planFefo, applyFefo, isValidExpiryDate, purchaseExpiryGuard, ExpiredSto
 import { validateWastage, buildWastageEntry, wastageTotalMinor } from '../core/wastage.ts'
 import { validateOpening, buildOpeningDeltaEntry, buildCapitalDeclarationEntry, openingKey, OPENING_KIND_LABELS, OPENING_COVERED_SYSTEM_KEYS, type OpeningItemDetail, type OpeningKind } from '../core/openingBalances.ts'
 import { validateSettlement, buildSettlementEntry, settlementVariance, SETTLEMENT_LABELS, type SettlementInput } from '../core/settlement.ts'
-import { customerStatement, supplierStatement, statementBalance, customerUnitDocs, supplierUnitDocs, type StatementRow } from '../core/statements.ts'
+import { agingFromStatement, customerStatement, supplierStatement, statementBalance, customerUnitDocs, supplierUnitDocs, type AgingBuckets, type StatementRow } from '../core/statements.ts'
 import { openCustomerSpecializedDocuments, openSupplierSpecializedDocuments } from '../core/openPartyDocuments.ts'
 import { convertFxToBookMinor, describeFxLeg, validateFxLeg, type FxLeg } from '../core/foreignCurrency.ts'
 import { buildFxConversionEntry, computeFxConversion, fxConversionFlows, fxConversionHistoryIssues, fxHoldingsFromFlows, proportionalFxCost, validateFxConversion, FX_GAIN_ACCOUNT, FX_LOSS_ACCOUNT, type FxConversionDoc, type FxFlow, type FxHolding } from '../core/fxTreasury.ts'
-import { buildYearClosingLines, validateYearClose, validateFiscalYear, dateInClosedYear, closingMechanismIds, fiscalYearsForBranch, isFiscalCloseArtifactValid, isFiscalCloseBasisValid, isFiscalCloseReversalValid, isFiscalCloseReversalSequenceValid, fiscalCloseReversalClaims, hasActivityAfterFiscalClose, type FiscalYear } from '../core/fiscal.ts'
+import { buildYearClosingLines, validateYearClose, validateFiscalYear, dateInClosedYear, closingMechanismIds, fiscalYearsForBranch, isFiscalCloseArtifactValid, isFiscalCloseBasisValid, isFiscalCloseReversalValid, isFiscalCloseReversalSequenceValid, fiscalCloseReversalClaims, hasActivityAfterFiscalClose, isValidFiscalDate, type FiscalYear } from '../core/fiscal.ts'
 import { reviewFiscalCloseJournal } from '../core/fiscalCloseReview.ts'
 import { fiscalCloseLinkIssues, hasAmbiguousUnassignedFiscalReversals, hasHiddenFiscalReversalClaims } from '../core/fiscalCloseLinkReview.ts'
 import { useAppStore } from '../stores/app.store.ts'
-import { resolveBusinessTax } from '../core/taxRegistration.ts'
+import { assertInputTaxRecoverable, inputTaxRecoverable } from '../core/inputTaxEligibility.ts'
 import { validateExchange, computeExchangeNet } from '../core/exchange.ts'
 import { validateRestaurantOrder, feeLine, serviceChargeMinor, orderSubtotalMinor, occupiedTables, splitOrderLines, mergeOrderLines, linesReduceExistingQty, type RestaurantOrder, type RestaurantOrderType } from '../core/restaurant.ts'
 import { validateAsset, assetDisposalPreview, buildAssetDisposalEntry, type AssetDisposalMode, buildAssetPurchaseEntry, buildAssetPaymentEntry, buildAssetInstallments, buildDepreciationEntry, monthlyDepreciation, nextDepreciationMonth, type AssetInput, type AssetFunding, type AssetInstallment } from '../core/assets.ts'
@@ -138,8 +156,10 @@ import {
   assertFileOpen, CUSTODY_ACCOUNT,
   type CustodyFile, type CustodyTx, type CustodySummary,
 } from '../core/custody.ts'
-import { computeExtractLines, budgetVarianceReport, validateProject, computeExtractTotals, buildExtractEntry, buildProjectCostEntry, buildRetentionReleaseEntry, projectProfit, validateQuotation, quotationTotals, quotationLineNetMinor, QUOTATION_TRANSITIONS, type Project, type ProjectOperationalStatus, type LegacyCustomerReviewDocument, type LegacyCustomerReviewEvidence, type CostKind, type ExtractTotals, type ProjectProfit, type Quotation, type QuotationLine, type QuotationStatus,
-  validateBoqItem, boqItemTotal, effectiveContractValue, buildClientAdvanceEntry, buildExtractEntryWithAdvance,
+import { isQuotationLostReason, normalizeDiscountPercent, quotationLineAllocations, quotationSnapshot, QUOTATION_LOST_REASON_LABELS, QUOTATION_STATUS_LABELS, QUOTATION_ACCEPTANCE_CHANNEL_LABELS, QUOTATION_SEND_CHANNEL_LABELS, type QuotationEvent, type QuotationSendChannel, type QuotationAcceptanceChannel, type QuotationLostReason } from '../core/contracting.ts'
+import { finalSettlementStatement, finalSettlementEvidenceOptions, validateFinalSettlementDeductions, finalSettlementBlockers, type ProjectFinalSettlement, type FinalSettlementDeduction, type FinalSettlementSnapshot, type FinalSettlementBlocker, type FinalSettlementEvidenceOption } from '../core/finalSettlement.ts'
+import { computeExtractLines, budgetVarianceReport, validateProject, validateRevenueRecognition, netFromInclusiveVat, validateContractTypeFields, validateCostPlusCeilingChange, projectQuantityTolerancePercent as projectQuantityTolerance, projectContractType, projectCostPlusCeilingMinor, projectCostPlusMargins, COST_KINDS, computeExtractTotals, type ContractType, projectCommitments, type ProjectCommitments, CommitmentOverBudgetError, buildExtractEntry, buildProjectCostEntry, buildRetentionReleaseEntry, projectProfit, validateQuotation, quotationTotals, quotationLineNetMinor, QUOTATION_TRANSITIONS, type Project, type ProjectOperationalStatus, type RevenueRecognitionBasis, type LegacyCustomerReviewDocument, type LegacyCustomerReviewEvidence, type CostKind, type ExtractTotals, type ProjectProfit, type Quotation, type QuotationLine, type QuotationStatus,
+  validateBoqItem, boqItemTotal, effectiveContractValue,
   validateSubContract, buildSubCertificateEntry, buildSubPaymentEntry, buildSubRetentionReleaseEntry, buildSubAdvanceEntry,
   validateBond, buildBondIssueEntry, buildBondReleaseEntry, buildBondForfeitEntry, buildDailyWorkSettlementEntry, computeWip, type ExtractLineComputed, type ExtractLineInput, type ProjectBudgetLine, type BudgetVarianceRow,
   type BoqItem, type ChangeOrder, type SubContract, type SubAdvance, type SubCertificate, type SubPayment, type Bond, type BondType, type DailyWorker, type DailyWorkRecord, type WipResult, type ProjectTask, validateProjectTask,
@@ -180,6 +200,10 @@ import {
   type PurchaseOrder, type PurchaseOrderLine, type PurchaseOrderStatus,
   validatePurchaseOrder, derivePurchaseOrderStatus,
 } from '../core/purchaseOrders.ts'
+import {
+  assertDeliveryNoteTransition, normalizeDeliveryNoteReference, validateDeliveryNote,
+  type DeliveryNote, type DeliveryNoteChanges, type DeliveryNoteInput, type DeliveryNoteSignature, type DeliveryNoteStatus,
+} from '../core/deliveryNotes.ts'
 import type { PendingPartOrder, PendingPartOrderStatus } from '../core/partOrders.ts'
 import { calendarDateIso, localIsoTimestamp, localTimestampOnDay, todayLocalIso } from '../core/time.ts'
 
@@ -189,7 +213,31 @@ function checkedOpeningEffectiveDate(value: string | undefined, fallback: string
   if (!Number.isFinite(parsed.getTime()) || calendarDateIso(parsed) !== date) {
     throw new Error('تاريخ سريان الرصيد الافتتاحي غير صالح — استخدم تاريخاً تقويمياً بصيغة YYYY-MM-DD')
   }
+  // البند 7: الرصيد الافتتاحي وضعٌ قائم بتاريخ الانتقال — لا يكون في المستقبل، ككل ترحيل مؤرخ آخر
+  // («تاريخ الفاتورة لا يكون في المستقبل»). كان يُقبل (بلا سنوات مالية، وحتى داخل السنة المفتوحة)،
+  // فيُرحَّل القيد بتاريخ لم يأتِ فلا تراه التقارير (date <= to) ويُقال للمالك «ثُبّت ✓».
+  const today = todayLocalIso()
+  if (date > today) {
+    throw new Error(`تاريخ سريان الرصيد الافتتاحي لا يكون في المستقبل (${date} بعد اليوم ${today}) — الرصيد الافتتاحي قائم بتاريخ الانتقال: اليوم أو قبله؛ صحّح التاريخ`)
+  }
   return date
+}
+
+/**
+ * البند 7 (متابعة 2) — حارس «تاريخ الترحيل لا يكون في المستقبل» المشترك.
+ * المسح الشامل لمصادر الترحيل (gap #5 في مراجعة المشاريع والضريبة) أثبت بالتجربة أن خمسة مسارات
+ * تقبل تاريخاً مستقبلياً وترحّل القيد به: القيد اليدوي، استبعاد أصل، سداد استحقاق مصروف شراء،
+ * تكلفة مشروع، والتصنيع. القيد المستقبلي لا تراه التقارير (date <= to) ولا كشوف الأطراف ولا
+ * ميزان المراجعة، فيظهر النظام «متوازناً» بينما المال خرج أو دخل فعلاً — والمالك يُقال له «ثُبّت ✓».
+ * المستند الذي وقع فعلاً يُرحَّل بتاريخ وقوعه (اليوم أو قبله)؛ ما لم يقع لا يُرحَّل.
+ * السنة المقفلة يغطيها ledgerGuard/الحارس المحلي في كل مسار، وهذا الحارس يكملها بمنع المستقبل فقط.
+ */
+function assertPostingDateNotFuture(label: string, date: string): void {
+  if (!isValidExpiryDate(date)) throw new Error(`${label} غير صالح — استخدم تاريخاً تقويمياً بصيغة YYYY-MM-DD`)
+  const today = todayLocalIso()
+  if (date > today) {
+    throw new Error(`${label} لا يكون في المستقبل (${date} بعد اليوم ${today}) — الترحيل بتاريخ الوقوع: اليوم أو قبله؛ صحّح التاريخ`)
+  }
 }
 
 export interface Warehouse {
@@ -571,6 +619,11 @@ export interface ProjectExtractDraft {
   createdBy: string
 }
 
+/** دليل مستخلص «تكلفة + هامش» (البند 2): ما دخل في الحساب وكيف — يُحفظ مع المستخلص ولا يُعاد احتسابه للعرض. */
+export interface ProjectExtractCostPlus extends CostPlusBreakdown {
+  version: 1
+}
+
 /** مستخلص أعمال PRX-#### مربوط بقيده */
 export interface ProjectExtract {
   id: number
@@ -599,12 +652,14 @@ export interface ProjectExtract {
   refundedMinor?: number
   refundedTaxMinor?: number
   /** دليل إصدار إشعارات كمية؛ لا يُحوّل سجل قديم مالياً إلى سجل كمي تلقائياً. */
-  quantityCreditVersion?: 1 | 2
-  refunds?: (ServiceRefundRecord & { quantities?: ProjectRefundQuantity[]; grossMinor?: number; retentionMinor?: number; restoredAdvanceMinor?: number })[]
+  quantityCreditVersion?: 1 | 2 | 3
+  refunds?: (ServiceRefundRecord & { quantities?: ProjectRefundQuantity[]; grossMinor?: number; retentionMinor?: number; restoredAdvanceMinor?: number; restoredAdvanceAllocations?: ProjectAdvanceAllocation[]; evidence?: ProjectExtractCreditEvidence })[]
   /** §94: أثر التعديل بعد الإصدار — قيد عاكس ثم إعادة بناء بنفس الرقم (سجل تدقيق) */
   lastEditReason?: string
   editedAt?: string
   editReversalEntryId?: number
+  /** البند 2: مستخلص عقد «تكلفة + هامش» — تفصيل الفئات والتكاليف الداخلة؛ غيابه = مستخلص مبلغ/بنود. */
+  costPlus?: ProjectExtractCostPlus
 }
 
 export type { ExpenseTaxMode, ProjectExpenseLineInput, ProjectExpenseLineComputed, ProjectExpenseCategory, ProjectBillingGuard, ProjectBillingNature }
@@ -646,6 +701,12 @@ export interface ProjectCost {
   /** §95: مصدر بند التكلفة — التدفقات الآلية (شهادة باطن/أجور يومية/فاتورة شراء/إذن صرف)
       تُوسَم لتفصيل بطاقة التكاليف بلا جمع مزدوج؛ الغياب = يدوي/سجل قديم */
   source?: 'manual' | 'sub_certificate' | 'daily_work' | 'purchase' | 'material_issue'
+  /**
+   * البند 2 (عقد التكلفة + هامش): تكلفة على المشروع لا يتحملها العميل (هدر/إعادة عمل/
+   * غرامة…) — تُستبعد من فوترة التكلفة + هامش وتبقى تكلفة حقيقية في 5110 والربحية.
+   * يُقفل بعد دخول التكلفة في مستخلص صادر.
+   */
+  nonBillable?: boolean
   journalEntryId: number
 }
 
@@ -667,6 +728,17 @@ export interface ProjectCostBreakdown {
   /** محجوز لمسار مرتجعات مشروع مثبت مستقبلاً؛ المسار الحالي يوقف السجلات الواردة للمراجعة. */
   purchaseReturns: { returnNumber: string; totalMinor: number; date: string }[]
   totals: { manualMinor: number; subMinor: number; dailyMinor: number; purchasesMinor: number; materialIssuesMinor: number; returnsMinor: number; allMinor: number }
+}
+
+/** 1.0.81 (د3) — عرض التسوية الختامية الحيّة: السجل (إن وُجد) + لقطة الأرقام + المستندات القابلة للاستقطاع + الموانع + بصمة الالتزام. */
+export interface ProjectFinalSettlementView {
+  settlement: ProjectFinalSettlement | null
+  snapshot: FinalSettlementSnapshot
+  evidenceOptions: FinalSettlementEvidenceOption[]
+  /** موانع الاعتماد كاملة بتاريخ المسودة (أو اليوم) — الفارغة تعني «قابل للاعتماد»؛ الواجهة تعيد حسابها عند تغيير التاريخ/البنود. */
+  blockers: FinalSettlementBlocker[]
+  /** يتغير كلما تغيّر ما تُبنى عليه التسوية — يُطابق عند الاعتماد. */
+  fingerprint: string
 }
 
 /** إفراج عن محتجز ضمان */
@@ -985,6 +1057,8 @@ export interface LaundryOrder {
   lines: LaundryLine[]
   prepaidMinor: number // العربون المقبوض عند الاستلام
   prepaidEntryId: number | null
+  /** خزينة قبض العربون (كود الحساب) — يُردّ منها عند الإلغاء؛ السجل القديم بلا هذا الحقل يُشتقّ من قيد العربون نفسه */
+  prepaidTreasury?: string
   deliverEntryId: number | null
   cancelEntryId: number | null
   totalMinor: number // إجمالي قبل الضريبة (أسعار البنود)
@@ -1085,6 +1159,8 @@ export interface MaintenanceTicket {
   /** عربون مقبوض عند الاستلام (نمط RepairShopr deposit): قيده خزينة/2109 ويُصفى عند التسليم */
   prepaidMinor?: number
   prepaidEntryId?: number | null
+  /** خزينة قبض العربون (كود الحساب) — يُردّ منها عند الإلغاء؛ السجل القديم بلا هذا الحقل يُشتقّ من قيد العربون نفسه */
+  prepaidTreasury?: string
   /** موعد التسليم الموعود (جولة المغسلة) — '' أو غياب = بلا موعد */
   promisedAt?: string
   status: TicketStatus
@@ -1289,10 +1365,68 @@ export interface PurchaseExpensePayable {
   status: 'open' | 'partial' | 'paid'
   createdAt: string
   settlementEntryIds: number[]
+  /** المبلغ الملغى من الاستحقاق بتسويات مصروف الشراء (عكس الاستحقاق)؛ المتبقي = amount − paid − cancelled */
+  cancelledMinor?: number
+  /** ما استُرد فعلياً من المسدد بخزينة مع دليل استرداد */
+  refundedMinor?: number
   /** السيارة التي حُمّلت عليها التكلفة، إن وُجدت */
   vehicleId?: number | null
   /** حركة مركز التكلفة التي ستتحول لحالة مسددة مع السداد */
   vehicleCostEntryId?: number | null
+}
+
+/**
+ * مستند تسوية مصروف فاتورة شراء — قيد عكسي مستقل بمستند: عكس استحقاق غير
+ * مسدد، أو استرداد مصروف مدفوع إلى خزينة محددة، أو تخفيض دين المورد.
+ * يثبت المصروف وحده ولقطتيه ولقطة استحقه وقت التنفيذ، وأثره في المخزون
+ * (1103/5101) والمشروع (5110) والمركبة وضريبة المدخلات (2102) ومراجع الأدلة.
+ */
+export interface PurchaseExpenseReversal {
+  id: number
+  /** رقم المستند PER-0001 */
+  number: string
+  purchaseId: number
+  expenseIndex: number
+  /** مشروع فاتورة الشراء عند المصروف المحمّل على 5110 */
+  projectId: number | null
+  date: string
+  mode: PurchaseExpenseReversalMode
+  /** الجهة المستفيدة/صاحبة الاستحقاق كما في المستند الأصلي */
+  beneficiaryName: string
+  /** إجمالي ما عُكس من الدفع/الاستحقاق شامل حصة الضريبة */
+  amountMinor: number
+  /** صافي المصروف المعكوس قبل الضريبة القابلة للخصم */
+  baseMinor: number
+  /** حصة ض.ق.م المدخلات المعكوسة */
+  taxMinor: number
+  inventoryMinor: number
+  cogsMinor: number
+  projectMinor: number
+  /** ما بقي متاحاً للعكس بنفس النمط بعد هذه التسوية */
+  remainingMinor: number
+  /** خزينة/بنك الاسترداد عند refund_treasury */
+  treasury: string | null
+  /** مرجع مستند الإلغاء/الإشعار الدائن من الجهة أو دليل الاسترداد الفعلي */
+  evidenceReference: string
+  /** مرجع الإشعار الضريبي عند عكس ضريبة مدخلات */
+  taxNoticeReference: string | null
+  reason: string
+  journalEntryId: number
+  /** قيد المصروف الأصلي (فاتورة الشراء أو قيد المصروف اللاحق) */
+  originEntryId: number
+  payableId: number | null
+  expenseSnapshot: PurchaseExpense
+  payableSnapshot: PurchaseExpensePayable | null
+  /** تخفيض قيمة المخزون لكل صنف كما طُبّق */
+  itemReductions: { itemId: number; valueMinor: number }[]
+  vehicleAmountMinor: number
+  /** البند العاكس في دفتر مركز تكلفة المركبة */
+  vehicleCostEntryId: number | null
+  /** البند العاكس في تكاليف المشروع (5110) */
+  projectCostId: number | null
+  createdBy: string
+  createdAt: string
+  branchId?: number
 }
 
 /**
@@ -1320,6 +1454,8 @@ export interface VehicleCostCenterEntry {
   /** ربط اختياري بقطعة غيار من vehicleParts (سد فجوة تقرير النشاط #9 — Future #1): يخصم رصيدها تلقائياً بدل وصف نصي حر فقط */
   partId?: number | null
   partQty?: number
+  /** بند عاكس سالب لتسوية مصروف شراء (PER-####)؛ يشير إلى الحركة الأصلية التي عكسها إن عُرفت */
+  reversesVehicleCostEntryId?: number | null
 }
 
 /** إصلاح ساق أجنبي موثق؛ التاريخ يخص المذكرة لا تاريخ القيد الأصلي. */
@@ -1564,7 +1700,7 @@ export interface DocumentFile {
 export interface AdvancedInvoiceDraft {
   id: string
   /** §92: مسودات عروض الأسعار بنفس مخزن الفواتير — لكل نوع مسوداته المستقلة */
-  kind: 'sale' | 'purchase' | 'purchase_order' | 'quotation' | 'project'
+  kind: 'sale' | 'purchase' | 'purchase_order' | 'quotation' | 'project' | 'delivery_note'
   name: string
   payload: string
   createdAt: string
@@ -1583,6 +1719,8 @@ export interface SaleInvoice {
   sourceDraftId?: string
   /** مدخل المسودة المطبع للمقارنة عند إعادة المحاولة؛ لا يُستنتج للفواتير القديمة. */
   sourceDraftEvidence?: string
+  /** عرض السعر الذي فُوّتر بهذه الفاتورة (طلب المالك 2026-12-06) — عرض واحد لفاتورة واحدة، بلا أثر محاسبي */
+  sourceQuotationId?: number | null
   /** الرقم المرجعي الفريد للتتبع — SAL-YYMMDD-XXXXXC (يُطبع على الإيصال ويُبحث به) */
   refCode: string
   date: string // ISO datetime
@@ -1826,6 +1964,40 @@ export interface MarketPriceEntry {
   note?: string
 }
 
+/** 1.0.83 (د4): معاينة المخصص الائتماني حتى تاريخ — شرائح كل عميل × النسب = المطلوب، والقائم والتعديل. */
+export interface EclProvisionPreview {
+  asOf: string
+  rates: EclRates
+  rows: { customerId: number; nameAr: string; buckets: AgingBuckets }[]
+  buckets: AgingBuckets
+  requiredMinor: number
+  /** رصيد 1199 الدائن حتى التاريخ. */
+  provisionBalanceMinor: number
+  /** موجب = زيادة المصروف، سالب = عكس، صفر = لا قيد. */
+  adjustmentMinor: number
+}
+
+/** 1.0.83 (د4): مركز العقد الضعيف — الأرقام من الدفتر والتقدير من المالك. */
+export interface OnerousPositionView {
+  projectId: number
+  projectNameAr: string
+  contractType: Project['contractType']
+  costsIncurredMinor: number
+  contractEffectiveMinor: number
+  creditsNetMinor: number
+  completionCostMinor: number
+  expectedRevenueMinor: number
+  expectedCostMinor: number
+  lossMinor: number
+  /** القيمة الدفترية لأصول تكلفة العقد النشطة للمشروع — تُخفَّض أولًا. */
+  unamortizedContractCostMinor: number
+  writeDownMinor: number
+  provisionRequiredMinor: number
+  provisionMinor: number
+  movementMinor: number
+  estimates: OnerousEstimate[]
+}
+
 interface DataState {
   seeded: boolean
   items: Item[]
@@ -1880,11 +2052,19 @@ interface DataState {
    */
   assertApproved: (action: ApprovalAction, refId: number, subject: string, amountMinor?: number) => void
   purchaseOrders: PurchaseOrder[]
-  addPurchaseOrder: (input: { supplierId: number | null; supplierName: string; date: string; expectedDate: string; warehouseId: number | null; lines: PurchaseOrderLine[]; notes: string; linkedTicketId?: number | null }) => PurchaseOrder
-  setPurchaseOrderStatus: (id: number, status: PurchaseOrderStatus) => void
+  /** سندات التسليم (طلب المالك 2026-12-06) — مستند توثيقي بلا قيد محاسبي أو مخزني */
+  deliveryNotes: DeliveryNote[]
+  addPurchaseOrder: (input: { supplierId: number | null; supplierName: string; date: string; expectedDate: string; warehouseId: number | null; lines: PurchaseOrderLine[]; notes: string; linkedTicketId?: number | null; projectId?: number | null }) => PurchaseOrder
+  setPurchaseOrderStatus: (id: number, status: PurchaseOrderStatus, options?: { confirmCommitmentOverBudget?: boolean }) => void
   /** تسجيل ما استُلم من أمر شراء عند تعبئة فاتورة منه */
   receivePurchaseOrder: (id: number, received: { itemId: number; qty: number }[], invoiceId?: number) => void
   deletePurchaseOrder: (id: number) => void
+  addDeliveryNote: (input: DeliveryNoteInput) => DeliveryNote
+  updateDeliveryNote: (id: number, changes: DeliveryNoteChanges) => DeliveryNote
+  setDeliveryNoteStatus: (id: number, status: DeliveryNoteStatus) => void
+  /** تسليم السند بتوقيع المستلم — الطريق الوحيد إلى حالة «مُسلَّم» */
+  signDeliveryNote: (id: number, signature: DeliveryNoteSignature) => DeliveryNote
+  deleteDeliveryNote: (id: number) => void
   /** طلبات العملاء المعلّقة (سد فجوة فورية #2 — النشاط #7: قطع غيار) */
   pendingPartOrders: PendingPartOrder[]
   addPendingPartOrder: (input: {
@@ -1895,6 +2075,10 @@ interface DataState {
   deletePendingPartOrder: (id: number) => void
   /** أرقام المشاريع المحذوفة غير المرحّلة محجوزة في سجل التدقيق. */
   projectDeletionRecords: { id: number; code: string; nameAr: string; reason: string; at: string; by: string; branchId?: number | null }[]
+  /** 1.0.80 — أرضيات المعرّفات لكل مجموعة (أكبر معرّف حُذف بتصفير فرع + 1): يقرؤها nextId فلا يُعاد ترقيم ما حُذف. */
+  idFloors: Record<string, number>
+  /** 1.0.80 — سجلات تصفير بيانات الفروع (الأمر والسبب والوقت والأعداد) — تمنع المزامنة من إحياء ما حُذف. */
+  branchWipeRecords: BranchWipeRecord[]
   projectSurveys: ProjectSurvey[]
   projectCloseouts: ProjectCloseout[]
   projectExtractDrafts: ProjectExtractDraft[]
@@ -1905,6 +2089,17 @@ interface DataState {
   /** تصنيفات مصروفات المشروعات الحرة (تنمو من «أخرى…» في نافذة المصروف وتُحفظ دائماً) */
   projectExpenseCategories: ProjectExpenseCategory[]
   retentionReleases: RetentionRelease[]
+  /** 1.0.81 (د3) — التسويات الختامية للمشاريع: مسودة للمراجعة، والاعتماد يُنهي المشروع */
+  projectFinalSettlements: ProjectFinalSettlement[]
+  /* ─── 1.0.83 (د4): IFRS 15/9 — نسب المخصص الائتماني (لا ترحيل بلا إدخال المالك) وحركاتها وتكاليف العقود والعقود الضعيفة ─── */
+  eclRates: EclRates | null
+  eclAdjustments: EclAdjustment[]
+  badDebtWriteOffs: BadDebtWriteOff[]
+  contractCostAssets: ContractCostAsset[]
+  onerousEstimates: OnerousEstimate[]
+  /* ─── 1.0.85 (د5): إعادة فتح الختامي — سجلات إدارية لا قيد لها؛ والعلم معطّل حتى تجربة جهازين ─── */
+  finalExtractReopens: FinalExtractReopen[]
+  finalExtractReopenEnabled: boolean
   quotations: Quotation[] // عروض أسعار ومناقصات (طلب المالك)
   /* عمق المقاولات (مقارنة pro-acc — طلب المالك) */
   boqItems: BoqItem[] // جداول الكميات لكل مشروع
@@ -1920,7 +2115,13 @@ interface DataState {
   /** حركة حساب كل مالك عقار مدار: + نصيبه من التحصيل، − سداد له، − صيانة على حسابه */
   ownerTxns: { id: number; propertyId: number; kind: 'collection' | 'payout' | 'maintenance'; amountMinor: number; date: string; note: string; journalEntryId: number }[]
   changeOrders: ChangeOrder[] // أوامر التغيير على العقود
-  clientAdvances: { id: number; projectId: number; date: string; amountMinor: number; recoveredMinor: number; journalEntryId: number; createdAt?: string; paymentEvidence?: { version: 1; treasuryCode: string; terminalCharge?: PaymentTerminalTransaction } }[]
+  /**
+   * دفعة مقدمة من عميل المشروع. amountMinor = المقبوض بالإجمالي (صافي + ضريبة عند القبض إن وُجدت)؛
+   * recoveredMinor/refundedMinor بالإجمالي أيضاً. tax = الواقعة الضريبية الموثقة (غيابها = سجل قديم بلا ضريبة).
+   */
+  clientAdvances: { id: number; projectId: number; date: string; amountMinor: number; recoveredMinor: number; journalEntryId: number; createdAt?: string; paymentEvidence?: { version: 1; treasuryCode: string; terminalCharge?: PaymentTerminalTransaction }; tax?: ProjectAdvanceTaxEvidence | null; refundedMinor?: number; recoveredVatMinor?: number; refundedVatMinor?: number }[]
+  /** رد دفعة مقدمة (كلي/جزئي) بمستند ودليل — مستند مستقل لا يعدّل قيد القبض */
+  clientAdvanceRefunds: { id: number; number: string; advanceId: number; projectId: number; date: string; amountMinor: number; netMinor: number; vatMinor: number; treasury: string; evidenceReference: string; taxNoticeReference: string | null; reason: string; journalEntryId: number; originEntryId: number; taxEvidenceSnapshot: ProjectAdvanceTaxEvidence | null; confirmed: boolean; createdBy: string; createdAt: string }[]
   subContracts: SubContract[] // عقود مقاولي الباطن
   subCertificates: SubCertificate[] // شهادات أعمال الباطن
   subPayments: SubPayment[] // دفعات الباطن وإفراجات محتجزاته
@@ -2082,6 +2283,19 @@ interface DataState {
   purchaseExpensePayables: PurchaseExpensePayable[]
   cancelPurchaseExpensePayable: (args: { payableId: number; evidenceReference: string; reason: string; confirmed: boolean }) => JournalEntry
   settlePurchaseExpensePayable: (args: { payableId: number; amountMinor: number; treasury: TreasuryAccount; date: string }) => PurchaseExpensePayable
+  /** تسويات مصروفات الشراء: عكس استحقاق / استرداد مدفوع / تخفيض دين مورد — لكل مصروف وحده. */
+  purchaseExpenseReversals: PurchaseExpenseReversal[]
+  reversePurchaseExpense: (args: {
+    purchaseId: number
+    expenseIndex: number
+    mode: PurchaseExpenseReversalMode
+    amountMinor?: number
+    treasury?: TreasuryAccount
+    evidenceReference: string
+    taxNoticeReference?: string | null
+    reason: string
+    confirmed: boolean
+  }) => PurchaseExpenseReversal
   purchaseReturns: PurchaseReturn[]
   stocktakes: Stocktake[]
   /** مستندات الإتلاف (هالك وتوالف) — 5111/1103 */
@@ -2319,6 +2533,8 @@ interface DataState {
     __sourceDraftEvidence?: string
     /** مندوب البيع مستقل عن موظف العمولة وتحصيل العميل. */
     salesRepEmployeeId?: number | null
+    /** عرض السعر المُفوَّتر بهذه الفاتورة — يربط الفاتورة بالعرض ويمنع فوترة العرض مرتين */
+    sourceQuotationId?: number | null
     lines: CartLine[]
     customerId: number | null
     /** §91 — نوع الطرف: عميل (افتراضي) أو مورد (2101) أو موظف (1107) */
@@ -2688,6 +2904,10 @@ interface DataState {
   updateBranch: (id: number, patch: Partial<Omit<Branch, 'id' | 'isMain'>>) => void
   /** حذف فرع (فك الربط التنظيمي فقط — المخزن والخزينة وتاريخهما باقيان) */
   removeBranch: (id: number) => void
+  /** 1.0.80 — معاينة تصفير بيانات فرع: ما يُمسح/يُحفظ وما يمنع (قراءة فقط). */
+  previewBranchWipe: (id: number) => BranchWipePreview
+  /** 1.0.80 — تصفير بيانات فرع برقم المالك وسبب: حذف ذرّي لكل سجلاته التشغيلية مع حفظ سجل الفرع والمستخدمين والإعدادات. */
+  wipeBranchData: (id: number, args: { reason: string; ownerPin: string; expectedTotalRows: number }) => Promise<BranchWipeRecord>
   /** تبديل الفرع النشط في الواجهة (null = عرض شامل لكل الفروع وأقسام الشركة) */
   setActiveBranchId: (id: number | null) => void
   addPaymentTerminal: (terminal: PaymentTerminal) => void
@@ -2840,7 +3060,8 @@ interface DataState {
     notes?: string
   }) => TripExpenseRecord
   /** عكس / إلغاء مصروف نقلة مستقل وتوليد قيد عاكس متوازن */
-  reverseTripExpense: (expenseId: number) => TripExpenseRecord
+  /** عكس مصروف نقلة بقيد عاكس — السبب إلزامي كنظيره reverseEntry (مراجعة ممنهجة 6) */
+  reverseTripExpense: (expenseId: number, reason: string) => TripExpenseRecord
   /** إجمالي غير المسوى لسائق */
   getDriverDueBalance: (driverId: number) => number
   /** تسوية كل مستحقات سائق دفعة واحدة من خزينة/بنك */
@@ -2972,6 +3193,8 @@ interface DataState {
     indirectCostsMinor: number
     driverCostsMinor: number
     customerBorneCostsMinor: number
+    /** تعويض أضرار مخصوم من التأمين (4104 عام بقيد الإقفال) — إيراد عام لا تشغيلي بقرار موثّق؛ يُعرض مستقلاً ليُطابق إيراد التشغيل + التعويضُ الدفترَ */
+    damageCompensationMinor: number
   }
   /* ─── قطع غيار/مستهلكات معدات مبسَّطة (سد فجوة تقرير النشاط #8 — Future #1) ─── */
   addEquipmentPart: (p: Omit<EquipmentPart, 'id'>) => EquipmentPart
@@ -3038,19 +3261,26 @@ interface DataState {
   updateProjectWithBoq: (args: { id: number; expectedFingerprint: string; changes: Parameters<DataState['updateProject']>[1]; sections: NonNullable<Project['boqSections']>; lines: (Omit<BoqItem, 'id' | 'projectId' | 'progressPercent'> & { id?: number })[] }) => Project
   /** §94-مراجعة: تعديل بيانات المشروع — قيمة العقد تُعدَّل فقط قبل أول مستخلص (بعده: أمر تغيير) */
   setProjectOperationalStatus: (args: { projectId: number; expected: ProjectOperationalStatus; status: ProjectOperationalStatus; reason: string }) => Project
-  updateProject: (id: number, changes: { nameAr?: string; clientName?: string; clientId?: number | null; contractValueMinor?: number; retentionPercent?: number; startDate?: string; contractNumber?: string; location?: string; expectedEndDate?: string; managerEmployeeId?: number | null; notes?: string; tags?: string[]; actualHandoverDate?: string | null; defectsLiabilityMonths?: number | null }) => Project
+  updateProject: (id: number, changes: { nameAr?: string; clientName?: string; clientId?: number | null; contractValueMinor?: number; retentionPercent?: number; startDate?: string; contractNumber?: string; location?: string; expectedEndDate?: string; managerEmployeeId?: number | null; notes?: string; tags?: string[]; actualHandoverDate?: string | null; defectsLiabilityMonths?: number | null; revenueRecognition?: RevenueRecognitionBasis | null; revenueRecognitionEvidence?: string; contractGrossMinor?: number | null; contractVatPercent?: number | null; contractType?: ContractType | null; quantityTolerancePercent?: number | null; costPlusMargins?: Partial<Record<CostKind, number>> | null; costPlusCeilingMinor?: number | null }) => Project
   previewMissingProjectCustomerBackup: (projectId: number, backup: string) => { customer: Customer; backupShopName: string; backupDate: string; backupChecksum: string; scopeName: string; balanceMinor: number; statement: StatementRow[]; fingerprint: string }
   restoreMissingProjectCustomerBackup: (args: { projectId: number; backup: string; fingerprint: string; reason: string; confirmed: boolean }) => void
   previewLegacyProjectCustomer: (projectId: number, customerId: number) => { dueMinor: number; extractCount: number; previousCustomerId: number | null; balanceBeforeMinor: number; balanceAfterMinor: number; documents: LegacyCustomerReviewDocument[]; evidence: LegacyCustomerReviewEvidence[]; fingerprint: string }
   resolveLegacyProjectCustomer: (args: { projectId: number; customerId: number; expectedDueMinor: number; fingerprint: string; reason: string; confirmed: boolean }) => void
   /** عرض سعر/مناقصة — مستند غير محاسبي، الفائز يتحول مشروعاً بضغطة */
-  addQuotation: (q: { kind: 'quotation' | 'tender'; clientName: string; clientId?: number | null; titleAr: string; validUntil: string; lines: (Omit<QuotationLine, 'nameAr' | 'estCostMinor'> & { nameAr?: string; estCostMinor?: number })[]; notes: string; winProbability?: number; bidBondMinor?: number }) => Quotation
+  addQuotation: (q: { kind: 'quotation' | 'tender'; clientName: string; clientId?: number | null; titleAr: string; validUntil: string; lines: (Omit<QuotationLine, 'nameAr' | 'estCostMinor'> & { nameAr?: string; estCostMinor?: number })[]; notes: string; winProbability?: number; bidBondMinor?: number; date?: string; discountPercent?: number; salesRepEmployeeId?: number | null; currency?: { code: string; rate: number } | null }) => Quotation
   deleteQuotation: (id: number, expectedProjectId?: number | null, reason?: string, expectedQuote?: string) => void
-  setQuotationStatus: (id: number, status: QuotationStatus) => void
+  /** تغيير الحالة — الخسارة وإعادة الفتح تطلبان سبباً؛ won → submitted بلا مشروع فقط */
+  setQuotationStatus: (id: number, status: QuotationStatus, details?: { reason?: QuotationLostReason | string; note?: string }) => void
   /** §94-مراجعة: تعديل عرض/مناقصة محفوظ (فتحه وإصلاحه) — محظور بعد تحوله لمشروع */
-  updateQuotation: (id: number, changes: { kind?: 'quotation' | 'tender'; clientName?: string; clientId?: number | null; titleAr?: string; validUntil?: string; lines?: (Omit<QuotationLine, 'nameAr' | 'estCostMinor'> & { nameAr?: string; estCostMinor?: number })[]; notes?: string; winProbability?: number; bidBondMinor?: number }) => Quotation
-  /** تحويل عرض فائز لمشروع (يرث الاسم والعميل وقيمة العرض) */
+  updateQuotation: (id: number, changes: { kind?: 'quotation' | 'tender'; clientName?: string; clientId?: number | null; titleAr?: string; validUntil?: string; lines?: (Omit<QuotationLine, 'nameAr' | 'estCostMinor'> & { nameAr?: string; estCostMinor?: number })[]; notes?: string; winProbability?: number; bidBondMinor?: number; date?: string; discountPercent?: number; salesRepEmployeeId?: number | null; currency?: { code: string; rate: number } | null }, reason?: string) => Quotation
+  /** تحويل عرض فائز لمشروع (يرث الاسم والعميل وقيمة العرض الصافية بعد الخصومات) */
   convertQuotationToProject: (id: number, retentionPercent: number) => Project
+  /** نسخ عرض كمسودة جديدة (نفس العميل والبنود والخصومات والعملة) — اليوم تاريخاً وصلاحية +30 يوماً */
+  duplicateQuotation: (id: number) => Quotation
+  /** تسجيل إرسال نسخة للعميل (واتساب/PDF/طباعة) بلقطة المحتوى المرسل — سجل العرض وسجل التدقيق */
+  recordQuotationSend: (id: number, channel: QuotationSendChannel) => void
+  /** تسجيل قبول العميل (قناة + باسم من) — ينقل المقدَّم إلى «فائز» ويحفظ لقطة المقبول */
+  recordQuotationAcceptance: (id: number, acceptance: { by: string; channel: QuotationAcceptanceChannel; note?: string }) => Quotation
   /* ─── ملفات العهد المتكاملة (طلب المالك — نمط pro-acc) ─── */
   /** فتح ملف عهدة لموظف (بلا قيد — أول عهدة تُسجَّل فيه بعد الفتح) — أكثر من ملف لنفس الموظف */
   openCustodyFile: (args: { employeeId: number; projectId: number | null; reason: string; notes: string }) => CustodyFile
@@ -3063,8 +3293,10 @@ interface DataState {
   /** ملخص ملف عهدة (تعزيزات/منصرف/زيادة/متبقٍ) من حركاته */
   getCustodySummary: (fileId: number) => CustodySummary
   /** مستخلص أعمال: قيد متوازن 1101|1104 + 1105 محتجز ← 4107 + 2102 */
-  addProjectExtract: (args: { projectId: number; date?: string; grossMinor?: number; extractLines?: ExtractLineInput[]; extractQtyLines?: QuantityExtractInput[]; acceptEstimatedPrior?: boolean; sourceSurveyDraft?: boolean; vatPercent: number; payment: 'cash' | 'credit'; description: string; treasury?: string; advanceRecoveryMinor?: number; creditLimitOverrideBy?: string | null; isFinal?: boolean; terminalPayment?: { terminalId: string; providerReference: string; cardLast4?: string } }) => ProjectExtract
+  addProjectExtract: (args: { projectId: number; date?: string; grossMinor?: number; extractLines?: ExtractLineInput[]; extractQtyLines?: QuantityExtractInput[]; acceptEstimatedPrior?: boolean; sourceSurveyDraft?: boolean; costPlus?: boolean; vatPercent: number; payment: 'cash' | 'credit'; description: string; treasury?: string; advanceRecoveryMinor?: number; creditLimitOverrideBy?: string | null; isFinal?: boolean; terminalPayment?: { terminalId: string; providerReference: string; cardLast4?: string } }) => ProjectExtract
   /** تكلفة على المشروع ببند: 5110 ← 1101|2101 */
+  /** البند 2: علم «غير قابل للفوترة» على بند تكلفة (يُقفل بعد دخوله في مستخلص تكلفة + هامش) */
+  setProjectCostNonBillable: (costId: number, nonBillable: boolean) => void
   addProjectCost: (args: { projectId: number; kind?: CostKind; amountMinor?: number; payment: 'cash' | 'credit' | 'mixed'; paidMinor?: number; supplierId?: number | null; description?: string; treasury?: string; custodyFileId?: number | null; inputVatMinor?: number; costCenterId?: number | null; lines?: ProjectExpenseLineInput[]; invoiceRef?: string; confirmRecoverableVat?: boolean; defaultVatPercent?: number; date?: string }) => ProjectCost
   /** إضافة تصنيف مصروف مشروع حر لقائمة المنشأة (منع التكرار بالاسم المطبّع — يعيد الموجود) */
   addProjectExpenseCategory: (nameAr: string, kind?: CostKind) => ProjectExpenseCategory
@@ -3125,13 +3357,51 @@ interface DataState {
   /** بيع عقار مملوك بالكامل: إيراد 4115 وتكلفة 5116 وإقفال السجل */
   sellProperty: (args: { propertyId: number; salePriceMinor: number; payment: 'cash' | 'credit' | 'mixed'; paidMinor?: number; buyerCustomerId?: number | null; buyerName?: string; vatPercent?: number; treasury?: string }) => void
   /** تقرير انحرافات الموازنة عن الفعلي لكل فئة */
-  getProjectBudgetVariance: (projectId: number) => { rows: BudgetVarianceRow[]; totalBudgetMinor: number; totalActualMinor: number }
+  getProjectBudgetVariance: (projectId: number) => { rows: BudgetVarianceRow[]; totalBudgetMinor: number; totalActualMinor: number; totalCommittedMinor: number }
+  /** التزامات المتعهدَين للمشروع: أوامر شراء مرتبطة مُرسلة/جزئية + عقود باطن نشطة بعد شهاداتها — قراءة فقط. */
+  getProjectCommitments: (projectId: number) => ProjectCommitments
   /** الإفراج عن كل المحتجزات المتبقية عند التسليم: 1101 ← 1105 + إقفال المشروع */
   releaseRetention: (projectId: number, treasury?: string, terminalPayment?: { terminalId: string; providerReference: string; cardLast4?: string }, date?: string) => { amount: number }
   /** المحتجز المتبقي (غير المُفرَج عنه) لمشروع — سد فجوة تقرير النشاط #11: تذكير استحقاق الإفراج */
   getRemainingRetention: (projectId: number) => number
+  /** 1.0.81 (د3) — التسوية الختامية: عرض حي (لقطة الأرقام + المستندات القابلة للاستقطاع + الموانع + بصرة التزامن). */
+  getProjectFinalSettlement: (projectId: number) => ProjectFinalSettlementView
+  saveFinalSettlementDraft: (projectId: number, args: { date: string; notes: string; deductions: Omit<FinalSettlementDeduction, 'id'>[] }) => ProjectFinalSettlement
+  /** الاعتماد وحده يُقفل المشروع (إن كان جاريًا) ويثبّت لقطة الأرقام — لا قيد جديد. */
+  approveFinalSettlement: (projectId: number, expectedFingerprint: string) => ProjectFinalSettlement
+  deleteFinalSettlementDraft: (projectId: number) => void
+  /* ─── 1.0.83 (د4): IFRS 15/9 — المخصص الائتماني · تخفيض الديون المعدومة · العقود الضعيفة · تكاليف العقود ─── */
+  /** نسب المصفوفة (0–100 لكل شريحة) — لا ترحيل قبل إدخالها من المالك. */
+  setEclRates: (rates: EclRates) => void
+  getEclProvisionPreview: (asOf?: string) => EclProvisionPreview
+  /** يرحّل التعديل (زيادة أو عكس) بشرط مطابقة المعاينة المعتمدة. */
+  postEclAdjustment: (args: { asOf?: string; expectedAdjustmentMinor: number; note?: string }) => EclAdjustment
+  /** يخفّض دين عميل قائمًا (FIFO الأقدم) ويسدد به الفواتير المفتوحة ويظهر في الكشف. */
+  /** مع `taxCreditNoteReference` يُرخَّص تخفيض ضريبة المخرج (`outputVatReversedMinor` كما في الإشعار): 2102 مدينًا. */
+  postBadDebtWriteOff: (args: { customerId: number; amountMinor: number; date?: string; reason: string; evidenceReference: string; taxCreditNoteReference?: string; outputVatReversedMinor?: number }) => BadDebtWriteOff
+  getOnerousPosition: (projectId: number, completionCostMinor?: number) => OnerousPositionView
+  postOnerousEstimate: (args: { projectId: number; completionCostMinor: number; date?: string; note: string; evidenceReference?: string }) => OnerousEstimate
+  /** يرأمِل مصروفًا مرحَّلًا (عمولة/تكلفة) إلى أصل تكلفة عقد بطريقة طفو يختارها المالك. */
+  capitalizeContractCost: (args: { kind: ContractCostKind; sourceEntryId: number; amountMinor: number; projectId: number | null; amortization: AmortizationMethod; startDate: string; endDate?: string | null; date?: string; notes?: string }) => ContractCostAsset
+  /** يطفو المستحق التراكمي حتى التاريخ (خط مستقيم أو بنسبة الإيراد) إلى المصروف الأصلي. */
+  amortizeContractCost: (args: { assetId: number; date?: string }) => ContractCostAsset
+  /** يعدم أصل تكلفة عقد (عقد ضعيف) إلى 5122. */
+  writeOffContractCost: (args: { assetId: number; amountMinor?: number; date?: string; reason: string }) => ContractCostAsset
+  /* ─── 1.0.85 (د5): إعادة فتح الختامي — خلف علم معطّل حتى تجربة جهازين ─── */
+  getFinalExtractLock: (projectId: number) => FinalExtractLock
+  getFinalReopenPreview: (projectId: number) => { lock: FinalExtractLock; flagEnabled: boolean; blockers: string[] }
+  /** تفعيل الميزة التجريبية — المالك فقط؛ يُثبَّت في سجل التدقيق */
+  setFinalExtractReopenEnabled: (enabled: boolean) => void
+  /** مستند إداري لا قيد له: الختامي الأصلي لا يُمسّ، وبعده تُقبل أوامر التغيير والمستخلصات حتى ختامي جديد بتاريخه الفعلي */
+  reopenFinalExtract: (args: { projectId: number; reason: string; evidenceReference: string; date?: string; confirmed: boolean }) => FinalExtractReopen
   /** ربحية مشروع محسوبة من مستخلصاته وتكاليفه */
   getProjectProfit: (projectId: number) => ProjectProfit
+  /**
+   * صافي إيراد/تكلفة الفواتير البيع الإضافية المرتبطة بالمشروع ومرتجعاتها — **من الدفتر** بعد مطابقة كل
+   * مستند بقیده (4101/4102 و5101 بالقرش)؛ يرمي FinancialDataReviewError برسالة محددة عند أول مستند لا يطابق.
+   * البند 2: كانت أي فاتورة إضافية تحجب الربح كلياً.
+   */
+  getProjectAdditionalSales: (projectId: number) => ProjectAdditionalSales
   /** حارس فوترة المشروع (النموذج أ): عقد فعلي/مستخلَص/موثَّق/متاح الآن — لوحة نافذة الفاتورة */
   getProjectBillingGuard: (projectId: number) => ProjectBillingGuard
   /** تفصيل مستندات التكلفة حسب المصدر؛ لا يثبت بمفرده مطابقة صافي 5110 بالدفتر. */
@@ -3148,18 +3418,20 @@ interface DataState {
   updateBoqItem: (id: number, changes: { code?: string; descriptionAr?: string; unit?: string; qty?: number; unitPriceMinor?: number; estCostMinor?: number }) => BoqItem
   updateBoqProgress: (id: number, progressPercent: number) => void
   removeBoqItem: (id: number) => void
-  addChangeOrder: (args: { projectId: number; titleAr: string; amountMinor: number; date?: string; quantityChange?: { originalBoqItemId: number; qty: number } }) => ChangeOrder
+  /** ceilingChangeToMinor: أمر سقف لعقد cost_plus (المبلغ صفر) — يُطبَّق على المشروع عند الاعتماد (1.0.79). */
+  addChangeOrder: (args: { projectId: number; titleAr: string; amountMinor: number; date?: string; quantityChange?: { originalBoqItemId: number; qty: number }; ceilingChangeToMinor?: number }) => ChangeOrder
   setChangeOrderStatus: (id: number, status: 'approved' | 'invoiced' | 'rejected') => void
   /** دفعة مقدمة من عميل المشروع: نقدية ← 2109 (التزام حتى تنفيذ الأعمال) */
-  receiveClientAdvance: (args: { projectId: number; amountMinor: number; treasury: string; date?: string; terminalPayment?: { terminalId: string; providerReference: string; cardLast4?: string } }) => void
+  receiveClientAdvance: (args: { projectId: number; amountMinor: number; treasury: string; date?: string; terminalPayment?: { terminalId: string; providerReference: string; cardLast4?: string }; /** واقعة الضريبة عند القبض ومستندها — إلزامية في السعودية */ taxFact?: ProjectAdvanceTaxFact; /** تأكيد المستخدم قراءة الواقعة الضريبية وتاريخ الاستحقاق */ confirmed?: boolean }) => void
+  refundClientAdvance: (args: { advanceId: number; amountMinor: number; treasury: string; date?: string; evidenceReference: string; taxNoticeReference?: string | null; reason: string; confirmed: boolean }) => { id: number; number: string; journalEntryId: number; amountMinor: number; netMinor: number; vatMinor: number }
   /** رصيد الدفعات المقدمة غير المستردة لمشروع */
   getAdvanceBalance: (projectId: number) => number
-  addSubContract: (args: Omit<SubContract, 'id' | 'contractNumber' | 'status' | 'supplierId' | 'taxWithholdPercent' | 'boqItemIds' | 'advanceRecoveryPercent' | 'progressPercent'> & { supplierId?: number | null; taxWithholdPercent?: number; boqItemIds?: number[]; advanceRecoveryPercent?: number }) => SubContract
+  addSubContract: (args: Omit<SubContract, 'id' | 'contractNumber' | 'status' | 'supplierId' | 'taxWithholdPercent' | 'boqItemIds' | 'advanceRecoveryPercent' | 'progressPercent'> & { supplierId?: number | null; taxWithholdPercent?: number; boqItemIds?: number[]; advanceRecoveryPercent?: number; confirmCommitmentOverBudget?: boolean }) => SubContract
   /** شهادة أعمال باطن: 5110 ← 2101 صافي + 2108 محتجز */
   /** شهادة أعمال باطن: مبلغ مباشر أو نسبة إنجاز تراكمية من قيمة العقد (نمط AccFlex)؛ خصم المقدمة تلقائي بنسبة العقد ما لم يُمرَّر يدوياً */
   addSubCertificate: (args: { contractId: number; amountMinor?: number; newProgressPercent?: number; description: string; advanceRecoveryMinor?: number }) => SubCertificate
   /** §94-مراجعة-2: تعديل عقد باطن — القيمة مقفولة بعد أول شهادة (النِّسَب محسوبة عليها)، والنِّسَب تسري على الشهادات القادمة فقط */
-  updateSubContract: (id: number, changes: { contractorName?: string; scopeAr?: string; supplierId?: number | null; contractValueMinor?: number; retentionPercent?: number; taxWithholdPercent?: number; advanceRecoveryPercent?: number; boqItemIds?: number[] }) => SubContract
+  updateSubContract: (id: number, changes: { contractorName?: string; scopeAr?: string; supplierId?: number | null; contractValueMinor?: number; retentionPercent?: number; taxWithholdPercent?: number; advanceRecoveryPercent?: number; boqItemIds?: number[] }, options?: { confirmCommitmentOverBudget?: boolean }) => SubContract
   /** دفعة لمقاول الباطن من مستحقاته */
   paySubContractor: (args: { contractId: number; amountMinor: number; treasury: string }) => void
   /** إفراج محتجزات الباطن وإقفال عقده */
@@ -3173,9 +3445,10 @@ interface DataState {
   addDailyWorker: (args: { nameAr: string; phone: string; dailyWageMinor: number }) => DailyWorker
   /** §94-مراجعة-2: تعديل عامل يومية — اليومية تسري على أيام العمل القادمة (المسجلة محفوظة بأجرها وقت تسجيلها) */
   updateDailyWorker: (id: number, changes: { nameAr?: string; phone?: string; dailyWageMinor?: number; active?: boolean }) => DailyWorker
-  addDailyWorkRecord: (args: { workerId: number; projectId: number | null; date: string; days: number; wageMinor?: number }) => DailyWorkRecord
+  addDailyWorkRecord: (args: { workerId: number; projectId: number | null; date: string; days: number; wageMinor?: number; notes?: string }) => DailyWorkRecord
   /** تسوية كل يوميات عامل غير المسددة: مشاريع→5110 وتشغيل عام→5108 ← خزينة */
-  settleDailyWorker: (workerId: number, treasury: string) => { total: number; recordCount: number }
+  updateDailyWorkRecord: (id: number, changes: { date: string; days: number; wageMinor: number; notes?: string }) => DailyWorkRecord
+  settleDailyWorker: (workerId: number, treasury: string, amountMinor?: number) => { total: number; recordCount: number }
   /* ─── أوامر التعديل: أذون صرف مواد + تحصيلات FIFO + دفعات باطن + EVM + موافقات ─── */
   /** إذن صرف مواد لمشروع: خصم مخزون بالمتوسط المرجح → 5110/1103 بصارف ومستلم إلزاميين */
   issueMaterials: (args: { projectId: number; issuedByEmployeeId: number; receivedByEmployeeId: number; lines: IssueLineInput[]; notes: string; date?: string }) => MaterialRequisition
@@ -3522,9 +3795,9 @@ interface DataState {
   /** مرتجع عقد إيجار (خصم تعويضي): يعكس 4102+2102 نسبياً — التأمين له مساره في إقفال العقد */
   refundRental: (args: { contractId: number; amountMinor: number; mode: 'cash' | 'customer_credit'; treasury?: string; reason: string; approvedBy?: string; terminalRefund?: { originalTransactionId: string; providerReference: string } }) => RentalContract
   /** إشعار دائن على مستخلص (رفض المالك/الاستشاري جزءاً من الأعمال بعد الاعتماد): يعكس 4102+2102 نسبياً */
-  refundProjectExtract: (args: { extractId: number; amountMinor: number; quantities: ProjectRefundQuantity[]; restoredAdvanceMinor?: number; mode: 'cash' | 'customer_credit'; treasury?: string; reason: string; approvedBy?: string; terminalRefund?: { originalTransactionId: string; providerReference: string } }) => ProjectExtract
+  refundProjectExtract: (args: { extractId: number; amountMinor: number; quantities: ProjectRefundQuantity[]; restoredAdvanceMinor?: number; mode: 'cash' | 'customer_credit'; treasury?: string; reason: string; approvedBy?: string; terminalRefund?: { originalTransactionId: string; providerReference: string }; evidence?: ProjectExtractCreditEvidenceInput | null }) => ProjectExtract
   /** §94: تعديل مستخلص صادر — عكس قيده وإرجاع تقدم BOQ واسترداد الدفعة ثم إعادة بناء بنفس الرقم */
-  editProjectExtract: (args: { extractId: number; grossMinor?: number; extractLines?: ExtractLineInput[]; extractQtyLines?: QuantityExtractInput[]; acceptEstimatedPrior?: boolean; vatPercent: number; payment: 'cash' | 'credit'; description: string; treasury?: string; advanceRecoveryMinor?: number; creditLimitOverrideBy?: string | null; isFinal?: boolean; reason: string }) => ProjectExtract
+  editProjectExtract: (args: { extractId: number; grossMinor?: number; extractLines?: ExtractLineInput[]; extractQtyLines?: QuantityExtractInput[]; acceptEstimatedPrior?: boolean; costPlus?: boolean; vatPercent: number; payment: 'cash' | 'credit'; description: string; treasury?: string; advanceRecoveryMinor?: number; creditLimitOverrideBy?: string | null; isFinal?: boolean; reason: string }) => ProjectExtract
   /** ترحيل إهلاك شهر واحد لكل الأصول المستحقة — قيد مجمع واحد 5107/1202 */
   postMonthlyDepreciation: () => { entry: JournalEntry; totalMinor: number; assetCount: number }
   /** إهلاك تلقائي (طلب المالك): يرحّل كل الأشهر المتأخرة دفعة واحدة بلا تدخل — يُستدعى عند فتح البرنامج. يعيد عدد القيود المرحّلة */
@@ -3541,7 +3814,8 @@ interface DataState {
   setChequeStatus: (chequeId: number, status: ChequeStatus, settleAccount?: string) => Cheque
 }
 
-const nextId = <T extends { id: number }>(arr: T[]) => arr.reduce((m, x) => Math.max(m, x.id), 0) + 1
+/** معرّف جديد = أكبر معرّف قائم + 1، ولا يهبط تحت أرضية المجموعة (أكبر ما حُذف بتصفير فرع + 1) — فلا يُعاد ترقيم ما حُذف. */
+const nextId = <T extends { id: number }>(arr: T[], floor = 0) => Math.max(arr.reduce((m, x) => Math.max(m, x.id), 0) + 1, floor)
 /** القسائم والمسير المجمّع يشتركان في مصدر payroll؛ لا يجوز إعادة رقم مسير موجود أو قيد قديم يتيم. */
 function nextPayrollSourceId(state: DataState): number {
   const ids = [...state.payrollRuns.map(r => r.id), ...state.payrollSlips.map(s => s.runId), ...state.journal.filter(e => e.sourceType === 'payroll' && e.sourceId != null).map(e => e.sourceId!)]
@@ -3738,6 +4012,63 @@ function fmtMinorPlain(minor: number): string {
   return (minor / 100).toLocaleString('en-US', { maximumFractionDigits: 2 })
 }
 
+/** 1.0.85 (د5): موانع إعادة فتح الختامي كما تُفحص فعلاً — للمعاينة وللتنفيذ معًا. */
+function finalReopenPreviewFor(state: DataState, scoped: DataState, project: Project, date = todayLocalIso()): { lock: FinalExtractLock; flagEnabled: boolean; blockers: string[] } {
+  const lock = finalExtractLock(project.id, scoped.projectExtracts, scoped.finalExtractReopens)
+  const closed = settlementClosedYear(date, state)
+  return {
+    lock,
+    flagEnabled: state.finalExtractReopenEnabled,
+    blockers: reopenFinalBlockers({
+      flagEnabled: state.finalExtractReopenEnabled,
+      lock,
+      projectStatus: project.status,
+      hasCreditNotices: projectHasCreditNotices(scoped.projectExtracts, project.id),
+      approvedFinalSettlement: scoped.projectFinalSettlements.some((row) => row.projectId === project.id && row.status === 'approved'),
+      closedYearName: closed?.nameAr ?? null,
+      dateIsNotToday: date !== todayLocalIso(),
+    }),
+  }
+}
+
+/** 1.0.85 (د5): حراس «صدر مستخلص ختامي» تنظر إلى أحدث ختامي وسجل إعادة فتحه — الفتح يرفع القفل. */
+function projectFinalLocked(extracts: readonly ProjectExtract[], reopens: readonly FinalExtractReopen[], projectId: number): boolean {
+  return finalExtractLock(projectId, extracts, reopens).locked
+}
+
+/** 1.0.83 (د4): صلاحية حركات IFRS المالية — صلاحية النشاط نفسها التي تحمي اعتماد التسوية الختامية. */
+function assertIfrsPermission(state: DataState, action: string): void {
+  if (state.currentUserId == null) return
+  const scoped = getBranchScopedDataState(state)
+  const user = scoped.appUsers.find((row) => row.id === state.currentUserId && row.active)
+  if (!user || !effectivePermissionsFor(user, rolesWithOverrides(scoped.roleOverrides, scoped.customRoles, appSetupForState(state).activityId)).has('ops.activity.use')) throw new Error(`لا تملك صلاحية ${action}`)
+}
+
+/** 1.0.83 (د4): تاريخ حركة مالية — ليس في سنة مقفلة. */
+function assertIfrsDate(state: DataState, date: string, label: string): void {
+  const branch = getEffectiveActiveBranch(state)
+  const closed = dateInClosedYear(date, fiscalYearsForBranch(useAppStore.getState().fiscalYears, branch?.id ?? null, Boolean(branch?.isMain)))
+  if (closed) throw new Error(`تاريخ ${label} داخل السنة المالية المقفلة «${closed.nameAr}»`)
+}
+
+/** 1.0.83 (د4): رصيد المخصص الائتماني الدائن (1199) حتى تاريخ من قيود الفرع. */
+function eclProvisionBalanceMinor(journal: readonly JournalEntry[], asOf: string): number {
+  let balance = 0
+  for (const entry of journal) {
+    if (entry.date > asOf || entry.reversedByEntryId != null) continue
+    for (const line of entry.lines) if (line.accountCode === IFRS_ACCOUNTS.creditLossProvision) balance += line.credit - line.debit
+  }
+  return Math.max(0, balance)
+}
+
+/** 1.0.83 (د4): التكاليف المرحَّلة للمشروع من كل مصادرها — نفس مصادر بطاقة الربحية. */
+function projectCostsIncurredMinor(scoped: DataState, projectId: number): number {
+  const direct = scoped.projectCosts.filter((row) => row.projectId === projectId).reduce((sum, row) => sum + (row.lines && row.lines.length > 0 ? row.lines.reduce((n, line) => n + line.netMinor, 0) : row.amountMinor), 0)
+  const payroll = useRawDataStore.getState().getProjectPayrollCosts(projectId).reduce((sum, row) => sum + row.amountMinor, 0)
+  const returns = useRawDataStore.getState().getProjectCostBreakdown(projectId).purchaseReturns.reduce((sum, row) => sum + row.totalMinor, 0)
+  return direct + payroll - returns
+}
+
 function approvalStamp(state: Pick<DataState, 'appUsers' | 'currentUserId'>, approvedBy?: string): { approvedBy: string; requestedBy: string } {
   const requester = state.appUsers.find((u) => u.id === state.currentUserId)?.nameAr ?? 'المالك'
   return { approvedBy: approvedBy ?? requester, requestedBy: requester }
@@ -3912,7 +4243,7 @@ function ensurePatientDebtor(
     if (existing) {
       customerId = existing.id
     } else {
-      customerId = nextId(customers)
+      customerId = nextId(customers, state.idFloors?.customers ?? 0)
       customers = [...customers, {
         ...EMPTY_EXTENDED,
         id: customerId, nameAr, phone: patient.phone ?? '', creditLimitMinor: 0,
@@ -3943,7 +4274,7 @@ function usedRefCodes(state: Pick<DataState, 'sales' | 'purchases' | 'saleReturn
 
 /** إصدار persist لقاعدة shopsys-data — مصدر وحيد تستورده صفحات النسخ والتليجرام
  *  (9 = أكواد مرجعية للفواتير، 8 = ملفات العهد المتكاملة + استرداد السلف على شهور، 7 = خزائن متعددة + دفع مجزأ) */
-export const DATA_VERSION = 25 // 18: تسجيل الدخول الفعلي + الصرف الداخلي — 19: العروض الترويجية/الباقات — 20: الفروع الحقيقية — 21: استحقاقات مصروفات الشراء ومراكز تكلفة مركبات الأسطول — 22: مراكز التكلفة العامة — 23: بنود المصروف القابلة لإعادة الاستخدام — 24: شجرة وموازنات المراكز العامة — 25: تحويل سداد استحقاقات المصروفات إلى سندات صرف ظاهرة
+export const DATA_VERSION = 28 // 28: إعادة فتح الختامي (سجلات + علم) — 27: حركات IFRS 15/9 (مخصص ائتماني · عقود ضعيفة · تكاليف عقود) — 26: التسوية الختامية للمشاريع — 18: تسجيل الدخول الفعلي + الصرف الداخلي — 19: العروض الترويجية/الباقات — 20: الفروع الحقيقية — 21: استحقاقات مصروفات الشراء ومراكز تكلفة مركبات الأسطول — 22: مراكز التكلفة العامة — 23: بنود المصروف القابلة لإعادة الاستخدام — 24: شجرة وموازنات المراكز العامة — 25: تحويل سداد استحقاقات المصروفات إلى سندات صرف ظاهرة
 
 /**
  * الحارس المركزي للرصيد السالب (طلب المالك):
@@ -4002,6 +4333,14 @@ type PersistedAppState = {
 }
 
 /** تاريخ مستند الفاتورة ليس تاريخ الاستحقاق أو صلاحية المخزون. */
+/** حارس تاريخ مستند عام (مراجعة البرنامج 2026-12-13): صالح · ليس في المستقبل · ليس في سنة مقفلة — برسالة باسم المستند. */
+function assertDocumentPostingDate(state: DataState, date: string, label: string): void {
+  // الصلاحية والمستقبل يحرسهما الحارس المشترك برسالته المفصَّلة (تسمّي التاريخين) — والسنة المقفلة فوقهما.
+  assertPostingDateNotFuture(label.startsWith('تاريخ ') ? label : `تاريخ ${label}`, date)
+  const closed = settlementClosedYear(date, state)
+  if (closed) throw new Error(`تاريخ ${label} داخل السنة المالية المقفلة «${closed.nameAr}» — لا ترحيل في فترة مقفلة`)
+}
+
 function assertInvoicePostingDate(state: DataState, date: string, allowLegacyTimestamp = false): void {
   // عقود شراء أقدم تمرر ختماً كاملاً؛ يُحرس يومه المكتوب نفسه الذي تطبّعه اليومية.
   const timestamp = allowLegacyTimestamp && typeof date === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?(?:Z|[+-]\d{2}:\d{2})$/.test(date) && Number.isFinite(Date.parse(date))
@@ -4151,6 +4490,22 @@ function assertTreasuryNotNegative(
   }
 }
 
+/** خزينة عربون مستند (تذكرة صيانة / أمر غسيل): الحقل المخزَّن أولًا، وإلا تُشتقّ من قيد العربون نفسه (سجل أقدم من الحقل)، وإلا 1101 كما كان.
+ *  إصلاح (مراجعة ممنهجة): كان ردّ العربون عند الإلغاء يُخرَج دائمًا من 1101 وإن قُبِض العربون في خزينة أخرى ⇒ رصيد 1101 ينخفض بلا مال خرج منها فعلًا. */
+function prepaidTreasuryOf(journal: JournalEntry[], stored: string | undefined, prepaidEntryId: number | null | undefined): string {
+  if (stored) return stored
+  const entry = prepaidEntryId == null ? undefined : journal.find((e) => e.id === prepaidEntryId)
+  return entry?.lines.find((l) => l.debit > 0 && l.accountCode !== '2109')?.accountCode ?? '1101'
+}
+
+/** توقيع رقمي من لوحة التوقيع (SignaturePad ⇒ data:image/png;base64): صيغة صورة فقط وبحجم معقول —
+ *  يمنع تخزين نص كبير/غريب عبر الشبكة في لقطة المتجر (تدعيم: المرفقات لها validateAttachment، والتواقيع لم يكن لها فحص) */
+function assertSignatureDataUrl(dataUrl: string, label = 'التوقيع'): void {
+  if (!dataUrl || !dataUrl.trim()) throw new Error(`${label} فارغ`)
+  if (!/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(dataUrl)) throw new Error(`${label} يجب أن يكون صورة صالحة (PNG/JPEG) من لوحة التوقيع`)
+  if (dataUrl.length > 1_500_000) throw new Error(`${label} كبير جداً — أعد التقاطه`)
+}
+
 /** الفرع الفعال حالياً (فرع الموظف المربوط أو الفرع الذي اختاره المالك) — null = العرض الشامل لكل الفروع */
 export function getEffectiveActiveBranch(state: DataState): Branch | null {
   const activeUser = state.appUsers.find((u) => u.id === state.currentUserId) ?? null
@@ -4233,6 +4588,69 @@ function assertAppUserInActiveBranch(state: DataState, user: AppUser): void {
   }
 }
 
+/** 1.0.80 — إذن مؤقَّت لحذف قيود فرع يُصفَّر: يضبطه wipeBranchData حول set() وحده، ويُلغى فورًا. */
+let branchWipeAuthorization: { branchId: number; entryIds: Set<number> } | null = null
+
+/** 1.0.81 — تاريخ التسوية: يوم صحيح ليس في المستقبل ولا داخل سنة مقفلة للفرع. */
+function assertFinalSettlementDate(date: string, raw: DataState): void {
+  if (!isValidExpiryDate(date)) throw new Error('تاريخ التسوية غير صالح')
+  const today = localIsoTimestamp().slice(0, 10)
+  if (date > today) throw new Error('تاريخ التسوية لا يكون في المستقبل')
+  const closed = settlementClosedYear(date, raw)
+  if (closed) throw new Error(`تاريخ التسوية داخل السنة المالية المقفلة «${closed.nameAr}»`)
+}
+function settlementClosedYear(date: string, raw: DataState) {
+  const branch = getEffectiveActiveBranch(raw)
+  return dateInClosedYear(date, fiscalYearsForBranch(useAppStore.getState().fiscalYears, branch?.id ?? null, Boolean(branch?.isMain)))
+}
+/** يبني العرض الحيّ للتسوية من الدفتر — بلا أي تعديل. أخطاء مراجعة المشروع تصير مانعًا لا رقمًا ناقصًا. */
+function finalSettlementView(raw: DataState, project: Project, reviewProfit: () => void, draftDeductions?: readonly FinalSettlementDeduction[]): ProjectFinalSettlementView {
+  const projectId = project.id
+  const extracts = raw.projectExtracts.filter((row) => row.projectId === projectId)
+  const changeOrders = raw.changeOrders.filter((row) => row.projectId === projectId)
+  const advances = raw.clientAdvances.filter((row) => row.projectId === projectId)
+  const advanceRefunds = raw.clientAdvanceRefunds.filter((row) => row.projectId === projectId)
+  const settlement = raw.projectFinalSettlements.find((row) => row.projectId === projectId) ?? null
+  const reviewBlockers: FinalSettlementBlocker[] = []
+  let retention = { held: 0, released: 0, remaining: 0 }, documentedGrossMinor = 0
+  try { retention = checkedProjectRetention(raw, projectId) } catch (e) { reviewBlockers.push({ code: 'project_review', message: `محتجز المشروع يحتاج مراجعة قبل التسوية: ${(e as Error).message}` }) }
+  try { reviewProfit() } catch (e) { reviewBlockers.push({ code: 'project_review', message: `قيود المشروع تحتاج مراجعة قبل التسوية: ${(e as Error).message}` }) }
+  const invoiceIds = new Set(raw.sales.filter((invoice) => invoice.projectId === projectId).map((invoice) => invoice.id))
+  try {
+    documentedGrossMinor = computeProjectBillingGuard({ contractValueMinor: project.contractValueMinor, changeOrders, extracts, saleInvoices: raw.sales.filter((invoice) => invoice.projectId === projectId), saleReturns: raw.saleReturns.filter((row) => invoiceIds.has(row.saleId)) }).documentedGrossMinor
+  } catch (e) { reviewBlockers.push({ code: 'project_review', message: `توثيق المشروع الضريبي يحتاج مراجعة: ${(e as Error).message}` }) }
+  // مدفوعات العميل على مستخلصات المشروع: تسويات العميل + سندات القبض الموزَّعة على `extract:<id>`
+  const extractKeys = new Set(extracts.map((row) => `extract:${row.id}`))
+  let clientPaidMinor = 0
+  if (project.clientId != null) {
+    for (const st of raw.clientSettlements) {
+      if (st.customerId !== project.clientId) continue
+      for (const allocation of st.allocations) if (extractKeys.has(allocation.docKey)) clientPaidMinor += allocation.appliedMinor
+    }
+    for (const voucher of raw.vouchers) {
+      if (voucher.reversalEntryId || voucher.kind !== 'receipt' || voucher.counterAccountCode !== '1104' || voucher.partyKind !== 'customer' || voucher.partyId !== project.clientId) continue
+      for (const allocation of voucher.allocations ?? []) if (extractKeys.has(allocation.docKey)) clientPaidMinor += allocation.appliedMinor
+    }
+  }
+  const snapshot = finalSettlementStatement({
+    contractOriginalMinor: project.contractValueMinor, changeOrders, extracts,
+    retentionHeldMinor: retention.held, retentionReleasedMinor: retention.released, retentionRemainingMinor: retention.remaining,
+    advances, advanceRefunds, clientPaidMinor, documentedGrossMinor, deductions: draftDeductions ?? settlement?.deductions ?? [],
+    reopenedFinalIds: [...reopenedFinalExtractIds(raw.finalExtractReopens)],
+  })
+  const evidenceOptions = finalSettlementEvidenceOptions({ clientId: project.clientId, extracts, changeOrders, journal: raw.journal })
+  const fingerprint = JSON.stringify({
+    project, extracts, changeOrders, advances, advanceRefunds,
+    releases: raw.retentionReleases.filter((row) => row.projectId === projectId),
+    settlement, clientPaidMinor,
+    reopens: raw.finalExtractReopens.filter((row) => row.projectId === projectId),
+  })
+  // الموانع كاملة كما ستُفحص عند الاعتماد (بتاريخ المسودة إن وُجدت وإلا اليوم)
+  const date = settlement?.date ?? localIsoTimestamp().slice(0, 10)
+  const blockers: FinalSettlementBlocker[] = [...reviewBlockers, ...finalSettlementBlockers({ snapshot, settlementDate: date, closedYearName: settlementClosedYear(date, raw)?.nameAr ?? null, deductionErrors: validateFinalSettlementDeductions(settlement?.deductions ?? [], evidenceOptions) })]
+  return { settlement, snapshot, evidenceOptions, blockers, fingerprint }
+}
+
 function assertCanManageBranches(state: DataState): void {
   const activeUser = state.appUsers.find((user) => user.id === state.currentUserId)
   if (activeUser && activeUser.roleId !== 'owner') throw new Error('إدارة الفروع العامة متاحة للمالك فقط')
@@ -4289,10 +4707,12 @@ function assertCanUpdateBranch(state: DataState, id: number, patch: Partial<Omit
 
 const BRANCH_STAMP_ID_KEYS = [
   'customers', 'suppliers', 'employees', 'warehouses', 'items', 'categories',
-  'sales', 'saleReturns', 'purchases', 'purchaseReturns', 'purchaseOrders',
+  'sales', 'saleReturns', 'purchases', 'purchaseReturns', 'purchaseOrders', 'deliveryNotes',
   'vouchers', 'cheques', 'custodyFiles', 'custodyTxs', 'projects', 'projectDeletionRecords', 'quotationDeletionRecords', 'surveyDeletionRecords', 'projectSurveys', 'projectCloseouts', 'projectExtractDrafts', 'projectExtracts',
-  'projectCosts', 'retentionReleases', 'projectBudgets', 'projectTasks', 'changeOrders',
-  'clientAdvances', 'boqItems', 'subContracts', 'subCertificates', 'subPayments',
+  'projectCosts', 'retentionReleases', 'projectFinalSettlements', 'projectBudgets', 'projectTasks', 'changeOrders',
+  'eclAdjustments', 'badDebtWriteOffs', 'contractCostAssets', 'onerousEstimates',
+  'finalExtractReopens',
+  'clientAdvances', 'clientAdvanceRefunds', 'boqItems', 'subContracts', 'subCertificates', 'subPayments',
   'subAdvances', 'bonds', 'dailyWorkers', 'dailyWorkRecords', 'materialRequisitions',
   'clientSettlements', 'equipment', 'rentalContracts', 'rentalInvoices', 'equipmentCosts',
   'operatorShifts', 'vehicles', 'vehicleCostEntries', 'trips', 'tripExpenses', 'driverDues',
@@ -4306,7 +4726,7 @@ const BRANCH_STAMP_ID_KEYS = [
   'consumptions', 'settlements', 'partyOffsets', 'exchanges', 'restaurantOrders',
   'goldTradeIns', 'shifts', 'recipes', 'productionOrders', 'processingOrders', 'scrapLots',
   'scrapSales', 'costCenters', 'costCenterBudgets', 'expenseTemplates', 'externalCommissions',
-  'commissionParties', 'priceLists', 'promotions', 'purchaseExpensePayables',
+  'commissionParties', 'priceLists', 'promotions', 'purchaseExpensePayables', 'purchaseExpenseReversals',
   'docApprovals', 'stockMoves', 'approvalFlows', 'approvalRequests', 'fxConversions',
   'attendanceImports', 'patientAttachments', 'documentFiles', 'insuranceProviders', 'insuranceClaims',
   'loyaltyRedemptions', 'batches', 'serials', 'letters', 'letterTemplates', 'advancedInvoiceDrafts', 'partyNotes', 'issues', 'transfers',
@@ -4837,8 +5257,8 @@ function buildShiftVarianceSettlement(
     if (variance > 0) throw new Error('السلفة تكون عن عجز فقط — الزيادة تُسوى كإيراد')
     const emp = state.employees.find((e) => e.id === employeeId)
     if (!emp) throw new Error('اختر الموظف الذي يتحمل العجز')
-    const advId = nextId(state.employeeAdvances)
-    const entryId = nextId(state.journal)
+    const advId = nextId(state.employeeAdvances, state.idFloors?.employeeAdvances ?? 0)
+    const entryId = nextId(state.journal, state.idFloors?.journal ?? 0)
     const advanceNumber = `ADV-${String(advId).padStart(4, '0')}`
     const entry: JournalEntry = {
       id: entryId, entryNumber: entryId, date: now.slice(0, 10),
@@ -4855,7 +5275,7 @@ function buildShiftVarianceSettlement(
     }
     return { entry, advance, shiftPatch: { varianceSettledMode: 'advance', varianceEntryId: entryId, varianceAdvanceId: advId } }
   }
-  const entryId = nextId(state.journal)
+  const entryId = nextId(state.journal, state.idFloors?.journal ?? 0)
   const entry: JournalEntry = {
     id: entryId, entryNumber: entryId, date: now.slice(0, 10),
     description: variance < 0 ? `تسوية عجز ${label} كمصروف` : `تسوية زيادة ${label} كإيراد آخر`,
@@ -5360,6 +5780,11 @@ function calculateOpenClientInvoices(raw: DataState, customerId: number, include
     if (voucher.reversalEntryId || voucher.kind !== 'receipt' || voucher.counterAccountCode !== '1104' || voucher.partyKind !== 'customer' || voucher.partyId !== customerId) continue
     for (const a of voucher.allocations ?? []) settled.set(a.docKey, (settled.get(a.docKey) ?? 0) + a.appliedMinor)
   }
+  // 1.0.83 (د4): تخفيض الدين المعدوم يُطفئ الفواتير المفتوحة بتخصيصه المحفوظ — فلا يبقى دين مُخفَّض مفتوحًا في معالج التحصيل
+  for (const writeOff of state.badDebtWriteOffs) {
+    if (writeOff.customerId !== customerId) continue
+    for (const a of writeOff.allocations) settled.set(a.docKey, (settled.get(a.docKey) ?? 0) + a.appliedMinor)
+  }
   const open: OpenInvoice[] = []
   // الافتتاحي ذمة أقدم من المستندات، ويظهر أيضاً في كشف العميل. تجاهله
   // يجعل الشيك يُسند للمستخلص رغم وجود دين أقدم، ويُظهر المشروع مسدداً خطأً.
@@ -5454,8 +5879,10 @@ function calculateOpenClientInvoices(raw: DataState, customerId: number, include
     const project = state.projects.find((item) => item.id === extract.projectId)
     if (!project || project.clientId !== customerId) continue
     for (const refund of extract.refunds ?? []) {
-      if (refund.mode !== 'customer_credit' || !Number.isSafeInteger(refund.amountMinor) || refund.amountMinor <= 0) continue
-      credits.push({ key: `extract-credit:${refund.journalEntryId}`, date: refund.date, number: extract.extractNumber, description: 'إشعار دائن مستخلص (إطفاء غير نقدي)', amountMinor: refund.amountMinor, specificDocKey: `extract:${extract.id}` })
+      // 1.0.82 (د2): الجزء المعاد إلى المقدمة يخصم من الإشعار على الذمة — أثره على العميل = الإشعار − المعاد
+      const clientEffect = refund.amountMinor - (refund.restoredAdvanceMinor ?? 0)
+      if (refund.mode !== 'customer_credit' || !Number.isSafeInteger(refund.amountMinor) || refund.amountMinor <= 0 || clientEffect <= 0) continue
+      credits.push({ key: `extract-credit:${refund.journalEntryId}`, date: refund.date, number: extract.extractNumber, description: 'إشعار دائن مستخلص (إطفاء غير نقدي)', amountMinor: clientEffect, specificDocKey: `extract:${extract.id}` })
     }
   }
   // لا نطرح رصيد الخدمة من أصل المستند ثم نفقد الفائض عند وجود
@@ -5759,6 +6186,16 @@ export function getBranchScopedDataState(state: DataState): DataState {
   const scopedRetentionReleases = state.retentionReleases.filter(
     (r) => inBranchOrRelated(r, scopedProjectIds.has(r.projectId)),
   )
+  const scopedProjectFinalSettlements = state.projectFinalSettlements.filter(
+    (row) => inBranchOrRelated(row, scopedProjectIds.has(row.projectId)),
+  )
+  // 1.0.83 (د4): حركات IFRS — بالفرع الختم، أو بارتباط العميل/المشروع
+  const scopedEclAdjustments = state.eclAdjustments.filter((row) => inBranchOrRelated(row, true))
+  const scopedBadDebtWriteOffs = state.badDebtWriteOffs.filter((row) => inBranchOrRelated(row, scopedCustomerIds.has(row.customerId)))
+  const scopedContractCostAssets = state.contractCostAssets.filter((row) => inBranchOrRelated(row, row.projectId == null ? true : scopedProjectIds.has(row.projectId)))
+  const scopedOnerousEstimates = state.onerousEstimates.filter((row) => inBranchOrRelated(row, scopedProjectIds.has(row.projectId)))
+  // 1.0.85 (د5): سجلات إعادة فتح الختامي تتبع مشروعها
+  const scopedFinalExtractReopens = state.finalExtractReopens.filter((row) => inBranchOrRelated(row, scopedProjectIds.has(row.projectId)))
   const scopedProjectBudgets = state.projectBudgets.filter(
     (b) => inBranchOrRelated(b, scopedProjectIds.has(b.projectId)),
   )
@@ -5770,6 +6207,9 @@ export function getBranchScopedDataState(state: DataState): DataState {
   )
   const scopedClientAdvances = state.clientAdvances.filter(
     (ca) => inBranchOrRelated(ca, scopedProjectIds.has(ca.projectId)),
+  )
+  const scopedClientAdvanceRefunds = (state.clientAdvanceRefunds ?? []).filter(
+    (refund) => inBranchOrRelated(refund, scopedProjectIds.has(refund.projectId)),
   )
   const scopedMaterialRequisitions = state.materialRequisitions.filter(
     (mr) => inBranchOrRelated(mr, scopedProjectIds.has(mr.projectId)),
@@ -5797,6 +6237,7 @@ export function getBranchScopedDataState(state: DataState): DataState {
     (cs) => inBranchOrRelated(cs, scopedCustomerIds.has(cs.customerId)),
   )
   const scopedQuotations = inBranch(state.quotations).filter(q => !q.deletedAt)
+  const scopedDeliveryNotes = inBranch(state.deliveryNotes ?? [])
   const scopedEquipment = inBranch(state.equipment)
   const scopedEquipmentIds = new Set(scopedEquipment.map((eq) => eq.id))
   const scopedRentalContracts = state.rentalContracts.filter(
@@ -5953,6 +6394,7 @@ export function getBranchScopedDataState(state: DataState): DataState {
   const scopedPriceLists = inBranch(state.priceLists)
   const scopedPromotions = inBranch(state.promotions)
   const scopedPurchaseExpensePayables = inBranch(state.purchaseExpensePayables)
+  const scopedPurchaseExpenseReversals = inBranch(state.purchaseExpenseReversals ?? [])
   const scopedPriceListIds = new Set(scopedPriceLists.map((list) => list.id))
   const scopedPriceListEntries = state.priceListEntries.filter((entry) => scopedPriceListIds.has(entry.listId) && scopedItemIds.has(entry.itemId))
   const scopedPriceListCategoryRules = state.priceListCategoryRules.filter((rule) => scopedPriceListIds.has(rule.listId) && scopedCategories.some((category) => category.id === rule.categoryId))
@@ -6098,10 +6540,17 @@ export function getBranchScopedDataState(state: DataState): DataState {
     projectExtracts: scopedProjectExtracts,
     projectCosts: scopedProjectCosts,
     retentionReleases: scopedRetentionReleases,
+    projectFinalSettlements: scopedProjectFinalSettlements,
+    eclAdjustments: scopedEclAdjustments,
+    badDebtWriteOffs: scopedBadDebtWriteOffs,
+    contractCostAssets: scopedContractCostAssets,
+    onerousEstimates: scopedOnerousEstimates,
+    finalExtractReopens: scopedFinalExtractReopens,
     projectBudgets: scopedProjectBudgets,
     projectTasks: scopedProjectTasks,
     changeOrders: scopedChangeOrders,
     clientAdvances: scopedClientAdvances,
+    clientAdvanceRefunds: scopedClientAdvanceRefunds,
     materialRequisitions: scopedMaterialRequisitions,
     boqItems: scopedBoqItems,
     subContracts: scopedSubContracts,
@@ -6113,6 +6562,7 @@ export function getBranchScopedDataState(state: DataState): DataState {
     dailyWorkRecords: scopedDailyWorkRecords,
     clientSettlements: scopedClientSettlements,
     quotations: scopedQuotations,
+    deliveryNotes: scopedDeliveryNotes,
     equipment: scopedEquipment,
     rentalContracts: scopedRentalContracts,
     rentalInvoices: scopedRentalInvoices,
@@ -6178,6 +6628,7 @@ export function getBranchScopedDataState(state: DataState): DataState {
     priceLists: scopedPriceLists,
     promotions: scopedPromotions,
     purchaseExpensePayables: scopedPurchaseExpensePayables,
+    purchaseExpenseReversals: scopedPurchaseExpenseReversals,
     paymentTerminals: scopedTerminals,
     paymentTerminalTransactions: scopedTerminalTransactions,
     paymentTerminalSettlements: scopedTerminalSettlements,
@@ -6365,6 +6816,60 @@ function assertLeavePeriodMutable(state: DataState, request: LeaveRequest, opera
 }
 
 /** صلاحيات العروض تُراجع عند الكتابة أيضاً، حتى بعد سحب الصلاحية من نافذة مفتوحة. */
+/** خطابات الضمان عمل محاسبي (1109/5108/البنك): الصلاحية نفسها التي تحرس صفحتها (`ops.activity.use`) تُفحص في المتجر أيضًا. */
+function assertBondAccess(state: DataState): DataState {
+  const scoped = getBranchScopedDataState(state)
+  if (state.currentUserId != null) {
+    const user = scoped.appUsers.find(row => row.id === state.currentUserId && row.active)
+    const company = useAppStore.getState().companySetup ?? useAppStore.getState().setup
+    const activityId = resolveBranchActivityId(getEffectiveActiveBranch(state), company.activityId)
+    const roles = rolesWithOverrides(scoped.roleOverrides, scoped.customRoles, activityId)
+    if (!user || !effectivePermissionsFor(user, roles).has('ops.activity.use')) throw new Error('لا تملك صلاحية إدارة خطابات الضمان')
+  }
+  return scoped
+}
+
+/** حارس صلاحية موحَّد للأفعال المالية على مستوى المتجر (قرار المالك 2026-12-13).
+ * يُستدعى عند **مدخل** الاستدعاء (النداء الأول) — انظر guardFinancialState. */
+/* خطأ الصلاحية (null = مسموح). للفعل ذي حقول اعتماد (D-3) يكفي اعتماد مشرف حيّ مستهلَك بدل صلاحية الدور —
+   كان removeItem يُرفض مركزيًا قبل فحص الاعتماد، فمسار «مشرف يعتمد حذف كاشير» كان معطّلًا. */
+function financialActionErrorFor(state: DataState, action: string): string | null {
+  if (state.currentUserId == null) return null
+  // المستخدم يُبحث في الحالة الكاملة لا في النطاق المرشَّح بالفرع النشط: فقد يعمل المستخدم
+  // على فرعه الخاص بينما يختلف الفرع النشط العام (انظر project_extract_treasury_review).
+  const user = state.appUsers.find((row) => row.id === state.currentUserId && row.active)
+  const company = useAppStore.getState().companySetup ?? useAppStore.getState().setup
+  const effectiveBranch = getEffectiveActiveBranch(state)
+  const activityId = resolveBranchActivityId(effectiveBranch, company.activityId)
+  // صلاحيات الدور على مستوى الفرع (branchRoleOverrides) تُدمج هنا كما في المخزن المُصفَّى
+  // بالفرع (getBranchScopedDataState) — وإلا رُفض مسؤول فرع يملك الصلاحية على فرعه عند
+  // النداء على المتجر الخام (مراجعة 2026-12-15).
+  const branchOverrides = effectiveBranch ? (state.branchRoleOverrides?.[effectiveBranch.id] ?? {}) : {}
+  const roles = rolesWithOverrides({ ...state.roleOverrides, ...branchOverrides }, state.customRoles, activityId)
+  const owned = user ? effectivePermissionsFor(user, roles) : new Set<string>()
+  const error = financialActionPermissionError(action, owned)
+  if (!error) return null
+  /* سندات القبض/الصرف/التحويل: منح الخزائن الممنوحة للمستخدم صراحةً (treasuryAccess.grants) مسار تخويل بديل
+     عن صلاحية الدور acc.vouchers — والتحقيق داخل الفعل يضبط الخزينة والعملية وسقف المبلغ لكل منحة.
+     مستخدم غير موجود/معطّل يُرفض برسالة محددة (لا يعتمد على تحقيق داخلي). */
+  if (action === 'postVoucher') {
+    if (!user) return 'المستخدم غير موجود أو معطّل — سجّل الدخول مجددًا'
+    if (user.treasuryAccess?.grants?.length) return null
+  }
+  return error
+}
+
+/** سياق طالب الاعتماد من الجلسة الحية: المالك (بلا مستخدم) أو مستخدم فعال بصلاحياته الفعلية. */
+function approvalContext(state: DataState): ApprovalArgsContext {
+  const user = state.currentUserId == null ? null : state.appUsers.find((row) => row.id === state.currentUserId && row.active) ?? null
+  if (!user) return { requesterId: state.currentUserId ?? null, requesterPerms: new Set<string>(), requesterName: null }
+  const company = useAppStore.getState().companySetup ?? useAppStore.getState().setup
+  const branch = getEffectiveActiveBranch(state)
+  const branchOverrides = branch ? (state.branchRoleOverrides?.[branch.id] ?? {}) : {}
+  const roles = rolesWithOverrides({ ...state.roleOverrides, ...branchOverrides }, state.customRoles, resolveBranchActivityId(branch, company.activityId))
+  return { requesterId: user.id, requesterPerms: effectivePermissionsFor(user, roles), requesterName: user.nameAr }
+}
+
 function assertQuotationAccess(state: DataState, permission = 'sales.quotation.manage'): DataState {
   const scoped = getBranchScopedDataState(state)
   if (state.currentUserId != null) {
@@ -6375,6 +6880,16 @@ function assertQuotationAccess(state: DataState, permission = 'sales.quotation.m
     if (!user || !effectivePermissionsFor(user, roles).has(permission)) throw new Error(permission === 'rep.letters' ? 'لا تملك صلاحية إدارة الخطابات' : 'لا تملك صلاحية تنفيذ هذه العملية على عروض الأسعار')
   }
   return scoped
+}
+
+/** المندوب المسؤول عن عرض السعر يجب أن يكون موظفاً في الفرع؛ العملة الأجنبية كود من 3 أحرف وسعر صرف موجب. */
+function assertQuotationRepAndCurrency(state: DataState, scoped: DataState, employeeId: number | null, currency: { code: string; rate: number } | null): void {
+  if (employeeId != null && !scoped.employees.some(row => row.id === employeeId)) throw new Error('الموظف المسؤول عن العرض غير موجود في الفرع الحالي')
+  if (currency) {
+    if (!/^[A-Za-z]{3}$/.test(currency.code.trim())) throw new Error('كود عملة العرض يجب أن يكون ثلاثة أحرف لاتينية (USD/EUR…)')
+    if (!Number.isFinite(currency.rate) || currency.rate <= 0) throw new Error('سعر صرف عملة العرض يجب أن يكون رقماً موجباً')
+  }
+  void state
 }
 
 /** الإقفال وإعادة الفتح يتطلبان صلاحية الفرع الفعلية عند التنفيذ. */
@@ -6649,6 +7164,7 @@ function assertNoProjectFinancialReferences(state: DataState, id: number): void 
   }
   if (Object.entries(state).some(([key, value]) => !ignored.has(key) && Array.isArray(value) && hasRef(value))) throw new Error('المشروع مرتبط بمستند أو حركة قد تكون مرحّلة — عالج الارتباط قبل الحذف')
   if (state.journal.some(entry => entry.sourceType === 'client_advance' && entry.sourceId === id)) throw new Error('المشروع مرتبط بقيد دفعة مقدمة — راجع الدفتر قبل الحذف')
+  if (state.clientAdvanceRefunds.some(row => row.projectId === id)) throw new Error('المشروع مرتبط برد دفعة مقدمة — راجع الدفتر قبل الحذف')
 }
 
 function nextSurveyId(state: DataState, preferred: number): number {
@@ -6843,13 +7359,65 @@ function appendCustomerContact(history: CustomerContactEvent[] | undefined, cust
 }
 
 /** الحقل القديم الغائب فقط يعني جاري؛ القيمة المجهولة تفشل مغلقة. */
+/** نص حقل قابل للتعديل: الجديد مقصوص الطرفين، وإلا القائم. */
+function mergedText(next: string | undefined, current: string): string { return next === undefined ? current : next.trim() }
 function assertProjectOperationalRunning(project: Project): void {
   if (project.status !== 'active' || (project.operationalStatus != null && project.operationalStatus !== 'running')) throw new Error('المشروع غير جارٍ أو مقفل — لا عمليات جديدة قبل مراجعته')
+}
+
+/**
+ * البند 5: أساس الاعتراف (IFRS 15) يُختار صراحة بدليل من العقد، وقيمة العقد الشاملة
+ * للضريبة تُفكّ مرة واحدة عند الإدخال — contractValueMinor هو الصافي دائماً، وكل
+ * ما يخالف ذلك (إجمالي لا يطابق الصافي×النسبة، أو نسبة بلا إجمالي) يُرفض لا يُصحَّح.
+ */
+/**
+ * حارس الالتزام (قرار المالك 2026-12-07): اعتماد أمر شراء مرتبط بمشروع أو عقد باطن يُحتسب التزامًا
+ * يستهلك من موازنة فئته؛ إن رفع (الفعلي + الملتزم) فوق الموازنة يُرفض ويُطلب تأكيد صريح.
+ * فئة بلا موازنة (صفر) لا مقارنة فيها — قرار 2026-10-21.
+ */
+function assertCommitmentWithinBudget(state: DataState, projectId: number, kind: CostKind, addedMinor: number, confirm: boolean | undefined, label: string): void {
+  if (confirm) return
+  const scoped = getBranchScopedDataState(state)
+  if (!scoped.projects.some((row) => row.id === projectId)) throw new Error('المشروع غير موجود في الفرع الحالي')
+  const budget = scoped.projectBudgets.filter((b) => b.projectId === projectId && b.kind === kind).reduce((a, b) => a + b.amountMinor, 0)
+  if (budget <= 0 || addedMinor <= 0) return
+  const row = state.getProjectBudgetVariance(projectId).rows.find((r) => r.kind === kind)
+  const consumed = (row?.actualMinor ?? 0) + (row?.committedMinor ?? 0) + addedMinor
+  if (consumed > budget) throw new CommitmentOverBudgetError(label, kind, consumed, budget)
+}
+
+/** سقف قيمة المستخلصات المتراكمة: العقد الفعلي، ويتسع بنسبة هامش إعادة القياس للعقد القياسي (الكميات تقديرية). */
+/** هل يمسّ التعديل أساس الفوترة التعاقدي (النوع/هوامش التكلفة/سقفها) — يُمنع بعد أول مستخلص. */
+function contractBasisChanged(project: Pick<Project, 'contractType' | 'costPlusMargins' | 'costPlusCeilingMinor'>, changes: { contractType?: ContractType | null; costPlusMargins?: Partial<Record<CostKind, number>> | null; costPlusCeilingMinor?: number | null }): boolean {
+  // مقارنة بالقيم الفعلة (لا بالصياغة): ترتيب المفاتيح أو صفر صريح أو سقف ≤ 0 (= بلا سقف) ليس تغييراً
+  const next = { ...project, ...changes }
+  if (projectContractType(next) !== projectContractType(project)) return true
+  if (projectCostPlusCeilingMinor(next) !== projectCostPlusCeilingMinor(project)) return true
+  const before = projectCostPlusMargins(project), after = projectCostPlusMargins(next)
+  return COST_KINDS.some((kind) => before[kind] !== after[kind])
+}
+
+function contractExtractValueCeiling(project: Pick<Project, 'contractType' | 'quantityTolerancePercent'>, effective: number): { ceiling: number; tolerance: number } {
+  const tolerance = projectQuantityTolerance(project)
+  return { ceiling: tolerance > 0 ? Math.round((effective * (100 + tolerance)) / 100) : effective, tolerance }
+}
+
+function validateContractRecognitionFields(p: Pick<Project, 'contractValueMinor' | 'revenueRecognition' | 'revenueRecognitionEvidence' | 'contractGrossMinor' | 'contractVatPercent'>): string[] {
+  const errors = validateRevenueRecognition({ basis: p.revenueRecognition, evidence: p.revenueRecognitionEvidence })
+  const gross = p.contractGrossMinor ?? null, percent = p.contractVatPercent ?? null
+  if (gross == null && percent == null) return errors
+  if (gross == null || percent == null) return [...errors, 'قيمة العقد الشاملة ونسبة ضريبتها تُسجَّلان معاً أو لا تُسجَّلان']
+  if (!Number.isSafeInteger(gross) || gross <= 0) return [...errors, 'قيمة العقد الشاملة غير صالحة']
+  if (!Number.isInteger(percent) || percent < 0 || percent > 100) return [...errors, 'نسبة ضريبة العقد غير صالحة']
+  if (netFromInclusiveVat(gross, percent) !== p.contractValueMinor) errors.push('قيمة العقد (الصافي) لا تطابق القيمة الشاملة بعد فك الضريبة — أعد إدخالها')
+  return errors
 }
 
 function prepareNewProject(state: DataState, p: Omit<Project, 'id' | 'code' | 'status' | 'clientId' | 'customerContactHistory' | 'operationalStatus' | 'operationalStatusHistory'> & { clientId?: number | null }): Project {
   if ('customerContactHistory' in p || 'operationalStatus' in p || 'operationalStatusHistory' in p) throw new Error('لا يمكن إدخال سجل تاريخي أو حالة تشغيلية يدوياً عند إنشاء المشروع')
   const errors = validateProject(p)
+  errors.push(...validateContractRecognitionFields(p))
+  errors.push(...validateContractTypeFields(p))
   if (p.boqSections && (p.boqSections.some(section => !section.id?.trim() || !section.nameAr?.trim()) || new Set(p.boqSections.map(section => section.id)).size !== p.boqSections.length)) errors.push('أسماء ومعرّفات أقسام المشروع مطلوبة وفريدة')
   if (errors.length) throw new Error(errors.join(' — '))
   // الربط بالعميل إداري بحت (أمر التعديل): يُتحقق من وجوده فقط — لا قيد ولا ذمة
@@ -6864,6 +7432,31 @@ function prepareNewProject(state: DataState, p: Omit<Project, 'id' | 'code' | 's
   const project: Project = { ...p, clientId: p.clientId ?? null, ...(customer ? { customerContactHistory: appendCustomerContact(undefined, customer, state) } : {}), id, code: `PRJ-${String(id).padStart(4, '0')}`, status: 'active' }
   return project
 }
+
+/** سندات التسليم: تطبيع البنود — بند بلا اسم ولا صنف يُسقط، والبند الحرّ بلا كمية موجبة يُرفض بالتحقق */
+function normalizeDeliveryNoteLines(
+  lines: readonly DeliveryNoteLineInput[] | undefined,
+  items: readonly { id: number; nameAr: string }[],
+): DeliveryNote['lines'] {
+  return (lines ?? [])
+    .filter((line) => line && typeof line === 'object' && (String(line.nameAr ?? '').trim() || (Number.isSafeInteger(line.itemId) && (line.itemId as number) > 0)))
+    .map((line) => {
+      const itemId = Number.isSafeInteger(line.itemId) && (line.itemId as number) > 0 ? (line.itemId as number) : null
+      const nameAr = String(line.nameAr ?? '').trim() || items.find((item) => item.id === itemId)?.nameAr || ''
+      const qty = Number(line.qty)
+      return {
+        itemId,
+        code: String(line.code ?? '').trim(),
+        nameAr,
+        qty: Number.isFinite(qty) ? qty : 0,
+        unitAr: String(line.unitAr ?? '').trim() || 'قطعة',
+        unitPriceMinor: Number.isSafeInteger(line.unitPriceMinor) && (line.unitPriceMinor as number) > 0 ? (line.unitPriceMinor as number) : 0,
+        notes: String(line.notes ?? ''),
+      }
+    })
+}
+
+type DeliveryNoteLineInput = DeliveryNoteInput['lines'][number]
 
 export const useRawDataStore = create<DataState>()(
   persist(
@@ -7085,6 +7678,7 @@ export const useRawDataStore = create<DataState>()(
           }
           const branchParentReferences = [
             ['quotations', 'clientId', 'customers', true],
+            ['deliveryNotes', 'customerId', 'customers', true],
             ['projects', 'clientId', 'customers', true],
             ['projects', 'managerEmployeeId', 'employees', true],
             ['custodyFiles', 'employeeId', 'employees', false],
@@ -7101,6 +7695,11 @@ export const useRawDataStore = create<DataState>()(
             ['projectCosts', 'custodyFileId', 'custodyFiles', true],
             ['projectCosts', 'supplierId', 'suppliers', true],
             ['retentionReleases', 'projectId', 'projects', false],
+            ['projectFinalSettlements', 'projectId', 'projects', false],
+            ['contractCostAssets', 'projectId', 'projects', true],
+            ['onerousEstimates', 'projectId', 'projects', false],
+            ['finalExtractReopens', 'projectId', 'projects', false],
+            ['badDebtWriteOffs', 'customerId', 'customers', true],
             ['projectBudgets', 'projectId', 'projects', false],
             ['projectTasks', 'projectId', 'projects', false],
             ['changeOrders', 'projectId', 'projects', false],
@@ -7411,6 +8010,9 @@ export const useRawDataStore = create<DataState>()(
           assertJournalIntegrity(state.journal, nextJournal, {
             coa: [...fullCoa(STANDARD_COA, nextTreasuries), ...customAsAccounts((patch as Partial<DataState>).customAccounts ?? state.customAccounts ?? [])],
             fiscalYears: useAppStore.getState().fiscalYears,
+            /* مراجعة 2026-12-16: نفس نطاق repo.ts — السنوات العامة القديمة تخص الفرع الرئيسي */
+            mainBranchId,
+            ...(branchWipeAuthorization ? { authorizedBranchWipe: branchWipeAuthorization } : {}),
             sourceDocumentIndexes,
             sourceCollectionIndexes,
             requireSourceCollection: true,
@@ -7460,6 +8062,10 @@ export const useRawDataStore = create<DataState>()(
         }
         if (patch && ['journal', 'purchases', 'purchaseExpensePayables', 'vouchers'].some(key => Object.prototype.hasOwnProperty.call(finalPatch, key))) {
           assertPurchaseExpenseCancellationsSafe({ ...state, ...finalPatch } as unknown as Record<string, unknown>)
+        }
+        // تسويات مصروفات الشراء: تُفحص مع كل ما تمس قيدها أو مستنداتها أو أثرها (مخزون/مركبة/مشروع/استحقاق).
+        if (patch && ['journal', 'purchases', 'purchaseExpensePayables', 'purchaseExpenseReversals', 'items', 'vehicleCostEntries', 'projectCosts', 'treasuries'].some(key => Object.prototype.hasOwnProperty.call(finalPatch, key))) {
+          assertPurchaseExpenseReversalsSafe({ ...state, ...finalPatch } as unknown as Record<string, unknown>)
         }
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         ;(rawSet as any)(finalPatch, replace)
@@ -7632,13 +8238,13 @@ export const useRawDataStore = create<DataState>()(
           if (taken.length) recoveredDeductionsByEmployee.set(draft.employeeId, taken)
         }
         const runId = nextPayrollSourceId(state)
-        const baseId = nextId(state.payrollSlips)
+        const baseId = nextId(state.payrollSlips, state.idFloors?.payrollSlips ?? 0)
         const createdAt = localIsoTimestamp()
         const now = args.date ? localTimestampOnDay(slipDate, new Date()) : createdAt
         const numbered = drafts.map((draft, index) => ({ ...draft, slipNumber: `PS-${String(baseId + index).padStart(4, '0')}` }))
         const monthLabel = monthLabelAr(args.month)
         const lines = buildSlipAccrualLines(numbered, monthLabel)
-        const entryId = nextId(state.journal)
+        const entryId = nextId(state.journal, state.idFloors?.journal ?? 0)
         const entry: JournalEntry = {
           id: entryId, entryNumber: entryId, date: now.slice(0, 10),
           description: `استحقاق رواتب ${monthLabel} — ${numbered.length} موظف`,
@@ -7730,7 +8336,7 @@ export const useRawDataStore = create<DataState>()(
         }
         const transactionAt = args.date ? `${date}T${now.slice(11)}` : now
         const lines = buildSlipPaymentLines({ slipNumber: slip.slipNumber, employeeName: slip.employeeName, netMinor: amount }, args.treasury)
-        const entryId = nextId(state.journal)
+        const entryId = nextId(state.journal, state.idFloors?.journal ?? 0)
         const entry: JournalEntry = {
           id: entryId, entryNumber: entryId, date,
           description: `صرف راتب ${slip.employeeName} — ${slip.slipNumber}`,
@@ -7808,7 +8414,7 @@ export const useRawDataStore = create<DataState>()(
           }
         }
         const nowIso = localIsoTimestamp()
-        const entryId = nextId(state.journal)
+        const entryId = nextId(state.journal, state.idFloors?.journal ?? 0)
         const entry: JournalEntry = {
           id: entryId, entryNumber: entryId, date: nowIso.slice(0, 10),
           description: `إلغاء قسيمة ${slip.slipNumber}`,
@@ -7837,14 +8443,14 @@ export const useRawDataStore = create<DataState>()(
       setAttendanceDay: (args) => {
         const state = get()
         assertEmployeeInActiveBranch(state, args.employeeId)
-        if (!/^\d{4}-\d{2}-\d{2}$/.test(args.date)) throw new Error('تاريخ غير سليم (YYYY-MM-DD)')
+        if (!isValidFiscalDate(args.date)) throw new Error('تاريخ غير سليم (YYYY-MM-DD)')
         const existing = state.attendanceRecords.find((r) => r.employeeId === args.employeeId && r.date === args.date)
         if (existing) {
           set({ attendanceRecords: state.attendanceRecords.map((r) => (r.id === existing.id
             ? { ...r, status: args.status, checkIn: args.checkIn ?? null, checkOut: args.checkOut ?? null, notes: args.notes ?? r.notes, source: 'manual' as const }
             : r)) })
         } else {
-          set({ attendanceRecords: [...state.attendanceRecords, { id: nextId(state.attendanceRecords), employeeId: args.employeeId, date: args.date, status: args.status, checkIn: args.checkIn ?? null, checkOut: args.checkOut ?? null, source: 'manual' as const, importBatch: null, notes: args.notes }] })
+          set({ attendanceRecords: [...state.attendanceRecords, { id: nextId(state.attendanceRecords, state.idFloors?.attendanceRecords ?? 0), employeeId: args.employeeId, date: args.date, status: args.status, checkIn: args.checkIn ?? null, checkOut: args.checkOut ?? null, source: 'manual' as const, importBatch: null, notes: args.notes }] })
         }
       },
       clearAttendanceDay: (employeeId, date) => {
@@ -7859,11 +8465,11 @@ export const useRawDataStore = create<DataState>()(
         const byDate = new Map(state.attendanceRecords.map((r) => [`${r.employeeId}|${r.date}`, r]))
         let inserted = 0
         let updated = 0
-        const importId = nextId(state.attendanceImports)
+        const importId = nextId(state.attendanceImports, state.idFloors?.attendanceImports ?? 0)
         const nextRecords = [...state.attendanceRecords]
         for (const row of args.rows) {
           if (!allowedEmployeeIds.has(row.employeeId)) throw new Error(`موظف رقم ${row.employeeId} غير موجود في هذا الفرع — أعد المطابقة`)
-          if (!/^\d{4}-\d{2}-\d{2}$/.test(row.date)) throw new Error(`تاريخ غير سليم في الاستيراد: ${row.date}`)
+          if (!isValidFiscalDate(row.date)) throw new Error(`تاريخ غير سليم في الاستيراد: ${row.date}`)
           const existing = byDate.get(`${row.employeeId}|${row.date}`)
           if (existing) {
             updated += 1
@@ -7892,7 +8498,7 @@ export const useRawDataStore = create<DataState>()(
         if (errors.length) throw new Error(errors.join(' — '))
         if (days <= 0) throw new Error('نطاق التاريخ غير سليم')
         const request: LeaveRequest = {
-          id: nextId(state.leaveRequests),
+          id: nextId(state.leaveRequests, state.idFloors?.leaveRequests ?? 0),
           employeeId: args.employeeId, typeId: args.typeId, from: args.from, to: args.to, days,
           status: 'pending', reason: args.reason.trim(), requestedAt: new Date().toISOString(),
         }
@@ -8114,7 +8720,7 @@ export const useRawDataStore = create<DataState>()(
       submitDocForApproval: (input) => {
         const state = get()
         const request: DocApprovalRequest = {
-          id: nextId(state.docApprovals),
+          id: nextId(state.docApprovals, state.idFloors?.docApprovals ?? 0),
           kind: input.kind,
           title: input.title,
           partyName: input.partyName,
@@ -8202,10 +8808,16 @@ export const useRawDataStore = create<DataState>()(
         const errors = validatePurchaseOrder({ supplierName: input.supplierName, date: input.date, lines })
         if (errors.length) throw new Error(errors.join(' — '))
         if (input.supplierId != null && !state.suppliers.find((row) => row.id === input.supplierId)) throw new Error('المورد غير موجود')
-        const id = nextId(state.purchaseOrders)
+        if (input.projectId != null) {
+          const linked = state.projects.filter((row) => row.id === input.projectId)
+          if (linked.length !== 1) throw new Error('المشروع المرتبط بأمر الشراء غير موجود أو غير فريد')
+          assertProjectOperationalRunning(linked[0])
+        }
+        const id = nextId(state.purchaseOrders, state.idFloors?.purchaseOrders ?? 0)
         const order: PurchaseOrder = {
           id,
           orderNumber: `PO-${String(id).padStart(4, '0')}`,
+          projectId: input.projectId ?? null,
           supplierId: input.supplierId ?? null,
           supplierName: input.supplierName.trim(),
           date: input.date,
@@ -8221,9 +8833,14 @@ export const useRawDataStore = create<DataState>()(
         set({ purchaseOrders: [...state.purchaseOrders, order] })
         return order
       },
-      setPurchaseOrderStatus: (id, status) => set((state) => {
+      setPurchaseOrderStatus: (id, status, options) => set((state) => {
         const order = state.purchaseOrders.find((o) => o.id === id)
         if (!order) throw new Error('أمر الشراء غير موجود')
+        // الإرسال للمورد = اعتماد الالتزام: يُحرس على موازنة فئة المواد للمشروع المرتبط (قرار المالك 2026-12-07)
+        if (status === 'sent' && order.status === 'draft' && order.projectId != null) {
+          const open = order.lines.reduce((sum, line) => sum + Math.round(Math.max(0, line.qty - (line.receivedQty ?? 0)) * line.unitPriceMinor), 0)
+          assertCommitmentWithinBudget(state, order.projectId, 'materials', open, options?.confirmCommitmentOverBudget, `أمر الشراء ${order.orderNumber}`)
+        }
         /* حرس سلامة دورة الأمر: الحالات المستلمة (partial/closed) تُشتق من الاستلام
            لا تُضبط يدوياً، والأمر المكتمل أو المرتبط بفواتير لا يُلغى */
         if ((status === 'partial' || status === 'closed') && status !== order.status) throw new Error('حالة الاستلام تُحدَّث تلقائياً من فواتير الشراء — لا تُضبط يدوياً')
@@ -8275,6 +8892,134 @@ export const useRawDataStore = create<DataState>()(
         if (order && (order.status !== 'draft' || order.lines.some(line => (line.receivedQty ?? 0) > 0) || state.pendingPartOrders.some(part => part.linkedPurchaseOrderId === id))) throw new Error('أمر الشراء غير قابل للحذف لوجود استلام أو ارتباط أو لأنه ليس مسودة')
         return { purchaseOrders: state.purchaseOrders.filter(row => row.id !== id) }
       }),
+      /* ════ سندات التسليم (طلب المالك 2026-12-06) — مستند توثيقي: لا يومية ولا خزينة ولا مخزون ════
+         «مثل الفاتورة» في الشكل والمحرر والطباعة، لا في الأثر: الحفظ يضيف صفاً إلى السجل فقط. */
+      addDeliveryNote: (input) => {
+        const state = get()
+        const scoped = assertQuotationAccess(state, 'sales.delivery-note.manage')
+        const customer = input.customerId != null ? scoped.customers.find((row) => row.id === input.customerId) ?? null : null
+        if (input.customerId != null && !customer) throw new Error('العميل غير موجود')
+        const customerName = String(input.customerName ?? '').trim() || customer?.nameAr || ''
+        const lines = normalizeDeliveryNoteLines(input.lines, scoped.items)
+        const errors = validateDeliveryNote({ customerName, date: input.date, lines })
+        if (errors.length) throw new Error(errors.join(' — '))
+        if (input.warehouseId != null && !scoped.warehouses.some((warehouse) => warehouse.id === input.warehouseId)) throw new Error('مخزن التسليم غير موجود')
+        const id = nextId(state.deliveryNotes, state.idFloors?.deliveryNotes ?? 0)
+        // ساعة محلية كسائر مستندات المخزن (createdAt: now) — بوابة اتساق الساعة
+        const now = localIsoTimestamp()
+        const note: DeliveryNote = {
+          id,
+          noteNumber: `DN-${String(id).padStart(4, '0')}`,
+          // ختم الفرع يتم في حارس الكتابة المركزي من الفرع النشط
+          branchId: null,
+          date: input.date,
+          customerId: customer?.id ?? null,
+          customerName,
+          // لقطة جهة التواصل وقت الربط — كالفاتورة والعرض: يُطبع ما التُقط لا ما تغيّر بعده
+          ...(customer ? { customerContactHistory: appendCustomerContact(undefined, customer, state) } : {}),
+          warehouseId: input.warehouseId ?? null,
+          status: 'open',
+          lines,
+          source: input.source ?? null,
+          deliveryAddress: String(input.deliveryAddress ?? '').trim(),
+          receiverName: '',
+          receiverIdType: '',
+          receiverIdNumber: '',
+          receiverSignatureDataUrl: null,
+          vehiclePlate: String(input.vehiclePlate ?? '').trim(),
+          driverName: String(input.driverName ?? '').trim(),
+          notes: String(input.notes ?? ''),
+          reference: normalizeDeliveryNoteReference(input.reference),
+          showPrices: input.showPrices === true,
+          createdBy: state.appUsers.find((user) => user.id === state.currentUserId)?.nameAr
+            ?? useAppStore.getState().companySetup?.ownerName ?? useAppStore.getState().setup.ownerName ?? 'المالك',
+          createdAt: now,
+        }
+        set({ deliveryNotes: [...state.deliveryNotes, note] })
+        return note
+      },
+      updateDeliveryNote: (id, changes) => {
+        const state = get()
+        const scoped = assertQuotationAccess(state, 'sales.delivery-note.manage')
+        const current = scoped.deliveryNotes.find((row) => row.id === id)
+        if (!current) throw new Error('سند التسليم غير موجود')
+        if (current.status === 'cancelled') throw new Error('سند التسليم ملغي — أعد فتحه قبل التعديل')
+        // السند المُسلَّم بتوقيع دليل موثَّق: بنوده وعميله وتاريخه لا تتغير بعده
+        if (current.status === 'delivered' && ['lines', 'customerId', 'customerName', 'date', 'source', 'warehouseId'].some((key) => key in changes && !Object.is((changes as Record<string, unknown>)[key], (current as unknown as Record<string, unknown>)[key]))) {
+          throw new Error('سند تسليم مُسلَّم بتوقيع المستلم — لا تُعدَّل بنوده أو عميله؛ ألغه وأصدر سنداً جديداً')
+        }
+        const { branchId: _branchId, status: _status, receiverName: _r, receiverSignatureDataUrl: _sig, ...editable } = changes as Partial<DeliveryNote>
+        void _branchId; void _status; void _r; void _sig
+        const customerId = editable.customerId !== undefined ? editable.customerId : current.customerId
+        const customer = customerId != null ? scoped.customers.find((row) => row.id === customerId) ?? null : null
+        if (customerId != null && !customer) throw new Error('العميل غير موجود')
+        const lines = editable.lines != null ? normalizeDeliveryNoteLines(editable.lines, scoped.items) : current.lines
+        const customerName = (editable.customerName !== undefined ? String(editable.customerName).trim() : current.customerName) || customer?.nameAr || ''
+        const customerChanged = (current.customerId ?? null) !== (customerId ?? null)
+        const { customerContactHistory: _history, ...restEditable } = editable
+        void _history
+        const next: DeliveryNote = {
+          ...current,
+          ...restEditable,
+          customerId,
+          customerName,
+          lines,
+          date: editable.date ?? current.date,
+          source: editable.source !== undefined ? editable.source : current.source,
+          reference: editable.reference !== undefined ? normalizeDeliveryNoteReference(editable.reference) : current.reference ?? '',
+          ...(customer && (customerChanged || !current.customerContactHistory?.length)
+            ? { customerContactHistory: appendCustomerContact(customerChanged ? undefined : current.customerContactHistory, customer, state) }
+            : customer ? {} : { customerContactHistory: undefined }),
+          // updatedAt بساعة UTC كسائر updatedAt في المخزن (بوابة اتساق الساعة: لا خلط جديد)
+          updatedAt: new Date().toISOString(),
+        }
+        const errors = validateDeliveryNote({ customerName: next.customerName, date: next.date, lines: next.lines })
+        if (errors.length) throw new Error(errors.join(' — '))
+        set({ deliveryNotes: state.deliveryNotes.map((row) => (row.id === id ? next : row)) })
+        return next
+      },
+      setDeliveryNoteStatus: (id, status) => {
+        const state = get()
+        const scoped = assertQuotationAccess(state, 'sales.delivery-note.manage')
+        const current = scoped.deliveryNotes.find((row) => row.id === id)
+        if (!current) throw new Error('سند التسليم غير موجود')
+        if (status === 'delivered') throw new Error('تسليم السند يتطلب توقيع المستلم — استخدم «توقيع المستلم»')
+        assertDeliveryNoteTransition(current.status, status)
+        set({ deliveryNotes: state.deliveryNotes.map((row) => (row.id === id ? { ...row, status, updatedAt: new Date().toISOString() } : row)) })
+      },
+      signDeliveryNote: (id, signature) => {
+        const state = get()
+        const scoped = assertQuotationAccess(state, 'sales.delivery-note.manage')
+        const current = scoped.deliveryNotes.find((row) => row.id === id)
+        if (!current) throw new Error('سند التسليم غير موجود')
+        if (current.status === 'cancelled') throw new Error('سند التسليم ملغي — أعد فتحه قبل التوقيع')
+        const dataUrl = typeof signature.dataUrl === 'string' ? signature.dataUrl.trim() : ''
+        if (!/^data:image\/png;base64,[A-Za-z0-9+/=]+$/.test(dataUrl) || dataUrl.length < 100) throw new Error('توقيع المستلم مفقود أو غير صالح — ارسم التوقيع على اللوحة أولاً')
+        if (dataUrl.length > 600_000) throw new Error('صورة التوقيع كبيرة جداً — ارسم توقيعاً أبسط')
+        const receiverName = String(signature.receiverName ?? '').trim() || current.receiverName
+        if (!receiverName) throw new Error('اسم المستلم مطلوب مع التوقيع')
+        const now = new Date().toISOString()
+        const next: DeliveryNote = {
+          ...current,
+          status: 'delivered',
+          receiverName,
+          receiverIdType: String(signature.receiverIdType ?? current.receiverIdType ?? '').trim(),
+          receiverIdNumber: String(signature.receiverIdNumber ?? current.receiverIdNumber ?? '').trim(),
+          receiverSignatureDataUrl: dataUrl,
+          signedAt: now,
+          updatedAt: now,
+        }
+        set({ deliveryNotes: state.deliveryNotes.map((row) => (row.id === id ? next : row)) })
+        return next
+      },
+      deleteDeliveryNote: (id) => {
+        const state = get()
+        const scoped = assertQuotationAccess(state, 'sales.delivery-note.manage')
+        const current = scoped.deliveryNotes.find((row) => row.id === id)
+        if (!current) throw new Error('سند التسليم غير موجود')
+        if (current.status === 'delivered') throw new Error('سند تسليم مُسلَّم بتوقيع المستلم لا يُحذف — ألغه بسبب بدلاً من ذلك')
+        set({ deliveryNotes: state.deliveryNotes.filter((row) => row.id !== id) })
+      },
       pendingPartOrders: [],
       addPendingPartOrder: (input) => {
         const state = get()
@@ -8287,7 +9032,7 @@ export const useRawDataStore = create<DataState>()(
           if (matches.length !== 1 || !scoped.some(row => row.id === input.linkedPurchaseOrderId) || matches[0].status === 'closed' || matches[0].status === 'cancelled') throw new Error('أمر الشراء المرتبط غير متاح أو مكتمل أو ملغى — اختر أمراً مفتوحاً')
           if (!matches[0].lines.some(line => line.itemId === input.itemId)) throw new Error('صنف القطعة غير موجود في أمر الشراء المرتبط')
         }
-        const id = nextId(state.pendingPartOrders)
+        const id = nextId(state.pendingPartOrders, state.idFloors?.pendingPartOrders ?? 0)
         const order: PendingPartOrder = {
           id,
           orderNumber: `CPO-${String(id).padStart(4, '0')}`,
@@ -8318,6 +9063,8 @@ export const useRawDataStore = create<DataState>()(
       }),
       deletePendingPartOrder: (id) => set((state) => ({ pendingPartOrders: state.pendingPartOrders.filter((o) => o.id !== id) })),
       projectDeletionRecords: [],
+      idFloors: {},
+      branchWipeRecords: [],
       quotationDeletionRecords: [],
       surveyDeletionRecords: [],
       projectSurveys: [],
@@ -8327,7 +9074,11 @@ export const useRawDataStore = create<DataState>()(
       projectCosts: [],
       projectExpenseCategories: [...DEFAULT_PROJECT_EXPENSE_CATEGORIES],
       retentionReleases: [],
+      projectFinalSettlements: [],
+      eclRates: null, eclAdjustments: [], badDebtWriteOffs: [], contractCostAssets: [], onerousEstimates: [],
+      finalExtractReopens: [], finalExtractReopenEnabled: false,
       quotations: [],
+      deliveryNotes: [],
       boqItems: [],
       projectBudgets: [],
       projectTasks: [],
@@ -8338,6 +9089,7 @@ export const useRawDataStore = create<DataState>()(
       ownerTxns: [],
       changeOrders: [],
       clientAdvances: [],
+      clientAdvanceRefunds: [],
       subContracts: [],
       subCertificates: [],
       subPayments: [],
@@ -8402,6 +9154,7 @@ export const useRawDataStore = create<DataState>()(
       cheques: [],
       purchases: [],
       purchaseExpensePayables: [],
+      purchaseExpenseReversals: [],
       cancelPurchaseExpensePayable: (args) => {
         const state = get()
         if (state.loggedOut) throw new Error('يلزم تسجيل الدخول لتأكيد إلغاء المصروف')
@@ -8416,6 +9169,7 @@ export const useRawDataStore = create<DataState>()(
         const rows = state.purchaseExpensePayables.filter(row => row.id === args.payableId)
         if (rows.length !== 1 || !getBranchScopedDataState(state).purchaseExpensePayables.some(row => row.id === args.payableId)) throw new Error('استحقاق المصروف غير موجود أو غير فريد في الفرع')
         const payable = rows[0]
+        if ((payable.cancelledMinor ?? 0) > 0 || (payable.refundedMinor ?? 0) > 0 || state.purchaseExpenseReversals?.some(row => row.payableId === payable.id)) throw new Error('لهذا الاستحقاق تسويات سابقة — استخدم تسوية المصروف بالمبلغ المتبقي بدل الإلغاء الكلي')
         const invoices = state.purchases.filter(row => row.id === payable.purchaseId)
         if (invoices.length !== 1 || !getBranchScopedDataState(state).purchases.some(row => row.id === payable.purchaseId)) throw new Error('فاتورة الشراء غير موجودة أو غير فريدة في الفرع')
         const invoice = invoices[0]
@@ -8423,7 +9177,7 @@ export const useRawDataStore = create<DataState>()(
         if (!expense || expense.paidBy !== 'payable' || expense.costTreatment !== 'period' || (expense.taxTreatment ?? 'exempt') !== 'exempt' || expense.late || expense.vehicleId != null || expense.costCenterId != null || (expense.accountCode ?? '5108') !== '5108' || payable.payableAccountCode !== '2117' || invoice.projectId != null || invoice.fx != null || payable.paidMinor !== 0 || payable.status !== 'open') throw new Error('الإلغاء الآلي متاح حالياً لمصروف فترة معفى غير مسدد على حسابي 5108 و2117 لجهة مستقلة، دون مشروع أو مركبة أو مركز تكلفة؛ الحالات الأخرى تحتاج مراجعة')
         if (state.journal.some(row => row.sourceType === 'purchase_expense_cancel' && row.sourceId === payable.id)) throw new Error('أُلغي استحقاق هذا المصروف بالفعل')
         const now = assertReturnPostingContext(state, invoice.date, [])
-        const id = nextId(state.journal)
+        const id = nextId(state.journal, state.idFloors?.journal ?? 0)
         const branchId = getEffectiveActiveBranch(state)?.id
         const entry: JournalEntry = {
           id, entryNumber: id, ...(branchId != null ? { branchId } : {}), date: now.slice(0, 10),
@@ -8443,14 +9197,16 @@ export const useRawDataStore = create<DataState>()(
         if (state.journal.some(row => row.sourceType === 'purchase_expense_cancel' && row.sourceId === args.payableId)) throw new Error('استحقاق هذا المصروف ملغى — لا يمكن إصدار سند سداده')
         const payable = state.purchaseExpensePayables.find((row) => row.id === args.payableId)
         if (!payable) throw new Error('استحقاق المصروف غير موجود')
-        const remaining = payable.amountMinor - payable.paidMinor
+        // البند 7 (متابعة 2): سداد الاستحقاق يُرحَّل بتاريخ الوقوع — لا مستقبل
+        assertDocumentPostingDate(state, args.date, 'سداد الاستحقاق')
+        const remaining = payable.amountMinor - payable.paidMinor - (payable.cancelledMinor ?? 0)
         if (!Number.isInteger(args.amountMinor) || args.amountMinor <= 0 || args.amountMinor > remaining) throw new Error('مبلغ سداد الاستحقاق غير صالح')
         if (!state.treasuries.some((row) => row.code === args.treasury)) throw new Error('الخزينة/البنك غير موجود')
         const activeUser = state.appUsers.find((user) => user.id === state.currentUserId)
         const accessErrors = validateTreasuryAccess(activeUser?.treasuryAccess, args.treasury, 'payment', args.amountMinor)
         if (accessErrors.length) throw new Error(accessErrors.join(' — '))
-        const entryId = nextId(state.journal)
-        const voucherId = nextId(state.vouchers)
+        const entryId = nextId(state.journal, state.idFloors?.journal ?? 0)
+        const voucherId = nextId(state.vouchers, state.idFloors?.vouchers ?? 0)
         const now = localIsoTimestamp()
         const voucherNumber = `PV-${String(voucherId).padStart(4, '0')}`
         const description = `سداد مصروف مستحق — ${payable.beneficiaryName}: ${payable.description}`
@@ -8464,6 +9220,132 @@ export const useRawDataStore = create<DataState>()(
           : row)
         set({ purchaseExpensePayables: state.purchaseExpensePayables.map((row) => row.id === payable.id ? updated : row), vehicleCostEntries, vouchers: [...state.vouchers, voucher], journal: [...state.journal, entry] })
         return updated
+      },
+      reversePurchaseExpense: (args) => {
+        const state = get()
+        if (state.loggedOut) throw new Error('يلزم تسجيل الدخول لتأكيد تسوية المصروف')
+        if (state.currentUserId != null) {
+          const scoped = getBranchScopedDataState(state)
+          const user = scoped.appUsers.find(row => row.id === state.currentUserId && row.active)
+          const roles = rolesWithOverrides(scoped.roleOverrides, scoped.customRoles, appSetupForState(state).activityId)
+          if (!user || !effectivePermissionsFor(user, roles).has('acc.journal.reverse')) throw new Error('تسوية مصروف شراء تتطلب صلاحية عكس قيد')
+        }
+        if (args.confirmed !== true || typeof args.evidenceReference !== 'string' || !args.evidenceReference.trim() || typeof args.reason !== 'string' || !args.reason.trim()) throw new Error('أكد التسوية فعلياً واكتب مرجع المستند والسبب')
+        if (args.evidenceReference.length > 240 || args.reason.length > 500) throw new Error('مرجع المستند أو سبب التسوية طويل جداً')
+        if (args.taxNoticeReference != null && (typeof args.taxNoticeReference !== 'string' || args.taxNoticeReference.length > 240)) throw new Error('مرجع الإشعار الضريبي غير صالح')
+        if (args.amountMinor !== undefined && (!Number.isSafeInteger(args.amountMinor) || args.amountMinor <= 0)) throw new Error('مبلغ التسوية غير صالح')
+        if (args.mode !== 'cancel_payable' && args.mode !== 'refund_treasury' && args.mode !== 'supplier_credit') throw new Error('نمط التسوية غير صالح')
+        const scopedState = getBranchScopedDataState(state)
+        const purchaseRows = state.purchases.filter(row => row.id === args.purchaseId)
+        if (purchaseRows.length !== 1 || !scopedState.purchases.some(row => row.id === args.purchaseId)) throw new Error('فاتورة الشراء غير موجودة أو غير فريدة في الفرع')
+        const purchase = purchaseRows[0]
+        if (!Number.isSafeInteger(args.expenseIndex) || args.expenseIndex < 0) throw new Error('المصروف غير موجود في الفاتورة')
+        const expense = purchase.expenses?.[args.expenseIndex]
+        if (!expense) throw new Error('المصروف غير موجود في الفاتورة')
+        const payables = state.purchaseExpensePayables.filter(row => row.purchaseId === purchase.id && row.expenseIndex === args.expenseIndex)
+        if (payables.length > 1) throw new Error('سجلات استحقاق متعددة لنفس المصروف — يلزم مراجعة')
+        const payable = payables[0] ?? null
+        if (payable && !scopedState.purchaseExpensePayables.some(row => row.id === payable.id)) throw new Error('استحقاق المصروف خارج نطاق الفرع')
+        // قيد المصدر: قيد الفاتورة، أو قيد المصروف اللاحق المستقل (يجب أن يكون وحيداً غير ملتبس).
+        let origin: JournalEntry
+        if (expense.late) {
+          const prefix = `مصروف لاحق «${expense.nameAr}» على فاتورة الشراء ${purchase.invoiceNumber}`
+          const candidates = state.journal.filter(row => row.sourceType === 'purchase' && row.sourceId === purchase.id && typeof row.description === 'string' && row.description.startsWith(prefix))
+          if (candidates.length !== 1) throw new Error('قيد المصروف اللاحق غير وحيد أو غير موجود — يلزم مراجعة')
+          origin = candidates[0]
+        } else {
+          if (purchase.journalEntryId == null) throw new Error('فاتورة الشراء غير مرحّلة')
+          const origins = state.journal.filter(row => row.id === purchase.journalEntryId)
+          if (origins.length !== 1) throw new Error('قيد فاتورة الشراء غير موجود')
+          origin = origins[0]
+        }
+        if (!scopedState.journal.some(row => row.id === origin.id)) throw new Error('قيد الفاتورة الأصلية خارج نطاق الفرع')
+        if (args.mode === 'refund_treasury' && (typeof args.treasury !== 'string' || !state.treasuries.some(row => row.code === args.treasury))) throw new Error('الخزينة/البنك غير موجود')
+        const now = assertReturnPostingContext(state, purchase.date, [])
+        const today = now.slice(0, 10)
+        const priorReversals: PriorReversalLike[] = (state.purchaseExpenseReversals ?? [])
+          .filter(row => row.purchaseId === purchase.id && row.expenseIndex === args.expenseIndex)
+          .map(row => ({ id: row.id, journalEntryId: row.journalEntryId, mode: row.mode, amountMinor: row.amountMinor, baseMinor: row.baseMinor, taxMinor: row.taxMinor }))
+        const plan = planPurchaseExpenseReversal({
+          purchase, expenseIndex: args.expenseIndex, originEntry: origin, payable,
+          items: state.items.map(item => ({ id: item.id, stockQty: item.stockQty, costMinor: item.costMinor, stockValueMinor: item.stockValueMinor })),
+          priorReversals, mode: args.mode, amountMinor: args.amountMinor, treasury: args.treasury,
+        })
+        const taxNotice = args.taxNoticeReference?.trim() ?? ''
+        if (plan.taxMinor > 0 && !taxNotice) throw new Error('عكس ضريبة المدخلات يشترط مرجع الإشعار الضريبي للمصروف')
+        if (plan.taxMinor === 0 && taxNotice) throw new Error('لا ضريبة مدخلات مثبتة لهذا المصروف في القيد الأصلي — احذف مرجع الإشعار الضريبي أو راجع القيد')
+        if (args.mode === 'refund_treasury') {
+          const activeUser = state.appUsers.find(user => user.id === state.currentUserId)
+          const accessErrors = validateTreasuryAccess(activeUser?.treasuryAccess, args.treasury!, 'receipt', plan.amountMinor)
+          if (accessErrors.length) throw new Error(accessErrors.join(' — '))
+        }
+        const branchId = getEffectiveActiveBranch(state)?.id
+        const reversalId = nextId(state.purchaseExpenseReversals, state.idFloors?.purchaseExpenseReversals ?? 0)
+        const entryId = nextId(state.journal, state.idFloors?.journal ?? 0)
+        const supplier = state.suppliers.find(row => row.id === purchase.supplierId)
+        const treasuryName = args.treasury ? (state.treasuries.find(row => row.code === args.treasury)?.nameAr ?? args.treasury) : ''
+        const beneficiaryName = (expense.beneficiaryName?.trim() || (expense.paidBy === 'treasury' ? treasuryName : (supplier?.nameAr ?? `مورد #${purchase.supplierId}`))).trim()
+        const originalVehicleEntry = expense.vehicleId == null ? null
+          : (payable?.vehicleCostEntryId != null ? state.vehicleCostEntries.find(row => row.id === payable.vehicleCostEntryId) : undefined)
+            ?? state.vehicleCostEntries.find(row => row.purchaseId === purchase.id && row.payableId == null && row.vehicleId === expense.vehicleId && row.journalEntryId === origin.id)
+            ?? null
+        const doc: PurchaseExpenseReversal = {
+          id: reversalId, number: `PER-${String(reversalId).padStart(4, '0')}`, purchaseId: purchase.id, expenseIndex: args.expenseIndex, projectId: plan.projectId, date: today, mode: args.mode,
+          beneficiaryName,
+          amountMinor: plan.amountMinor, baseMinor: plan.baseMinor, taxMinor: plan.taxMinor, inventoryMinor: plan.inventoryMinor, cogsMinor: plan.cogsMinor, projectMinor: plan.projectMinor, remainingMinor: plan.remainingMinor,
+          treasury: args.mode === 'refund_treasury' ? args.treasury! : null,
+          evidenceReference: args.evidenceReference.trim(), taxNoticeReference: plan.taxMinor > 0 ? taxNotice : null, reason: args.reason.trim(),
+          journalEntryId: entryId, originEntryId: origin.id, payableId: payable?.id ?? null,
+          expenseSnapshot: { ...expense }, payableSnapshot: payable ? { ...payable } : null,
+          itemReductions: plan.itemReductions.map(row => ({ ...row })), vehicleAmountMinor: plan.vehicle?.amountMinor ?? 0, vehicleCostEntryId: null, projectCostId: null,
+          createdBy: activeUserName(state), createdAt: now, ...(branchId != null ? { branchId } : {}),
+        }
+        const entry: JournalEntry = {
+          id: entryId, entryNumber: entryId, ...(branchId != null ? { branchId } : {}), date: today,
+          description: `${PURCHASE_EXPENSE_REVERSAL_MODE_LABELS[args.mode]} «${expense.nameAr}» — فاتورة شراء ${purchase.invoiceNumber} (${doc.number}) — ${args.reason.trim()}`,
+          sourceType: 'purchase_expense_reversal', sourceId: reversalId, lines: plan.lines,
+          createdBy: activeUserName(state), createdAt: now, reversedByEntryId: null, reversesEntryId: null,
+        }
+        assertBalanced(entry.lines)
+        // تخفيض قيمة المخزون دون تغيير الكمية؛ القيمة دقيقة فلا يعاد حسابها مركزياً.
+        const reductionByItem = new Map<number, number>()
+        for (const row of plan.itemReductions) reductionByItem.set(row.itemId, (reductionByItem.get(row.itemId) ?? 0) + row.valueMinor)
+        const itemsAfter = reductionByItem.size ? state.items.map(item => {
+          const reduction = reductionByItem.get(item.id)
+          if (!reduction) return item
+          const currentValue = Number.isSafeInteger(item.stockValueMinor) && item.stockValueMinor! >= 0 ? item.stockValueMinor! : Math.round(item.stockQty * item.costMinor)
+          const newValue = currentValue - reduction
+          if (newValue < 0 || item.stockQty <= 0) throw new Error(`قيمة المخزون الحالية للصنف «${item.nameAr}» لا تكفي لخفض نصيب المصروف — راجع حركة الصنف`)
+          return withExactStockValue({ ...item, costMinor: Math.round(newValue / item.stockQty), stockValueMinor: newValue })
+        }) : state.items
+        const vehicleCostEntry: VehicleCostCenterEntry | null = plan.vehicle ? {
+          id: nextId(state.vehicleCostEntries, state.idFloors?.vehicleCostEntries ?? 0), vehicleId: plan.vehicle.vehicleId, date: today, kind: 'internal_revenue', amountMinor: -plan.vehicle.amountMinor,
+          description: `عكس مصروف ${expense.nameAr} — فاتورة شراء ${purchase.invoiceNumber} (${doc.number})`, category: plan.vehicle.category,
+          status: originalVehicleEntry?.status ?? 'accrued', purchaseId: purchase.id, payableId: payable?.id ?? null, journalEntryId: entryId, settlementEntryIds: [],
+          reversesVehicleCostEntryId: originalVehicleEntry?.id ?? null,
+        } : null
+        const projectCost: ProjectCost | null = plan.projectMinor > 0 && purchase.projectId != null ? {
+          id: nextId(state.projectCosts, state.idFloors?.projectCosts ?? 0), projectId: purchase.projectId, kind: 'materials', amountMinor: -plan.projectMinor, date: today,
+          description: `عكس مصروف ${expense.nameAr} — فاتورة شراء ${purchase.invoiceNumber} (${doc.number})`,
+          payment: 'credit', journalEntryId: entryId, source: 'purchase',
+        } : null
+        if (vehicleCostEntry) doc.vehicleCostEntryId = vehicleCostEntry.id
+        if (projectCost) doc.projectCostId = projectCost.id
+        const payablesAfter = payable ? state.purchaseExpensePayables.map(row => {
+          if (row.id !== payable.id) return row
+          if (args.mode === 'cancel_payable') return { ...row, cancelledMinor: (row.cancelledMinor ?? 0) + plan.amountMinor }
+          if (args.mode === 'refund_treasury') return { ...row, refundedMinor: (row.refundedMinor ?? 0) + plan.amountMinor }
+          return row
+        }) : state.purchaseExpensePayables
+        set({
+          purchaseExpenseReversals: [...(state.purchaseExpenseReversals ?? []), doc],
+          purchaseExpensePayables: payablesAfter,
+          vehicleCostEntries: vehicleCostEntry ? [...state.vehicleCostEntries, vehicleCostEntry] : state.vehicleCostEntries,
+          projectCosts: projectCost ? [...state.projectCosts, projectCost] : state.projectCosts,
+          items: itemsAfter,
+          journal: [...state.journal, entry],
+        })
+        return doc
       },
       purchaseReturns: [],
       stocktakes: [],
@@ -8695,7 +9577,7 @@ export const useRawDataStore = create<DataState>()(
         // الآن يُثبت بنفس مسار الأرصدة الافتتاحية: 1103 مدين / 3101 دائن، ويُسجَّل في
         // openingBalances ليُعدَّل لاحقاً بفرق لا بتكرار.
         const state = get()
-        const id = nextId(state.items)
+        const id = nextId(state.items, state.idFloors?.items ?? 0)
         const created = { ...item, id }
         const openingValueMinor = Math.round((item.stockQty || 0) * (item.costMinor || 0))
         if (openingValueMinor <= 0) {
@@ -8705,7 +9587,7 @@ export const useRawDataStore = create<DataState>()(
         // v1.0.4: التقييم المادي يسجَّل مع القيمة — التعديل اللاحق يكون بفرق كمية وتكلفة
         const createdWithDetail = { ...created }
         const lines = buildOpeningDeltaEntry('item_stock', openingValueMinor, `${OPENING_KIND_LABELS.item_stock} — ${item.nameAr}`)
-        const entryId = nextId(state.journal)
+        const entryId = nextId(state.journal, state.idFloors?.journal ?? 0)
         const now = localIsoTimestamp()
         const entry: JournalEntry = {
           id: entryId,
@@ -8767,7 +9649,7 @@ export const useRawDataStore = create<DataState>()(
             }
             const delta = newVal - oldVal
             const entryLines = buildOpeningDeltaEntry('item_stock', delta, `${OPENING_KIND_LABELS.item_stock} — ${current.nameAr} (تعديل بطاقة)`)
-            const entryId = nextId(state.journal)
+            const entryId = nextId(state.journal, state.idFloors?.journal ?? 0)
             const now = localIsoTimestamp()
             const entry: JournalEntry = {
               id: entryId,
@@ -8834,7 +9716,7 @@ export const useRawDataStore = create<DataState>()(
       },
 
       addCategory: (nameAr, features, parentId = null) =>
-        set((s) => ({ categories: [...s.categories, { id: nextId(s.categories), nameAr, parentId, features }] })),
+        set((s) => ({ categories: [...s.categories, { id: nextId(s.categories, s.idFloors?.categories ?? 0), nameAr, parentId, features }] })),
       updateCategory: (id, patch) =>
         set((s) => ({ categories: s.categories.map((c) => (c.id === id ? { ...c, ...patch } : c)) })),
       removeCategory: (id) =>
@@ -8851,7 +9733,7 @@ export const useRawDataStore = create<DataState>()(
         const normalized = { code: input.code.trim().toUpperCase(), nameAr: input.nameAr.trim(), parentId: input.parentId ?? null }
         const errors = validateCostCenter(normalized, getBranchScopedDataState(state).costCenters)
         if (errors.length) throw new Error(errors.join(' — '))
-        const center: CostCenter = { id: nextId(state.costCenters), ...normalized, isActive: true, notes: input.notes?.trim() ?? '' }
+        const center: CostCenter = { id: nextId(state.costCenters, state.idFloors?.costCenters ?? 0), ...normalized, isActive: true, notes: input.notes?.trim() ?? '' }
         set({ costCenters: [...state.costCenters, center] })
         return center
       },
@@ -8882,7 +9764,7 @@ export const useRawDataStore = create<DataState>()(
         const errors = validateCostCenterBudget(input, state.costCenters, input.costCenterId)
         if (errors.length) throw new Error(errors.join(' — '))
         if (state.costCenterBudgets.some((budget) => budget.costCenterId === input.costCenterId && budget.from === input.from && budget.to === input.to)) throw new Error('توجد موازنة للفترة نفسها على هذا المركز')
-        const budget: CostCenterBudget = { id: nextId(state.costCenterBudgets), ...input, notes: input.notes.trim() }
+        const budget: CostCenterBudget = { id: nextId(state.costCenterBudgets, state.idFloors?.costCenterBudgets ?? 0), ...input, notes: input.notes.trim() }
         set({ costCenterBudgets: [...state.costCenterBudgets, budget] })
         return budget
       },
@@ -8902,7 +9784,7 @@ export const useRawDataStore = create<DataState>()(
         const normalized = { ...input, code: input.code.trim().toUpperCase(), nameAr: input.nameAr.trim(), accountCode: input.accountCode.trim(), notes: input.notes.trim(), isActive: input.isActive ?? true }
         const errors = validateExpenseTemplate(normalized, getBranchScopedDataState(state).expenseTemplates)
         if (errors.length) throw new Error(errors.join(' — '))
-        const template: ExpenseTemplate = { id: nextId(state.expenseTemplates), ...normalized }
+        const template: ExpenseTemplate = { id: nextId(state.expenseTemplates, state.idFloors?.expenseTemplates ?? 0), ...normalized }
         set({ expenseTemplates: [...state.expenseTemplates, template] })
         return template
       },
@@ -9214,6 +10096,9 @@ export const useRawDataStore = create<DataState>()(
         const expenseInputVatMinor = landedExpensesOriginal.reduce((sum, expense) => sum + expenseParts.get(expense)!.recoverableTaxMinor, 0)
         const inputVatMinor = (inv.inputVatMinor ?? linesInputVatMinor) + expenseInputVatMinor
         if (!Number.isInteger(inputVatMinor) || inputVatMinor < 0) throw new Error('ضريبة المدخلات لا تكون سالبة')
+        // البند 6 (الفجوة 7): منشأة غير مؤهلة (معفاة) لا تقيّد ضريبة مدخلات على 2102 — مثل حارسَي العهدة وتكلفة المشروع.
+        // الواجهة تُصفّر الضريبة للمعفاة؛ هذا يغلق بقية المسارات (استيراد/تعديل/سكربت) بلا أثر جزئي.
+        assertInputTaxRecoverable({ ...useAppStore.getState().setup, taxNumber: useAppStore.getState().einvoice.taxNumber }, inputVatMinor, `فاتورة الشراء${inv.supplierInvoiceNumber ? ` ${inv.supplierInvoiceNumber}` : ''}`)
         // مستحق المورد = البضاعة + ضريبة المدخلات + المصاريف المحملة على حسابه فقط
         const supplierPeriodExpenses = periodExpenses.filter((expense) => (expense.paidBy ?? 'supplier') === 'supplier').reduce((sum, expense) => sum + expensePayableAmount(expense), 0)
         const supplierDue = grandTotal + inputVatMinor - expensesPaidDirect + supplierPeriodExpenses
@@ -9271,8 +10156,8 @@ export const useRawDataStore = create<DataState>()(
         })), inv.treasury ?? '1101')
         entryLines.push(...periodExpenseLines)
         assertBalanced(entryLines)
-        const purchaseId = nextId(state.purchases)
-        const entryId = nextId(state.journal)
+        const purchaseId = nextId(state.purchases, state.idFloors?.purchases ?? 0)
+        const entryId = nextId(state.journal, state.idFloors?.journal ?? 0)
         const invoiceNumber = `P-${String(purchaseId).padStart(4, '0')}`
         const refCode = makeUniqueRefCode('PUR', inv.date, usedRefCodes(state))
         const nowIso = localIsoTimestamp()
@@ -9382,7 +10267,7 @@ export const useRawDataStore = create<DataState>()(
 
         // فتح دفعات صلاحية للأصناف المتتبَّعة (FEFO — القرار 5)
         // (لا دفعات ولا سيريالات لفاتورة المشروع — بضاعتها ليست مخزوناً)
-        let batchId = nextId(state.batches)
+        let batchId = nextId(state.batches, state.idFloors?.batches ?? 0)
         const newBatches: StockBatch[] = []
         const purchaseBatchesByLine = new Map<number, StockBatch>()
         for (const [lineIndex, l] of (linkedProject ? [] : inv.lines).entries()) {
@@ -9406,7 +10291,7 @@ export const useRawDataStore = create<DataState>()(
         entry.purchaseExpiryBatches = invoice.purchaseExpiryBatches.map(row => ({ lineIndex: row.lineIndex, batch: { ...row.batch } }))
 
         // تسجيل وحدات السيريال الداخلة مع هذه الفاتورة
-        let serialId = nextId(state.serials)
+        let serialId = nextId(state.serials, state.idFloors?.serials ?? 0)
         const newSerials: SerialUnit[] = []
         inv.lines.forEach((l, li) => {
           if (linkedProject) return
@@ -9433,7 +10318,7 @@ export const useRawDataStore = create<DataState>()(
         let custodyTxs = state.custodyTxs
         if (custodyFile && inv.paidMinor > 0) {
           custodyTxs = [...custodyTxs, {
-            id: nextId(custodyTxs), fileId: custodyFile.id, type: 'invoice' as const,
+            id: nextId(custodyTxs, state.idFloors?.custodyTxs ?? 0), fileId: custodyFile.id, type: 'invoice' as const,
             date: inv.date, amountMinor: inv.paidMinor, excessMinor: 0,
             description: `فاتورة شراء ${invoiceNumber}`,
             treasury: null, projectId: inv.projectId ?? null, purchaseId, journalEntryId: entryId,
@@ -9443,7 +10328,7 @@ export const useRawDataStore = create<DataState>()(
         for (const e of inv.expenses) {
           if ((e.paidBy ?? 'supplier') !== 'custody' || e.custodyFileId == null || e.amountMinor <= 0) continue
           custodyTxs = [...custodyTxs, {
-            id: nextId(custodyTxs), fileId: e.custodyFileId, type: 'expense' as const,
+            id: nextId(custodyTxs, state.idFloors?.custodyTxs ?? 0), fileId: e.custodyFileId, type: 'expense' as const,
             date: inv.date, amountMinor: expensePayableAmount(e), excessMinor: 0,
             description: `${e.nameAr} — فاتورة شراء ${invoiceNumber}`,
             treasury: null, projectId: inv.projectId ?? null, purchaseId, journalEntryId: entryId,
@@ -9453,22 +10338,22 @@ export const useRawDataStore = create<DataState>()(
         let projectCosts = state.projectCosts
         if (inv.projectId != null) {
           projectCosts = [...projectCosts, {
-            id: nextId(projectCosts), projectId: inv.projectId, kind: 'materials' as CostKind,
+            id: nextId(projectCosts, state.idFloors?.projectCosts ?? 0), projectId: inv.projectId, kind: 'materials' as CostKind,
             amountMinor: grandTotal, date: inv.date,
             description: `فاتورة شراء ${invoiceNumber}${custodyFile ? ` — من عهدة ${custodyFile.fileNumber}` : ''}`,
             payment: inv.paidMinor >= grandTotal ? 'cash' as const : 'credit' as const,
             journalEntryId: entryId, source: 'purchase' as const,
           }]
         }
-        const createdPayables: PurchaseExpensePayable[] = inv.expenses.flatMap((expense, expenseIndex) => expense.paidBy === 'payable' && expense.amountMinor > 0 ? [{ id: nextId(state.purchaseExpensePayables) + expenseIndex, purchaseId, expenseIndex, beneficiaryName: expense.beneficiaryName!.trim(), description: expense.nameAr, amountMinor: expensePayableAmount(expense), paidMinor: 0, payableAccountCode: expense.payableAccountCode ?? '2117', status: 'open' as const, createdAt: nowIso, settlementEntryIds: [], vehicleId: expense.vehicleId ?? null, vehicleCostEntryId: null }] : [])
+        const createdPayables: PurchaseExpensePayable[] = inv.expenses.flatMap((expense, expenseIndex) => expense.paidBy === 'payable' && expense.amountMinor > 0 ? [{ id: nextId(state.purchaseExpensePayables, state.idFloors?.purchaseExpensePayables ?? 0) + expenseIndex, purchaseId, expenseIndex, beneficiaryName: expense.beneficiaryName!.trim(), description: expense.nameAr, amountMinor: expensePayableAmount(expense), paidMinor: 0, payableAccountCode: expense.payableAccountCode ?? '2117', status: 'open' as const, createdAt: nowIso, settlementEntryIds: [], vehicleId: expense.vehicleId ?? null, vehicleCostEntryId: null }] : [])
         // أعد ترقيم الفجوات الناتجة عن سطور غير مستحقة لضمان معرفات فريدة متتابعة.
-        createdPayables.forEach((payable, index) => { payable.id = nextId(state.purchaseExpensePayables) + index })
+        createdPayables.forEach((payable, index) => { payable.id = nextId(state.purchaseExpensePayables, state.idFloors?.purchaseExpensePayables ?? 0) + index })
         const createdVehicleCostEntries: VehicleCostCenterEntry[] = inv.expenses.flatMap((expense, expenseIndex) => {
           if (expense.vehicleId == null || expense.amountMinor <= 0) return []
           if (!state.vehicles.some((vehicle) => vehicle.id === expense.vehicleId)) throw new Error('مركبة مركز التكلفة غير موجودة')
           const payable = createdPayables.find((row) => row.expenseIndex === expenseIndex)
           return [{
-            id: nextId(state.vehicleCostEntries) + expenseIndex,
+            id: nextId(state.vehicleCostEntries, state.idFloors?.vehicleCostEntries ?? 0) + expenseIndex,
             vehicleId: expense.vehicleId, date: inv.date, kind: 'internal_revenue' as const, amountMinor: expense.amountMinor,
             description: `${expense.nameAr} — فاتورة شراء ${invoiceNumber}`, category: expense.category ?? expense.nameAr, status: expense.paidBy === 'treasury' || expense.paidBy === 'custody' ? 'paid' as const : 'accrued' as const,
             purchaseId, payableId: payable?.id ?? null, journalEntryId: entryId, settlementEntryIds: [],
@@ -9518,6 +10403,7 @@ export const useRawDataStore = create<DataState>()(
         if (!purchase) throw new Error('فاتورة الشراء غير موجودة')
         if (!args.nameAr.trim()) throw new Error('اكتب بيان المصروف (نولون، جمارك…)')
         if (!Number.isInteger(args.amountMinor) || args.amountMinor <= 0) throw new Error('مبلغ المصروف يجب أن يكون موجباً')
+        assertDocumentPostingDate(state, args.date, 'المصروف المتأخر')
         if (args.costCenterId != null && !state.costCenters.some((center) => center.id === args.costCenterId && center.isActive)) throw new Error('مركز التكلفة العام غير موجود أو غير نشط')
 
         // 1) توزيع المصروف على سطور الفاتورة الأصلية (قيمة أو كمية)
@@ -9591,7 +10477,7 @@ export const useRawDataStore = create<DataState>()(
         }
 
         const entryLines = buildLateExpenseEntry({ debits, creditAccount, creditNote })
-        const entryId = nextId(state.journal)
+        const entryId = nextId(state.journal, state.idFloors?.journal ?? 0)
         const nowIso = localIsoTimestamp()
         const entry: JournalEntry = {
           id: entryId,
@@ -9634,7 +10520,7 @@ export const useRawDataStore = create<DataState>()(
         let custodyTxs = state.custodyTxs
         if (custodyFile) {
           custodyTxs = [...custodyTxs, {
-            id: nextId(custodyTxs), fileId: custodyFile.id, type: 'expense' as const,
+            id: nextId(custodyTxs, state.idFloors?.custodyTxs ?? 0), fileId: custodyFile.id, type: 'expense' as const,
             date: args.date, amountMinor: args.amountMinor, excessMinor: 0,
             description: `${args.nameAr} — مصروف لاحق على فاتورة ${purchase.invoiceNumber}`,
             treasury: null, projectId: purchase.projectId ?? null, purchaseId: purchase.id, journalEntryId: entryId,
@@ -9643,7 +10529,7 @@ export const useRawDataStore = create<DataState>()(
         let projectCosts = state.projectCosts
         if (purchase.projectId != null) {
           projectCosts = [...projectCosts, {
-            id: nextId(projectCosts), projectId: purchase.projectId, kind: 'materials' as CostKind,
+            id: nextId(projectCosts, state.idFloors?.projectCosts ?? 0), projectId: purchase.projectId, kind: 'materials' as CostKind,
             amountMinor: args.amountMinor, date: args.date,
             description: `${args.nameAr} — مصروف لاحق على فاتورة ${purchase.invoiceNumber}`,
             payment: args.paidBy === 'supplier' ? 'credit' as const : 'cash' as const,
@@ -9652,8 +10538,8 @@ export const useRawDataStore = create<DataState>()(
         }
 
         const expenseIndex = purchase.expenses.length
-        const payableId = args.paidBy === 'payable' ? nextId(state.purchaseExpensePayables) : null
-        const vehicleCostEntryId = args.vehicleId != null ? nextId(state.vehicleCostEntries) : null
+        const payableId = args.paidBy === 'payable' ? nextId(state.purchaseExpensePayables, state.idFloors?.purchaseExpensePayables ?? 0) : null
+        const vehicleCostEntryId = args.vehicleId != null ? nextId(state.vehicleCostEntries, state.idFloors?.vehicleCostEntries ?? 0) : null
         const payable: PurchaseExpensePayable | null = payableId == null ? null : {
           id: payableId, purchaseId: purchase.id, expenseIndex, beneficiaryName: args.beneficiaryName!.trim(), description: args.nameAr,
           amountMinor: args.amountMinor, paidMinor: 0, payableAccountCode: args.payableAccountCode || '2117', status: 'open',
@@ -9689,6 +10575,17 @@ export const useRawDataStore = create<DataState>()(
             verifyDraftRetry(alreadyPosted.sourceDraftEvidence, evidence ?? '', alreadyPosted.editHistory?.length)
             return alreadyPosted
           }
+        }
+        /* ربط الفاتورة بعرض السعر (طلب المالك 2026-12-06): عرض موجود في الفرع، غير خاسر، لم يُفوْتَر قبلاً —
+           عرض واحد لفاتورة واحدة حتى لا يُحصَّل ثمنه مرتين بسهد؛ أثر الربط إداري فقط (لا قيد ولا رصيد). */
+        if (normalizedArgs.sourceQuotationId != null) {
+          const quotationId = normalizedArgs.sourceQuotationId
+          if (!Number.isSafeInteger(quotationId) || quotationId <= 0) throw new Error('مرجع عرض السعر غير صالح')
+          const quotation = getBranchScopedDataState(state).quotations.find(row => row.id === quotationId && !row.deletedAt)
+          if (!quotation) throw new Error('عرض السعر المرتبط غير موجود في الفرع الحالي')
+          if (quotation.status === 'lost') throw new Error(`عرض السعر ${quotation.quoteNumber} مسجَّل كخاسر — لا يُفوْتَر`)
+          const invoiced = state.sales.filter(row => row.sourceQuotationId === quotationId)
+          if (invoiced.length) throw new Error(`عرض السعر ${quotation.quoteNumber} فُوْتِر بالفعل بالفاتورة ${invoiced.map(row => row.invoiceNumber).join('، ')} — عرض واحد لفاتورة واحدة`)
         }
         if (normalizedArgs.projectId != null && normalizedArgs.projectBilling !== 'documentation') {
           const project = getBranchScopedDataState(state).projects.find(row => row.id === normalizedArgs.projectId)
@@ -10181,8 +11078,8 @@ export const useRawDataStore = create<DataState>()(
         }
         entryLines.push(...buildInternalExpenseLines(internalExpenses, args.treasury ?? '1101'))
         if (!isDocumentation) assertBalanced(entryLines)
-        const saleId = nextId(state.sales)
-        const entryId = nextId(state.journal)
+        const saleId = nextId(state.sales, state.idFloors?.sales ?? 0)
+        const entryId = nextId(state.journal, state.idFloors?.journal ?? 0)
         /* الختم بالتوقيت المحلي: تاريخ القيد/الفاتورة = يوم المستخدم، والوقت
            المعروض هو وقته لا وقت UTC (كان 01:00 يُقيَّد 23:00 من اليوم السابق). */
         const at = new Date()
@@ -10217,6 +11114,7 @@ export const useRawDataStore = create<DataState>()(
           invoiceNumber,
           salesRepEmployeeId: args.salesRepEmployeeId ?? null,
           ...(sourceDraftId ? { sourceDraftId, sourceDraftEvidence: evidence } : {}),
+          ...(normalizedArgs.sourceQuotationId != null ? { sourceQuotationId: normalizedArgs.sourceQuotationId } : {}),
           refCode,
           date: now,
           customerId: salePartyKind === 'customer' ? args.customerId : null,
@@ -10271,7 +11169,7 @@ export const useRawDataStore = create<DataState>()(
             : null,
         }
 
-        const employeeCollections: EmployeeAdvance[] = (args.paymentAllocations ?? []).filter((row) => row.accountCode === '1107' && row.employeeId).map((row, index) => ({ id: nextId(state.employeeAdvances) + index, advanceNumber: `ADV-${String(nextId(state.employeeAdvances) + index).padStart(4, '0')}`, employeeId: row.employeeId!, date: now.slice(0, 10), amountMinor: row.amountMinor, recoveredMinor: 0, source: 'sale_collection', custodyFileId: null, treasury: (args.treasury ?? '1101') as TreasuryAccount, notes: `تحصيل فاتورة ${invoiceNumber} على حساب الموظف`, journalEntryId: entryId }))
+        const employeeCollections: EmployeeAdvance[] = (args.paymentAllocations ?? []).filter((row) => row.accountCode === '1107' && row.employeeId).map((row, index) => ({ id: nextId(state.employeeAdvances, state.idFloors?.employeeAdvances ?? 0) + index, advanceNumber: `ADV-${String(nextId(state.employeeAdvances, state.idFloors?.employeeAdvances ?? 0) + index).padStart(4, '0')}`, employeeId: row.employeeId!, date: now.slice(0, 10), amountMinor: row.amountMinor, recoveredMinor: 0, source: 'sale_collection', custodyFileId: null, treasury: (args.treasury ?? '1101') as TreasuryAccount, notes: `تحصيل فاتورة ${invoiceNumber} على حساب الموظف`, journalEntryId: entryId }))
 
         const requestedCommissions = [...(args.staffCommissions ?? []), ...(args.staffCommission ? [args.staffCommission] : [])]
         if (requestedCommissions.some(row => !Number.isSafeInteger(row.amountMinor) || row.amountMinor < 0)) throw new Error('مبلغ عمولة الموظف غير صالح')
@@ -10285,7 +11183,7 @@ export const useRawDataStore = create<DataState>()(
           const description = input.description?.trim() || `عمولة فاتورة ${invoiceNumber}`
           const errors = validateStaffCommission({ employeeId: employee.id, amountMinor: input.amountMinor, description })
           if (errors.length) throw new Error(errors.join(' — '))
-          const commissionId = nextId(state.staffCommissions) + index
+          const commissionId = nextId(state.staffCommissions, state.idFloors?.staffCommissions ?? 0) + index
           const commissionEntryId = entryId + 1 + index
           const code = `SCM-${String(commissionId).padStart(4, '0')}`
           commissionEntries.push({ id: commissionEntryId, entryNumber: commissionEntryId, date: now.slice(0, 10), description: `استحقاق عمولة ${code} — ${employee.nameAr}`, sourceType: 'staff_commission', sourceId: commissionId, lines: buildStaffCommissionAccrual(input.amountMinor, employee.nameAr, description), createdBy: activeUserName(get()), createdAt: stamp, reversedByEntryId: null, reversesEntryId: null })
@@ -10342,7 +11240,7 @@ export const useRawDataStore = create<DataState>()(
           const errors = validateTerminalTransaction(terminalTransaction); if (errors.length) throw new Error(errors.join(' — '))
         }
         const custodyExpenseTxs: CustodyTx[] = internalExpenses.filter((expense) => expense.custodyFileId != null && expense.amountMinor > 0).map((expense, index) => ({
-          id: nextId(state.custodyTxs) + index, fileId: expense.custodyFileId!, type: 'expense', date: now.slice(0, 10),
+          id: nextId(state.custodyTxs, state.idFloors?.custodyTxs ?? 0) + index, fileId: expense.custodyFileId!, type: 'expense', date: now.slice(0, 10),
           amountMinor: expense.taxTreatment === 'exclusive' ? expense.amountMinor + Math.round(expense.amountMinor * expense.taxPercent / 100) : expense.amountMinor,
           excessMinor: 0, description: `[sale:${saleId}] ${expense.label}`, treasury: null, projectId: expense.projectId ?? null, purchaseId: null, journalEntryId: entryId,
         }))
@@ -10591,8 +11489,8 @@ export const useRawDataStore = create<DataState>()(
           if (errors.length) throw new Error(errors.join(' — '))
         }
         const entryLines = isDocReturn ? [] : buildReturnEntryAlloc(totals, alloc, refundTreasury, damagedCost)
-        const returnId = nextId(state.saleReturns)
-        const entryId = nextId(state.journal)
+        const returnId = nextId(state.saleReturns, state.idFloors?.saleReturns ?? 0)
+        const entryId = nextId(state.journal, state.idFloors?.journal ?? 0)
         const returnNumber = `R-${String(returnId).padStart(4, '0')}`
         const refCode = makeUniqueRefCode('SRT', now, usedRefCodes(state))
 
@@ -10782,7 +11680,11 @@ export const useRawDataStore = create<DataState>()(
           variantStocks: updatedVariantStocks,
           installmentPlans: updatedPlans,
           ...(terminalRefund ? { paymentTerminalTransactions: [...state.paymentTerminalTransactions, terminalRefund] } : {}),
-          auditLog: appendAudit(state.auditLog, [{ at: now, user: requesterName, kind: 'doc', title: auditTitle }]),
+          auditLog: appendAudit(state.auditLog, [
+            { at: now, user: requesterName, kind: 'doc', title: auditTitle },
+            /* D-2: المرتجع «بلا رد» يصدر إشعارًا دائنًا تلقائيًا — يُثبت في التدقيق كإصدار مستند ضريبي */
+            ...(alloc.waivedMinor > 0 ? [{ at: now, user: requesterName, kind: 'doc', title: `إصدار إشعار دائن تلقائي ${saleReturnCreditNoteNumber(ret.refCode)} — مرتجع بلا رد ${ret.returnNumber} (متنازَل عنه ${alloc.waivedMinor} بالوحدة الصغرى)`, refKey: `saleReturn:${ret.id}` }] : []),
+          ]),
         })
         return ret
       },
@@ -10961,8 +11863,8 @@ export const useRawDataStore = create<DataState>()(
         if (inventoryVarianceMinor > 0) entryLines.push({ accountCode: '5101', debit: 0, credit: inventoryVarianceMinor, note: 'فرق تكلفة مرتجع الشراء عن متوسط المخزون' })
         if (inventoryVarianceMinor < 0) entryLines.push({ accountCode: '5101', debit: -inventoryVarianceMinor, credit: 0, note: 'فرق تكلفة مرتجع الشراء عن متوسط المخزون' })
         assertBalanced(entryLines)
-        const returnId = nextId(state.purchaseReturns)
-        const entryId = nextId(state.journal)
+        const returnId = nextId(state.purchaseReturns, state.idFloors?.purchaseReturns ?? 0)
+        const entryId = nextId(state.journal, state.idFloors?.journal ?? 0)
         const returnNumber = `PR-${String(returnId).padStart(4, '0')}`
         const refCode = makeUniqueRefCode('PRT', now, usedRefCodes(state))
         const entry: JournalEntry = {
@@ -11142,7 +12044,7 @@ export const useRawDataStore = create<DataState>()(
           netValueMinor: exactSurplus - exactShortage,
         }
         const exactVarianceById = new Map(exactVariances.map((v) => [v.itemId, v]))
-        const stocktakeId = nextId(state.stocktakes)
+        const stocktakeId = nextId(state.stocktakes, state.idFloors?.stocktakes ?? 0)
         const now = localIsoTimestamp()
         const stocktakeNumber = `ST-${String(stocktakeId).padStart(4, '0')}`
 
@@ -11151,7 +12053,7 @@ export const useRawDataStore = create<DataState>()(
         if (exactResult.variances.length > 0) {
           // قيد تسوية واحد متوازن للعجز والزيادة معاً — بقيمة السحب/الإضافة الفعلية
           const entryLines = buildAdjustmentEntry(exactResult, shortageReason)
-          entryId = nextId(state.journal)
+          entryId = nextId(state.journal, state.idFloors?.journal ?? 0)
           const entry: JournalEntry = {
             id: entryId,
             entryNumber: entryId,
@@ -11200,7 +12102,7 @@ export const useRawDataStore = create<DataState>()(
         // والزيادة تُثبت كدفعة بلا صلاحية معلومة (تشغيلة «جرد») في المخزن المعدود:
         // بدونها يصبح مجموع الدفعات أقل من الرصيد فيرفض الكاشير بيع الصنف لاحقاً.
         let batches = state.batches
-        let nextStocktakeBatchId = nextId(state.batches)
+        let nextStocktakeBatchId = nextId(state.batches, state.idFloors?.batches ?? 0)
         for (const v of result.variances) {
           if (v.diffQty <= 0) continue
           const trackedItem = state.items.find(row => row.id === v.itemId)
@@ -11243,8 +12145,8 @@ export const useRawDataStore = create<DataState>()(
         const errors = validateWastage({ reason: args.reason, lines }, itemId => state.items.find(it => it.id === itemId)?.stockQty ?? 0)
         if (errors.length) throw new Error(errors.join(' — '))
 
-        const wastageId = nextId(state.wastages)
-        const entryId = nextId(state.journal)
+        const wastageId = nextId(state.wastages, state.idFloors?.wastages ?? 0)
+        const entryId = nextId(state.journal, state.idFloors?.journal ?? 0)
         const wastageNumber = `WST-${String(wastageId).padStart(4, '0')}`
         const entryLines = buildWastageEntry(lines, wastageNumber)
         const entry: JournalEntry = {
@@ -11295,8 +12197,8 @@ export const useRawDataStore = create<DataState>()(
         const errors = validateConsumption({ purpose: args.purpose, expenseAccount, lines }, itemId => state.items.find(it => it.id === itemId)?.stockQty ?? 0, isExpense)
         if (errors.length) throw new Error(errors.join(' — '))
 
-        const consumptionId = nextId(state.consumptions)
-        const entryId = nextId(state.journal)
+        const consumptionId = nextId(state.consumptions, state.idFloors?.consumptions ?? 0)
+        const entryId = nextId(state.journal, state.idFloors?.journal ?? 0)
         const consumptionNumber = `CNS-${String(consumptionId).padStart(4, '0')}`
         const entryLines = buildConsumptionEntry(lines, expenseAccount, consumptionNumber)
         const entry: JournalEntry = {
@@ -11351,7 +12253,11 @@ export const useRawDataStore = create<DataState>()(
         if (args.kind === 'account') {
           const acc = STANDARD_COA.find((a) => a.code === String(args.refId))
           if (!acc || !acc.isPostable) errors.push('الحساب غير موجود أو غير قابل للترحيل')
+          // AUDIT-006 (الجزء الباقي): حسابات المراقبة المقفلة (AUDIT-011 — دفترها المساعد مستندي بالكامل:
+          // الشيكات/العهد/العمولات/المستحق بين الفروع) تُقبل هنا رصيداً إجمالياً فيختفي من سجلها وتقريرها
+          // وتبقى في الدفتر وحده — نفس مبدأ القيد اليدوي: تُرفض وتُرشد للمستند.
           else if (acc.systemKey && OPENING_COVERED_SYSTEM_KEYS.has(acc.systemKey)) errors.push('هذا الحساب له نوع افتتاحي مخصص (عملاء/موردون/سلف/مخزون/خزائن/رأس المال) — سجّله من تبويبه')
+          else if (LOCKED_CONTROL_ACCOUNTS[String(args.refId)]) errors.push(`«${acc.nameAr}» حساب مراقبة يتغذى من دفتره المساعد — لا رصيد افتتاحي إجمالي عليه: ${LOCKED_CONTROL_ACCOUNTS[String(args.refId)]}؛ سجّل العناصر المنتقلة بمستنداتها`)
         }
         if (errors.length) throw new Error(errors.join(' — '))
 
@@ -11369,12 +12275,13 @@ export const useRawDataStore = create<DataState>()(
             ? accountNature(STANDARD_COA.find((a) => a.code === String(args.refId))?.rootType ?? 'assets')
             : undefined,
         )
-        const entryId = nextId(state.journal)
+        const entryId = nextId(state.journal, state.idFloors?.journal ?? 0)
         const now = localIsoTimestamp()
         const requestedEffectiveDate = checkedOpeningEffectiveDate(args.effectiveDate, todayLocalIso())
         const hasPriorOpeningRecord = Object.prototype.hasOwnProperty.call(openingState.openingBalances, key)
         // تاريخ السريان يطبق على أول إثبات فقط. تعديلات لاحقة تُرحّل بتاريخ اليوم حتى لا يعاد تحرير الماضي.
         const postingDate = hasPriorOpeningRecord ? todayLocalIso() : requestedEffectiveDate
+        assertDocumentPostingDate(state, postingDate, 'الرصيد الافتتاحي')
         const entry: JournalEntry = {
           id: entryId,
           entryNumber: entryId,
@@ -11401,7 +12308,7 @@ export const useRawDataStore = create<DataState>()(
             }
             employeeAdvances = employeeAdvances.map((a) => (a.id === existing.id ? { ...a, amountMinor: args.amountMinor } : a))
           } else if (args.amountMinor > 0) {
-            const advId = nextId(employeeAdvances)
+            const advId = nextId(employeeAdvances, state.idFloors?.employeeAdvances ?? 0)
             employeeAdvances = [...employeeAdvances, {
               id: advId, advanceNumber: `ADV-${String(advId).padStart(4, '0')}`,
               employeeId: empId, date: postingDate,
@@ -11485,10 +12392,11 @@ export const useRawDataStore = create<DataState>()(
           }
           return
         }
-        const entryId = nextId(state.journal)
+        const entryId = nextId(state.journal, state.idFloors?.journal ?? 0)
         const now = localIsoTimestamp()
         const hasPriorDeclaration = scoped.journal.some((entry) => entry.sourceType === 'opening' && entry.description.startsWith('إعلان رأس المال:'))
         const postingDate = hasPriorDeclaration ? todayLocalIso() : requestedEffectiveDate
+        assertDocumentPostingDate(state, postingDate, 'إعلان رأس المال')
         const entry: JournalEntry = {
           id: entryId,
           entryNumber: entryId,
@@ -11535,8 +12443,8 @@ export const useRawDataStore = create<DataState>()(
         if (amountMinor > ceiling) {
           throw new Error(`أقصى مقاصة ممكنة ${(ceiling / 100).toFixed(2)} — دين العميل ${(customerBalance / 100).toFixed(2)} ومستحق المورد ${(supplierBalance / 100).toFixed(2)}`)
         }
-        const id = nextId(state.partyOffsets)
-        const entryId = nextId(state.journal)
+        const id = nextId(state.partyOffsets, state.idFloors?.partyOffsets ?? 0)
+        const entryId = nextId(state.journal, state.idFloors?.journal ?? 0)
         const offsetNumber = `OFS-${String(id).padStart(4, '0')}`
         const lines: JournalLine[] = [
           { accountCode: '2101', debit: amountMinor, credit: 0, note: `مقاصة مع «${customer.nameAr}»` },
@@ -11622,7 +12530,7 @@ export const useRawDataStore = create<DataState>()(
         // 3) قيد الفرق (يضرب 5112 إجبارياً — درس عجز الـ5,000 المتبخر في mobileshop)
         const variance = settlementVariance(input)
         const entryLines = buildSettlementEntry(input)
-        const id = nextId(state.settlements)
+        const id = nextId(state.settlements, state.idFloors?.settlements ?? 0)
         const doc: SettlementDoc = {
           id,
           settlementNumber: `SET-${String(id).padStart(4, '0')}`,
@@ -11639,7 +12547,7 @@ export const useRawDataStore = create<DataState>()(
         }
         const journal = [...state.journal]
         if (entryLines.length) {
-          const entryId = nextId(journal)
+          const entryId = nextId(journal, state.idFloors?.journal ?? 0)
           doc.journalEntryId = entryId
           journal.push({
             id: entryId,
@@ -11749,7 +12657,7 @@ export const useRawDataStore = create<DataState>()(
         if (args.type === 'dine_in' && occupiedTables(state.restaurantOrders).has((args.tableName ?? '').trim())) {
           throw new Error(`الطاولة «${args.tableName}» عليها أمر مفتوح بالفعل — أضف الأصناف إليه`)
         }
-        const id = nextId(state.restaurantOrders)
+        const id = nextId(state.restaurantOrders, state.idFloors?.restaurantOrders ?? 0)
         const order: RestaurantOrder = {
           id,
           orderNumber: `ORD-${String(id).padStart(4, '0')}`,
@@ -11815,7 +12723,7 @@ export const useRawDataStore = create<DataState>()(
         if (!order) throw new Error('الأمر غير موجود')
         if (order.status !== 'open') throw new Error('لا يُقسَّم إلا أمر مفتوح')
         const { moved, remaining } = splitOrderLines(order.lines, lineIndexes)
-        const id = nextId(state.restaurantOrders)
+        const id = nextId(state.restaurantOrders, state.idFloors?.restaurantOrders ?? 0)
         const child: RestaurantOrder = {
           id,
           orderNumber: `ORD-${String(id).padStart(4, '0')}`,
@@ -12161,8 +13069,8 @@ export const useRawDataStore = create<DataState>()(
 
         if (args.date != null && !/^\d{4}-\d{2}-\d{2}$/.test(args.date)) throw new Error('تاريخ السند غير صالح')
         if (args.projectId != null && !state.projects.find((p) => p.id === args.projectId)) throw new Error('المشروع المرتبط بالسند غير موجود')
-        const voucherId = nextId(state.vouchers)
-        const entryId = nextId(state.journal)
+        const voucherId = nextId(state.vouchers, state.idFloors?.vouchers ?? 0)
+        const entryId = nextId(state.journal, state.idFloors?.journal ?? 0)
         const destinationEntryId = interBranch ? entryId + 1 : null
         const now = localIsoTimestamp()
         const transactionAt = args.date ? `${args.date}T${now.slice(11)}` : now
@@ -12254,7 +13162,7 @@ export const useRawDataStore = create<DataState>()(
 
         const vehicleCostEntries = args.kind === 'payment' && args.vehicleId != null
           ? [...state.vehicleCostEntries, {
-              id: nextId(state.vehicleCostEntries), vehicleId: args.vehicleId, date: transactionAt.slice(0, 10), kind: 'cost' as const,
+              id: nextId(state.vehicleCostEntries, state.idFloors?.vehicleCostEntries ?? 0), vehicleId: args.vehicleId, date: transactionAt.slice(0, 10), kind: 'cost' as const,
               amountMinor: args.amountMinor, description: args.description || 'مصروف مركبة', category: args.vehicleCostCategory ?? args.description ?? 'other', status: 'paid' as const,
               purchaseId: null, payableId: null, journalEntryId: entryId, settlementEntryIds: [],
             }]
@@ -12299,8 +13207,8 @@ export const useRawDataStore = create<DataState>()(
           { accountCode: '1107', debit: args.amountMinor, credit: 0, note: `سلفة ${emp.nameAr}` },
           { accountCode: args.treasury, debit: 0, credit: args.amountMinor, note: 'صرف نقدي' },
         ]
-        const advId = nextId(state.employeeAdvances)
-        const entryId = nextId(state.journal)
+        const advId = nextId(state.employeeAdvances, state.idFloors?.employeeAdvances ?? 0)
+        const entryId = nextId(state.journal, state.idFloors?.journal ?? 0)
         const now = localIsoTimestamp()
         const advanceNumber = `ADV-${String(advId).padStart(4, '0')}`
         const entry: JournalEntry = {
@@ -12351,9 +13259,11 @@ export const useRawDataStore = create<DataState>()(
           const branchYears = fiscalYearsForBranch(appState.fiscalYears, branchContext?.id ?? null, Boolean(branchContext?.isMain))
           const closed = dateInClosedYear(args.date, branchYears)
           if (closed) throw new Error(`التاريخ ${args.date} داخل السنة المالية المقفلة «${closed.nameAr}» — لا قيود في فترة مقفلة`)
+          // البند 7 (متابعة 2): القيد اليدوي كان يقبل تاريخاً مستقبلياً — يُرحَّل بتاريخ الوقوع فقط
+          assertPostingDateNotFuture('تاريخ القيد اليدوي', args.date)
         }
         const meaningful = args.lines.filter((l) => l.debit !== 0 || l.credit !== 0)
-        const entryId = nextId(state.journal)
+        const entryId = nextId(state.journal, state.idFloors?.journal ?? 0)
         const now = localIsoTimestamp()
         const entry: JournalEntry = {
           id: entryId,
@@ -12417,12 +13327,19 @@ export const useRawDataStore = create<DataState>()(
           staff_commission: 'استحقاق عمولة موظف له سجل بدورة حياة — ألغِ العمولة من شاشة عمولات الموظفين',
           staff_commission_payout: 'صرف عمولة موظف مسجل في سجلها — استرده بسند قبض إن لزم لا بعكس القيد',
           staff_commission_cancel: 'قيد إلغاء عمولة — لا يُعكس؛ سجّل عمولة جديدة إن لزم',
+          // 1.0.83 (د4): حركات IFRS لها سجلاتها — التصحيح من السجل لا بعكس القيد
+          ecl_adjustment: 'تعديل مخصص ائتماني له سجل يثبت لقطة الشرائح والنسب — صحّح النسب ثم رحّل تعديلًا جديدًا يعكس الفارق تلقائيًا',
+          bad_debt_writeoff: 'تخفيض دين معدوم أسدد به فواتير العميل المفتوحة — لا يُعكس؛ صحّحه بسند قبض موثق من صفحة العميل',
+          onerous_estimate: 'تقدير عقد ضعيف له سجل — سجّل تقديرًا جديدًا (خسارة أقل تخفّض المخصص بالفارق) لا بعكس القيد',
+          contract_cost_amortization: 'طفو تكلفة عقد مربوط بأصل التكلفة — صحّحه من سجل تكاليف العقود لا بعكس القيد',
+          contract_cost_writeoff: 'إعدام تكلفة عقد مربوط بأصل التكلفة — صحّحه من سجل تكاليف العقود لا بعكس القيد',
         }
         const guardMsg = guarded[original.sourceType]
         if (guardMsg) throw new Error(`لا يُعكس هذا القيد مباشرة: ${guardMsg}`)
         // قائمة السماح المغلقة: أي sourceType جديد مستقبلاً يُحجب تلقائياً حتى
         // يُقرر مساره التصحيحي — يستحيل تكرار ثغرة «نوع جديد نسيناه في القائمة»
-        const reversible = new Set<JournalEntry['sourceType']>(['manual', 'receipt_voucher', 'payment_voucher', 'insured_sale', 'reversal'])
+        // 1.0.83 (د4): رأسمالة تكلفة عقد تُعكس فقط ما لم يُطفأ منها شيء — ويُغلق الأصل مع قيده (أدناه)
+        const reversible = new Set<JournalEntry['sourceType']>(['manual', 'receipt_voucher', 'payment_voucher', 'insured_sale', 'reversal', 'contract_cost'])
         if (!reversible.has(original.sourceType)) {
           throw new Error('هذا القيد وُلد من مستند له دفتر مساعد — صححه من مستنده الأصلي (مرتجع/استرداد/تسوية) لا بعكس القيد')
         }
@@ -12458,6 +13375,15 @@ export const useRawDataStore = create<DataState>()(
           if (state.vehicleCostEntries.some((entry) => entry.journalEntryId === original.id)) {
             throw new Error('لا يُعكس هذا القيد مباشرة: مرتبط بمركز تكلفة مركبة — صححه من مستند المصروف/الصيانة')
           }
+        }
+        // 1.0.83 (د4): عكس رأسمالة تكلفة عقد يغلق أصل التكلفة مع قيده — وإلا بقي الأصل نشطًا يُطفأ من مصروف أُعيد أصلًا
+        let updatedContractCostAssets = state.contractCostAssets
+        if (original.sourceType === 'contract_cost') {
+          const asset = state.contractCostAssets.find((row) => row.id === original.sourceId && row.journalEntryId === original.id)
+          if (!asset) throw new Error('أصل تكلفة العقد المرتبط بهذا القيد غير موجود — لا يُعكس منفردًا')
+          if (asset.amortizations.length > 0 || asset.writtenOffMinor > 0 || asset.amortizedMinor > 0) throw new Error('لا يُعكس قيد رأسمالة طُفئ منه شيء أو أُعدم جزء منه — صحّح الفرق بقيد يدوي موثق')
+          assertIfrsPermission(state, 'إلغاء رأسمالة تكلفة عقد')
+          updatedContractCostAssets = state.contractCostAssets.map((row) => row.id === asset.id ? { ...row, status: 'reversed' as const } : row)
         }
         // G10: قيد بيع بتغطية تأمينية — عكسه المحاسبي وحده يترك المخزون مخصوماً
         // والمطالبة مفتوحة (تُحصَّل عن بيع أُلغي!): نرجع البضاعة ونغلق المطالبة معاً
@@ -12531,7 +13457,7 @@ export const useRawDataStore = create<DataState>()(
             updatedClaims = updatedClaims.map((c) => (c.id === claim.id ? { ...c, claimMinor: 0, reversedMinor: (c.reversedMinor ?? 0) + c.claimMinor } : c))
           }
         }
-        const newId = nextId(state.journal)
+        const newId = nextId(state.journal, state.idFloors?.journal ?? 0)
         const now = localIsoTimestamp()
         const reversal: JournalEntry = {
           id: newId,
@@ -12556,6 +13482,7 @@ export const useRawDataStore = create<DataState>()(
           items: updatedItems,
           batches: updatedBatches,
           serials: updatedSerials,
+          contractCostAssets: updatedContractCostAssets,
           insuranceClaims: insuredReversalClaimId == null ? updatedClaims : updatedClaims.map(claim => claim.id === insuredReversalClaimId ? { ...claim, saleReversal: { journalEntryId: newId, shift: insuredReversalShift! } } : claim),
         })
         return reversal
@@ -12583,7 +13510,7 @@ export const useRawDataStore = create<DataState>()(
           const destination = state.journal.find((entry) => entry.id === voucher.branchTransfer!.destinationJournalEntryId)
           if (!source || !destination) throw new Error('قيدا التحويل البيني غير مكتملين؛ لا يمكن عكس طرف واحد')
           if (source.reversedByEntryId || destination.reversedByEntryId) throw new Error('أحد قيدي التحويل معكوس بالفعل؛ راجع دفتر اليومية قبل المتابعة')
-          const firstId = nextId(state.journal)
+          const firstId = nextId(state.journal, state.idFloors?.journal ?? 0)
           const secondId = firstId + 1
           const now = localIsoTimestamp()
           const makeReversal = (original: JournalEntry, id: number): JournalEntry => ({
@@ -12637,7 +13564,7 @@ export const useRawDataStore = create<DataState>()(
           resolvedEmployeeId = matches.length === 1 ? matches[0].id : null
         }
         const shift: Shift = {
-          id: nextId(state.shifts),
+          id: nextId(state.shifts, state.idFloors?.shifts ?? 0),
           openedAt: new Date().toISOString(),
           openedBy,
           openedByUserId: resolvedUserId,
@@ -12964,7 +13891,7 @@ export const useRawDataStore = create<DataState>()(
         const oldEntry = state.journal.find((e) => e.id === sale.journalEntryId)
         if (!oldEntry) throw new Error('قيد الفاتورة الأصلي غير موجود — الدفتر تالف')
         if (oldEntry.reversedByEntryId) throw new Error('قيد الفاتورة معكوس بالفعل')
-        const reversalId = nextId(state.journal)
+        const reversalId = nextId(state.journal, state.idFloors?.journal ?? 0)
         const reversal: JournalEntry = {
           id: reversalId, entryNumber: reversalId, date: now.slice(0, 10),
           description: `عكس قيد ${sale.invoiceNumber} — تعديل الفاتورة${args.reason ? `: ${args.reason}` : ''}`,
@@ -13033,12 +13960,12 @@ export const useRawDataStore = create<DataState>()(
           ],
         }
         const editCustodyExpenseTxs: CustodyTx[] = internalExpenses.filter((expense) => expense.custodyFileId != null && expense.amountMinor > 0).map((expense, index) => ({
-          id: nextId(state.custodyTxs) + index, fileId: expense.custodyFileId!, type: 'expense', date: now.slice(0, 10),
+          id: nextId(state.custodyTxs, state.idFloors?.custodyTxs ?? 0) + index, fileId: expense.custodyFileId!, type: 'expense', date: now.slice(0, 10),
           amountMinor: expense.taxTreatment === 'exclusive' ? expense.amountMinor + Math.round(expense.amountMinor * expense.taxPercent / 100) : expense.amountMinor,
           excessMinor: 0, description: `[sale:${sale.id}] ${expense.label}`, treasury: null, projectId: expense.projectId ?? null, purchaseId: null, journalEntryId: newEntryId,
         }))
         const keptCustodyTxs = state.custodyTxs.filter(row => row.journalEntryId !== sale.journalEntryId)
-        let nextAdvanceId = nextId(state.employeeAdvances)
+        let nextAdvanceId = nextId(state.employeeAdvances, state.idFloors?.employeeAdvances ?? 0)
         const updatedAdvances = state.employeeAdvances.map(advance => {
           if (!oldStaffRecords.some(row => row.id === advance.id)) return advance
           const replacement = newStaff.find(row => row.employeeId === advance.employeeId)
@@ -13179,6 +14106,8 @@ export const useRawDataStore = create<DataState>()(
         // إصلاح (مراجعة المالك 2026-10-01): تُؤخذ من المحرر عند تعديل الكميات/النسب —
         // كانت تبقى ضريبة الأصل كما هي فلا يتبعها مستحق المورد ولا القيد
         const keptInputVat = args.inputVatMinor ?? inv.inputVatMinor ?? 0
+        // البند 6 (الفجوة 7): إعادة بناء القيد بضريبة مدخلات لمنشأة غير مؤهلة تُرفض كما تُرفض عند الإنشاء
+        assertInputTaxRecoverable({ ...useAppStore.getState().setup, taxNumber: useAppStore.getState().einvoice.taxNumber }, keptInputVat, `تعديل فاتورة الشراء${inv.supplierInvoiceNumber ? ` ${inv.supplierInvoiceNumber}` : ''}`)
         const periodExpenseTotal = periodExpenses.reduce((sum, expense) => sum + expense.amountMinor, 0)
         const editedSupplierDue = grandTotal + keptInputVat + periodExpenseTotal
         if (args.dueDate && args.paidMinor >= editedSupplierDue) throw new Error('الفاتورة مسددة بالكامل ولا تحتاج تاريخ استحقاق')
@@ -13217,7 +14146,7 @@ export const useRawDataStore = create<DataState>()(
         const oldEntry = state.journal.find((e) => e.id === inv.journalEntryId)
         if (!oldEntry) throw new Error('قيد الفاتورة الأصلي غير موجود')
         if (oldEntry.reversedByEntryId) throw new Error('قيد الفاتورة معكوس بالفعل')
-        const reversalId = nextId(state.journal)
+        const reversalId = nextId(state.journal, state.idFloors?.journal ?? 0)
         const reversal: JournalEntry = {
           id: reversalId, entryNumber: reversalId, date: now.slice(0, 10),
           description: `عكس قيد ${inv.invoiceNumber} — تعديل الفاتورة${args.reason ? `: ${args.reason}` : ''}`,
@@ -13253,7 +14182,7 @@ export const useRawDataStore = create<DataState>()(
           return withExactStockValue({ ...it, stockQty: f.qty, costMinor: f.costMinor, stockValueMinor: f.valueMinor })
         })
         // دفعات الصلاحية المفتوحة بهذه الفاتورة تُستبدل بكميات السطور الجديدة
-        let nextBatchId = nextId(state.batches)
+        let nextBatchId = nextId(state.batches, state.idFloors?.batches ?? 0)
         const keptBatches = state.batches.filter((b) => b.purchaseId !== inv.id)
         const newBatches: StockBatch[] = []
         args.lines.forEach((l, i) => {
@@ -13356,7 +14285,7 @@ export const useRawDataStore = create<DataState>()(
           resolvedBranchId = activeBranch.id
         }
         const user: AppUser = {
-          id: nextId(state.appUsers), nameAr, roleId: u.roleId, pinHash: u.pinHash, active: true,
+          id: nextId(state.appUsers, state.idFloors?.appUsers ?? 0), nameAr, roleId: u.roleId, pinHash: u.pinHash, active: true,
           employeeId: u.employeeId ?? null,
           ...(resolvedBranchId != null ? { branchId: resolvedBranchId } : {}),
           phone: sanitizeText(u.phone ?? '', 30), email: sanitizeText(u.email ?? '', 80),
@@ -13384,6 +14313,13 @@ export const useRawDataStore = create<DataState>()(
         const user = state.appUsers.find((u) => u.id === id)
         if (!user) throw new Error('المستخدم غير موجود')
         if (user.roleId === 'owner' && patch.roleId && patch.roleId !== 'owner') throw new Error('حساب المالك لا يُخفَّض دوره — محمي بنيوياً')
+        // حماية بنيوية (مراجعة ممنهجة): حساب المالك لا يُعدَّل إلا من المالك نفسه — كان مدير بدور مخصص
+        // يملك «المستخدمون والصلاحيات» يستطيع تغيير رقم المالك (pinHash) أو تعطيل حسابه (active=false)
+        // أو تقييد خزائنه، أي تجاوز سلم الصلاحيات من الأسفل. مثل removeAppUser وsetUserPermExceptions.
+        if (user.roleId === 'owner') {
+          const actor = state.appUsers.find((u) => u.id === state.currentUserId)
+          if (actor && actor.roleId !== 'owner') throw new Error('حساب المالك لا يُعدَّل إلا من المالك نفسه')
+        }
         assertAppUserInActiveBranch(state, user)
         const activeBranch = getEffectiveActiveBranch(state)
         if (activeBranch && patch.branchId !== undefined && patch.branchId !== activeBranch.id) throw new Error('لا يمكن نقل مستخدم إلى فرع آخر من هذا الفرع')
@@ -13614,8 +14550,16 @@ export const useRawDataStore = create<DataState>()(
       updateMyPreferences: (patch) => {
         /* تفضيلات المستخدم الحالي فقط — المفتاح خاص به فتفضيلات كل مستخدم
            منفصلة تماماً عن غيره (طلب المالك: فصل إعدادات كل مستخدم عن الآخر) */
-        const key = userPrefsKey(get().currentUserId)
-        set({ userPrefs: { ...get().userPrefs, [key]: { ...get().userPrefs[key], ...patch } } })
+        const state = get()
+        const key = userPrefsKey(state.currentUserId)
+        if (patch.signatureImageDataUrl !== undefined) {
+          if (state.loggedOut || (state.currentUserId != null && !state.appUsers.some(u => u.id === state.currentUserId && u.active))) throw new Error('سجل الدخول بحساب نشط لتغيير صورة توقيعك')
+          const signature = patch.signatureImageDataUrl
+          if (typeof signature !== 'string' || (signature !== '' && !validUserSignature(signature))) throw new Error('صورة التوقيع غير صالحة أو كبيرة جداً')
+        }
+        const updated = { ...state.userPrefs, [key]: { ...state.userPrefs[key], ...patch } }
+        const changedSignature = patch.signatureImageDataUrl !== undefined && patch.signatureImageDataUrl !== (state.userPrefs[key]?.signatureImageDataUrl ?? '')
+        set({ userPrefs: updated, ...(changedSignature ? { auditLog: appendAudit(state.auditLog, [{ at: new Date().toISOString(), user: activeUserName(state), kind: 'auth', title: patch.signatureImageDataUrl ? 'تحديث صورة توقيع المستخدم' : 'إزالة صورة توقيع المستخدم' }]) } : {}) })
       },
       updateMyProfile: (patch) => {
         const state = get()
@@ -13709,6 +14653,7 @@ export const useRawDataStore = create<DataState>()(
       logout: () => {
         const state = get()
         const activeUser = state.appUsers.find((u) => u.id === state.currentUserId)
+        clearSupervisorApprovals() // D-3: اعتمادات هذه الجلسة لا تُورَّث للجلسة التالية
         set({
           loggedOut: true,
           auditLog: appendAudit(state.auditLog, [{ at: new Date().toISOString(), user: activeUser?.nameAr ?? 'المالك', kind: 'auth', title: `تسجيل خروج «${activeUser?.nameAr ?? 'المالك'}»` }]),
@@ -13723,7 +14668,9 @@ export const useRawDataStore = create<DataState>()(
         // 1) رقم المالك الرئيسي يعتمد دائماً
         if (state.ownerPinHash && (await verifyPin(pin, state.ownerPinHash))) {
           set({ loginGuard: EMPTY_GUARD })
-          return { approvedBy: 'المالك' }
+          /* D-3: الاسم وحده لم يعد يُقبل من المخزن لغير جلسة المالك — يُسجَّل اعتماد حيّ
+             (الطالب + الصلاحية + 120 ثانية + استخدام واحد) يتحقق منه الغلاف المركزي. */
+          return { approvedBy: registerSupervisorApproval({ approvedBy: 'المالك', byUserId: null, requesterId: state.currentUserId ?? null, permId: permId ?? null }) }
         }
         // 2) رقم مستخدم نشط مؤهل من النطاق نفسه؛ لا يُقبل اعتماد مستخدم من فرع آخر.
         const scopedState = getBranchScopedDataState(state)
@@ -13734,7 +14681,7 @@ export const useRawDataStore = create<DataState>()(
           if (!isEligibleApprover(u, perms, permId)) continue
           if (await verifyPin(pin, u.pinHash)) {
             set({ loginGuard: EMPTY_GUARD })
-            return { approvedBy: u.nameAr }
+            return { approvedBy: registerSupervisorApproval({ approvedBy: u.nameAr, byUserId: u.id, requesterId: state.currentUserId ?? null, permId: permId ?? null }) }
           }
         }
         // رفض: يسجل محاولة فاشلة (قد يقفل مؤقتاً) + حدث تدقيق
@@ -13773,7 +14720,7 @@ export const useRawDataStore = create<DataState>()(
         const errors = validateResetRequest(state.pinResetRequests, userId, !!user)
         if (errors.length) throw new Error(errors.join(' — '))
         const req: PinResetRequest = {
-          id: nextId(state.pinResetRequests),
+          id: nextId(state.pinResetRequests, state.idFloors?.pinResetRequests ?? 0),
           userId,
           nameAr: user!.nameAr,
           requestedAt: new Date().toISOString(),
@@ -13817,7 +14764,7 @@ export const useRawDataStore = create<DataState>()(
         if (errors.length) throw new Error(errors.join(' — '))
         const activeUser = state.appUsers.find((u) => u.id === state.currentUserId)
         const issue: IssueReport = {
-          id: nextId(state.issues),
+          id: nextId(state.issues, state.idFloors?.issues ?? 0),
           title: sanitizeText(input.title, 120),
           details: sanitizeText(input.details, 2000),
           refKey: sanitizeText(input.refKey, 60),
@@ -13848,7 +14795,7 @@ export const useRawDataStore = create<DataState>()(
       addWarehouse: (nameAr) =>
         // AUDIT-007: أول مخزن يُنشأ يصير «الرئيسي» تلقائياً — وإلا بقي المخزون الحالي
         // خارج أي مخزن فتتعطل أوامر الإنتاج وأذون الصرف والفروع على البيانات القديمة.
-        set((s) => ({ warehouses: [...s.warehouses, { id: nextId(s.warehouses), nameAr, isMain: !s.warehouses.some((w) => w.isMain) }] })),
+        set((s) => ({ warehouses: [...s.warehouses, { id: nextId(s.warehouses, s.idFloors?.warehouses ?? 0), nameAr, isMain: !s.warehouses.some((w) => w.isMain) }] })),
 
       saveFinancialEntityProfile: (input, expectedBasis, reason) => {
         const state = get(), profiles = state.financialEntityProfiles ?? []
@@ -13983,6 +14930,66 @@ export const useRawDataStore = create<DataState>()(
         syncAppBranchContext(get())
       },
 
+      previewBranchWipe: (id) => {
+        const state = get()
+        assertCanManageBranches(state)
+        const branch = state.branches.find((b) => b.id === id)
+        if (!branch) throw new Error('الفرع غير موجود')
+        return computeBranchWipe({ snapshot: state as unknown as Record<string, unknown>, branchId: id, branchNameAr: branch.nameAr, branch, keys: BRANCH_STAMP_ID_KEYS, fiscalYears: fiscalYearsForBranch(useAppStore.getState().fiscalYears, id, branch.isMain), dateInClosedYear })
+      },
+      wipeBranchData: async (id, args) => {
+        const initial = get()
+        assertCanManageBranches(initial)
+        clearSupervisorApprovals() // D-3: اعتمادات معلّقة على بيانات تُصفَّر لا معنى لها
+        const ownerHash = initial.ownerPinHash
+        if (!ownerHash) throw new Error('يجب تعيين الرقم السري للمالك في الصلاحيات قبل تصفير فرع')
+        if (typeof args?.ownerPin !== 'string' || !args.ownerPin) throw new Error('أدخل الرقم السري للمالك قبل التصفير')
+        if (!args.reason || !args.reason.trim()) throw new Error('اكتب سبب التصفير — يُسجَّل في سجل التدقيق ولا يُحذف')
+        const nowIso = localIsoTimestamp()
+        const branch = initial.branches.find((b) => b.id === id)
+        if (!branch) throw new Error('الفرع غير موجود')
+        const before = get().previewBranchWipe(id)
+        if (before.blockers.length) throw new Error(before.blockers.join(' — '))
+        if (before.totalRows !== args.expectedTotalRows) throw new Error(`تغيّرت بيانات الفرع منذ المعاينة (${before.totalRows} سجلًا الآن) — أعد المعاينة ثم أكّد`)
+        const locked = lockoutMinutesLeft(initial.loginGuard, nowIso)
+        if (locked > 0) throw new Error(`محاولات كثيرة خاطئة — الاعتماد مقفول ${locked} دقيقة`)
+        const ownerHashAtStart = initial.ownerPinHash, userAtStart = initial.currentUserId
+        const ok = await verifyPin(args.ownerPin, ownerHash)
+        const state = get()
+        if (state.ownerPinHash !== ownerHashAtStart || state.currentUserId !== userAtStart || state.branches.find((b) => b.id === id)?.nameAr !== branch.nameAr) throw new Error('تغيّرت الصلاحيات أو الفروع أثناء التأكيد — أعد المحاولة')
+        if (lockoutMinutesLeft(state.loginGuard, localIsoTimestamp()) > 0) throw new Error('الاعتماد مقفول مؤقتاً بعد محاولات خاطئة')
+        if (!ok) {
+          const guard = registerFailure(state.loginGuard, localIsoTimestamp())
+          set({ loginGuard: guard, auditLog: appendAudit(state.auditLog, [{ at: new Date().toISOString(), user: activeUserName(state), kind: 'auth', title: `محاولة تصفير بيانات فرع «${branch.nameAr}» برقم مالك غير صحيح` }]) })
+          throw new Error('الرقم السري للمالك غير صحيح')
+        }
+        // المعاينة تُعاد على الحالة اللحظية بعد التحقق (لا تُثق بلقطة قديمة)
+        const fresh = get().previewBranchWipe(id)
+        if (fresh.blockers.length) throw new Error(fresh.blockers.join(' — '))
+        if (fresh.totalRows !== args.expectedTotalRows) throw new Error(`تغيّرت بيانات الفرع أثناء التأكيد (${fresh.totalRows} سجلًا الآن) — أعد المعاينة ثم أكّد`)
+        const at = new Date().toISOString(), by = activeUserName(get()) // ختم التدقيق UTC (بوابة اتساق الساعة)
+        // نسخة احتياطية تلقائية من الحالة الحية قبل أي حذف (وعد المالك) — تعذّرها يمنع التصفير
+        const app = useAppStore.getState()
+        let backupId: string
+        try {
+          const backup = await createPreWipeBackup({ appState: app, storeState: get(), appDataVersion: DATA_VERSION, shopName: app.setup.shopName, branchId: id, branchNameAr: branch.nameAr, totalRows: fresh.totalRows, now: at })
+          backupId = backup.id
+        } catch (e) { throw new Error(`تعذّر حفظ النسخة الاحتياطية قبل التصفير — لم يُمسَّ شيء: ${(e as Error).message}`) }
+        const record: BranchWipeRecord = { id: nextId(get().branchWipeRecords, get().idFloors?.branchWipeRecords ?? 0), branchId: id, branchNameAr: branch.nameAr, reason: args.reason.trim(), preWipeBackupId: backupId, at, by, totalRows: fresh.totalRows, counts: Object.fromEntries(fresh.rows.map((r) => [r.key, r.count])), idFloors: {} }
+        const { patch, idFloors } = applyBranchWipe({ snapshot: get() as unknown as Record<string, unknown>, preview: fresh, branchId: id, branch, keys: BRANCH_STAMP_ID_KEYS, record })
+        // إذن حارس الدفتر: القيود المختومة بهذا الفرع وحدها تُحذف في هذه الحركة — لا يمسّ قيدًا من فرع آخر
+        const wipedEntryIds = new Set(get().journal.filter((row) => isBranchWipeRow(row, id, branch)).map((row) => row.id))
+        branchWipeAuthorization = { branchId: id, entryIds: wipedEntryIds }
+        try {
+          set({
+            ...(patch as Partial<DataState>),
+            idFloors,
+            loginGuard: EMPTY_GUARD,
+            auditLog: appendAudit(get().auditLog, [{ at, user: by, kind: 'ops', title: `تصفير بيانات فرع «${branch.nameAr}» بموافقة المالك — ${fresh.totalRows} سجلًا — نسخة احتياطية سابقة محفوظة — ${args.reason.trim()}` }]),
+          } as Partial<DataState>)
+        } finally { branchWipeAuthorization = null }
+        return { ...get().branchWipeRecords.at(-1)! }
+      },
       setActiveBranchId: (id) => {
         const state = get()
         const activeUser = state.appUsers.find((user) => user.id === state.currentUserId)
@@ -14053,7 +15060,9 @@ export const useRawDataStore = create<DataState>()(
         set({ paymentTerminalTransactions: [...state.paymentTerminalTransactions, transaction] })
       },
       recordPaymentTerminalSettlement: (input) => {
-        const state = get(); const terminal = getBranchScopedDataState(state).paymentTerminals.find((row) => row.id === input.terminalId)
+        const state = get()
+        assertDocumentPostingDate(state, String(input.settledAt).slice(0, 10), 'تسوية المحطة الطرفية')
+        const terminal = getBranchScopedDataState(state).paymentTerminals.find((row) => row.id === input.terminalId)
         if (!terminal) throw new Error('ماكينة الدفع غير موجودة في هذا الفرع')
         if (state.paymentTerminalSettlements.some((row) => row.id === input.id)) throw new Error('التسوية مسجلة مسبقاً')
         const linkErrors = validateSettlementTransactions(input.transactionIds); if (linkErrors.length) throw new Error(linkErrors.join(' — '))
@@ -14086,7 +15095,7 @@ export const useRawDataStore = create<DataState>()(
           ...(calculated.differenceMinor > 0 ? [{ accountCode: '5112', debit: 0, credit: calculated.differenceMinor, note: 'زيادة تسوية ماكينة' }] : []),
         ]
         assertBalanced(lines)
-        const journalEntryId = nextId(state.journal); const actor = activeUser?.nameAr ?? 'المالك'
+        const journalEntryId = nextId(state.journal, state.idFloors?.journal ?? 0); const actor = activeUser?.nameAr ?? 'المالك'
         const entry: JournalEntry = { id: journalEntryId, entryNumber: journalEntryId, date: input.settledAt, description: `تسوية ماكينة ${terminal.nameAr}`, sourceType: 'manual', sourceId: null, lines, createdBy: actor, createdAt: input.settledAt, reversedByEntryId: null, reversesEntryId: null }
         set({ journal: [...state.journal, entry], paymentTerminalSettlements: [...state.paymentTerminalSettlements, { ...input, differenceMinor: calculated.differenceMinor, journalEntryId }] })
       },
@@ -14147,7 +15156,7 @@ export const useRawDataStore = create<DataState>()(
         if (getBranchScopedDataState(get()).customers.some((x) => x.nameAr.trim() === nameAr)) throw new Error(`يوجد عميل مسجل بنفس الاسم «${nameAr}» — استخدمه أو ميّز الاسم`)
         set((s) => {
           const reserved = referencedCustomerIds(s)
-          let id = nextId(s.customers)
+          let id = nextId(s.customers, s.idFloors?.customers ?? 0)
           while (Number.isSafeInteger(id) && reserved.has(id)) id++
           if (!Number.isSafeInteger(id)) throw new Error('تعذر إنشاء رقم عميل فريد — راجع السجلات التاريخية')
           return { customers: [...s.customers, { ...c, nameAr, id }] }
@@ -14199,7 +15208,7 @@ export const useRawDataStore = create<DataState>()(
         const nameAr = sup.nameAr.trim()
         if (!nameAr) throw new Error('اسم المورد مطلوب')
         if (getBranchScopedDataState(get()).suppliers.some((x) => x.nameAr.trim() === nameAr)) throw new Error(`يوجد مورد مسجل بنفس الاسم «${nameAr}» — استخدمه أو ميّز الاسم`)
-        set((s) => ({ suppliers: [...s.suppliers, { ...sup, nameAr, id: nextId(s.suppliers) }] }))
+        set((s) => ({ suppliers: [...s.suppliers, { ...sup, nameAr, id: nextId(s.suppliers, s.idFloors?.suppliers ?? 0) }] }))
       },
       updateSupplier: (id, patch) => {
         if (patch.nameAr !== undefined) {
@@ -14240,7 +15249,7 @@ export const useRawDataStore = create<DataState>()(
         /* تحصين: أي حقل مبلغ ناقص يصير صفراً بدل NaN يكسر شاشة الموظفين لاحقاً */
         const money = (value: unknown) => (Number.isFinite(value) ? Math.round(value as number) : 0)
         set((s) => ({ employees: [...s.employees, {
-          ...e, roleId: e.roleId ?? null, nameAr, id: nextId(s.employees),
+          ...e, roleId: e.roleId ?? null, nameAr, id: nextId(s.employees, s.idFloors?.employees ?? 0),
           baseSalaryMinor: money(e.baseSalaryMinor),
           allowancesMinor: money((e as { allowancesMinor?: number }).allowancesMinor),
           deductionsMinor: money((e as { deductionsMinor?: number }).deductionsMinor),
@@ -14449,7 +15458,7 @@ export const useRawDataStore = create<DataState>()(
         const entryLines = buildPayrollEntry(totals.netMinor, args.payMode, payAccount, label, advancesRecovered, excessPaid, commissionsPaid, driverDuesPaid)
 
         const runId = nextPayrollSourceId(state)
-        const entryId = nextId(state.journal)
+        const entryId = nextId(state.journal, state.idFloors?.journal ?? 0)
         const now = localIsoTimestamp()
         const runNumber = `SAL-${String(runId).padStart(4, '0')}`
 
@@ -14542,7 +15551,7 @@ export const useRawDataStore = create<DataState>()(
         let custodyTxs = state.custodyTxs
         if (payCustodyFile && totalOut > 0) {
           custodyTxs = [...custodyTxs, {
-            id: nextId(custodyTxs), fileId: payCustodyFile.id, type: 'expense' as const,
+            id: nextId(custodyTxs, state.idFloors?.custodyTxs ?? 0), fileId: payCustodyFile.id, type: 'expense' as const,
             date: now.slice(0, 10), amountMinor: totalOut, excessMinor: 0,
             description: `صرف مسير رواتب ${runNumber} — ${label}`,
             treasury: null, projectId: null, purchaseId: null, journalEntryId: entryId,
@@ -14587,7 +15596,7 @@ export const useRawDataStore = create<DataState>()(
         if (!args.reason.trim()) throw new Error('سبب الخصم مطلوب — غياب، تأخير، جزاء…')
         const date = employeeDeductionDocumentDate(state, args.employeeId, args.date)
         if (state.employeeDeductions.filter(d => d.employeeId === args.employeeId).length !== scoped.employeeDeductions.filter(d => d.employeeId === args.employeeId).length) throw new Error('الجزاءات موزعة على فروع مختلفة — راجع التخصيص قبل التسجيل')
-        const id = nextId(state.employeeDeductions)
+        const id = nextId(state.employeeDeductions, state.idFloors?.employeeDeductions ?? 0)
         const ded: EmployeeDeduction = {
           id, dedNumber: `DED-${String(id).padStart(4, '0')}`, employeeId: args.employeeId,
           date, createdAt: localIsoTimestamp(), ...(args.date !== undefined ? { dateSelected: true } : {}), amountMinor: args.amountMinor, recoveredMinor: 0,
@@ -14649,9 +15658,9 @@ export const useRawDataStore = create<DataState>()(
           .filter((a) => a.employeeId === args.employeeId)
           .reduce((s2, a) => s2 + (a.amountMinor - a.recoveredMinor), 0)
         if (args.amountMinor > remaining) throw new Error(`المبلغ أكبر من متبقي سلف الموظف (${remaining})`)
-        const id = nextId(state.advanceRepayments)
+        const id = nextId(state.advanceRepayments, state.idFloors?.advanceRepayments ?? 0)
         const repayNumber = `ADR-${String(id).padStart(4, '0')}`
-        const entryId = nextId(state.journal)
+        const entryId = nextId(state.journal, state.idFloors?.journal ?? 0)
         const now = localIsoTimestamp()
         const entry: JournalEntry = {
           id: entryId, entryNumber: entryId, date: documentDate,
@@ -14724,7 +15733,7 @@ export const useRawDataStore = create<DataState>()(
         const mechanism = closingMechanismIds(closingBasis)
         const result = buildYearClosingLines(closingBasis.filter((e) => !mechanism.has(e.id)), fy)
         if (result.lines.length === 0) throw new Error('لا حركة إيرادات أو مصروفات في هذه السنة — لا شيء يُقفل')
-        const entryId = nextId(state.journal)
+        const entryId = nextId(state.journal, state.idFloors?.journal ?? 0)
         const now = localIsoTimestamp()
         const entry: JournalEntry = {
           id: entryId, entryNumber: entryId,
@@ -14790,7 +15799,7 @@ export const useRawDataStore = create<DataState>()(
         if (fy.branchId == null && fiscalBranchId != null) useAppStore.getState().bindLegacyFiscalYearsToMain(fiscalBranchId)
         // قيد عاكس لقيد الإقفال: يعيد أرصدة الإيرادات والمصروفات وأثر الأرباح المرحلة،
         // بتاريخ آخر يوم بالسنة المعاد فتحها (يلغي أثر التصفير داخل فترته نفسها)
-        const entryId = nextId(state.journal)
+        const entryId = nextId(state.journal, state.idFloors?.journal ?? 0)
         const entry: JournalEntry = {
           id: entryId, entryNumber: entryId,
           ...(fiscalBranchId != null ? { branchId: fiscalBranchId } : {}),
@@ -14929,7 +15938,7 @@ export const useRawDataStore = create<DataState>()(
         const errors = validateRedeem({ requestedPoints: points, customerPoints: cust.loyaltyPoints ?? 0, settings: loyalty })
         if (errors.length) throw new Error(errors.join(' — '))
         const valueMinor = redeemValue(points, loyalty)
-        const entryId = nextId(state.journal)
+        const entryId = nextId(state.journal, state.idFloors?.journal ?? 0)
         const now = localIsoTimestamp()
         const entry: JournalEntry = {
           id: entryId, entryNumber: entryId, date: now.slice(0, 10),
@@ -14941,7 +15950,7 @@ export const useRawDataStore = create<DataState>()(
         set({
           journal: [...state.journal, entry],
           customers: state.customers.map((c) => (c.id === customerId ? { ...c, loyaltyPoints: (c.loyaltyPoints ?? 0) - points } : c)),
-          loyaltyRedemptions: [...state.loyaltyRedemptions, { id: nextId(state.loyaltyRedemptions), date: now.slice(0, 10), customerId, points, valueMinor, journalEntryId: entryId }],
+          loyaltyRedemptions: [...state.loyaltyRedemptions, { id: nextId(state.loyaltyRedemptions, state.idFloors?.loyaltyRedemptions ?? 0), date: now.slice(0, 10), customerId, points, valueMinor, journalEntryId: entryId }],
           auditLog: appendAudit(state.auditLog, [{ at: now, user: activeUserName(state), kind: 'ops', title: `استبدال ${points} نقطة ولاء لـ«${cust.nameAr}» بقيمة ${valueMinor}` }]),
         })
         return { valueMinor, journalEntryId: entryId }
@@ -15028,11 +16037,13 @@ export const useRawDataStore = create<DataState>()(
                 debitMinor: pay.amountMinor, creditMinor: 0,
               })),
             ]),
-            // قيود يدوية تحمل هذا المورد على 2101 (AUDIT-011)
+            // قيود يدوية تحمل هذا المورد على 2101 (AUDIT-011)، وتسويات مصروفات الشراء التي تخفض دينه
             ...state.journal.flatMap((entry) => entry.lines
               .filter((line) => line.partyKind === 'supplier' && line.partyId === supplierId && line.accountCode === '2101')
               .map((line) => ({
-                docLabel: `قيد يدوي #${entry.entryNumber}${line.note ? ` — ${line.note}` : ''}`, date: entry.date,
+                docLabel: entry.sourceType === 'purchase_expense_reversal'
+                  ? `تسوية مصروف شراء ${state.purchaseExpenseReversals?.find((row) => row.id === entry.sourceId)?.number ?? `#${entry.sourceId}`}${line.note ? ` — ${line.note}` : ''}`
+                  : `قيد يدوي #${entry.entryNumber}${line.note ? ` — ${line.note}` : ''}`, date: entry.date,
                 debitMinor: line.debit, creditMinor: line.credit,
               }))),
             // AUDIT-014: الأصول الثابتة المشتراة آجلاً تُحمّل 2101 — فيجب أن يراها كشف المورد،
@@ -15089,7 +16100,7 @@ export const useRawDataStore = create<DataState>()(
           intervalMonths: args.intervalMonths,
           firstDueDate: args.firstDueDate,
         })
-        const planId = nextId(state.installmentPlans)
+        const planId = nextId(state.installmentPlans, state.idFloors?.installmentPlans ?? 0)
         const now = localIsoTimestamp()
         const planNumber = `INS-${String(planId).padStart(4, '0')}`
         const customerName = state.customers.find((c) => c.id === args.customerId)?.nameAr ?? ''
@@ -15123,7 +16134,7 @@ export const useRawDataStore = create<DataState>()(
         let downPaymentEntryId: number | null = null
         const journal = [...state.journal]
         if (interestMinor > 0) {
-          const entryId = nextId(journal)
+          const entryId = nextId(journal, state.idFloors?.journal ?? 0)
           journal.push({
             id: entryId,
             entryNumber: entryId,
@@ -15143,7 +16154,7 @@ export const useRawDataStore = create<DataState>()(
           interestEntryId = entryId
         }
         if (args.downPaymentMinor > 0) {
-          const entryId = nextId(journal)
+          const entryId = nextId(journal, state.idFloors?.journal ?? 0)
           const entryLines = buildReceiptVoucherEntry(args.treasury, '1104', args.downPaymentMinor, `مقدم خطة أقساط ${planNumber}`)
           journal.push({
             id: entryId,
@@ -15192,7 +16203,7 @@ export const useRawDataStore = create<DataState>()(
         // 1) توزيع الدفعة على الأقساط الأقدم أولاً (نواة خالصة)
         const { items } = applyPayment(plan.items, amountMinor, now)
         // 2) قيد التحصيل المتوازن: خزينة ← عملاء
-        const entryId = nextId(state.journal)
+        const entryId = nextId(state.journal, state.idFloors?.journal ?? 0)
         const entryLines = buildReceiptVoucherEntry(treasury, '1104', amountMinor, `سداد قسط ${plan.planNumber}`)
         const customerName = state.customers.find((c) => c.id === plan.customerId)?.nameAr ?? ''
         const entry: JournalEntry = {
@@ -15227,7 +16238,7 @@ export const useRawDataStore = create<DataState>()(
         return updated
       },
 
-      addVehicle: (v) => set((s) => ({ vehicles: [...s.vehicles, { ...v, id: nextId(s.vehicles) }] })),
+      addVehicle: (v) => set((s) => ({ vehicles: [...s.vehicles, { ...v, id: nextId(s.vehicles, s.idFloors?.vehicles ?? 0) }] })),
       updateVehicle: (id, patch) =>
         set((s) => ({ vehicles: s.vehicles.map((x) => (x.id === id ? { ...x, ...patch } : x)) })),
       removeVehicle: (id) => {
@@ -15272,8 +16283,8 @@ export const useRawDataStore = create<DataState>()(
 
         // 2) الإجماليات والقيد بالنواة الخالصة
         const totals = totalsProbe
-        const tripId = nextId(state.trips)
-        const entryId = nextId(state.journal)
+        const tripId = nextId(state.trips, state.idFloors?.trips ?? 0)
+        const entryId = nextId(state.journal, state.idFloors?.journal ?? 0)
         const now = localIsoTimestamp()
         const tripNumber = `TR-${String(tripId).padStart(4, '0')}`
         const entryLines = buildTripEntry(totals, args.input.payment, tripNumber, args.treasury ?? '1101', args.paidMinor)
@@ -15353,7 +16364,7 @@ export const useRawDataStore = create<DataState>()(
           }
           newJournal = [...newJournal, commEntry]
           newDues = [...newDues, {
-            id: nextId(state.driverDues), driverId: args.driverId, tripId: trip.id,
+            id: nextId(state.driverDues, state.idFloors?.driverDues ?? 0), driverId: args.driverId, tripId: trip.id,
             date: now.slice(0, 10), amountMinor: commission, settled: false, settlementEntryId: null, entryId: commEntryId,
           }]
         }
@@ -15361,7 +16372,7 @@ export const useRawDataStore = create<DataState>()(
         let newCustodyTxs = state.custodyTxs
         if (custodyTotal > 0 && custodyFile) {
           newCustodyTxs = [...newCustodyTxs, {
-            id: nextId(state.custodyTxs), fileId: custodyFile.id, type: 'expense' as const,
+            id: nextId(state.custodyTxs, state.idFloors?.custodyTxs ?? 0), fileId: custodyFile.id, type: 'expense' as const,
             date: now.slice(0, 10), amountMinor: custodyTotal, excessMinor: 0,
             description: `مصاريف نقلة ${tripNumber}`, treasury: null, projectId: null, purchaseId: null,
             journalEntryId: entryId,
@@ -15413,7 +16424,7 @@ export const useRawDataStore = create<DataState>()(
         // 1) عكس القيد القديم للنقلة
         const oldEntry = nextJournal.find((e) => e.id === existing.journalEntryId)
         if (oldEntry && !oldEntry.reversedByEntryId) {
-          const revId = nextId(nextJournal)
+          const revId = nextId(nextJournal, state.idFloors?.journal ?? 0)
           const revEntry: JournalEntry = {
             id: revId,
             entryNumber: revId,
@@ -15430,7 +16441,7 @@ export const useRawDataStore = create<DataState>()(
           nextJournal = nextJournal.map((e) => (e.id === oldEntry.id ? { ...e, reversedByEntryId: revId } : e)).concat(revEntry)
         }
         // 2) القيد الجديد للنقلة
-        const newEntryId = nextId(nextJournal)
+        const newEntryId = nextId(nextJournal, state.idFloors?.journal ?? 0)
         const entryLines = buildTripEntry(totalsProbe, args.input.payment, existing.tripNumber, args.treasury ?? '1101', args.paidMinor)
         const normalizedLines = args.input.lines && args.input.lines.length > 0
           ? args.input.lines.map((l) => ({
@@ -15530,7 +16541,7 @@ export const useRawDataStore = create<DataState>()(
           if (oldDueRow) {
             const oldCommEntry = nextJournal.find((e) => e.id === oldDueRow.entryId)
             if (oldCommEntry && !oldCommEntry.reversedByEntryId) {
-              const revCommId = nextId(nextJournal)
+              const revCommId = nextId(nextJournal, state.idFloors?.journal ?? 0)
               nextJournal = nextJournal.map((e) => (e.id === oldCommEntry.id ? { ...e, reversedByEntryId: revCommId } : e)).concat({
                 id: revCommId, entryNumber: revCommId, date: now.slice(0, 10),
                 description: `عكس عمولة سائق لتعديل النقلة ${existing.tripNumber}`,
@@ -15544,7 +16555,7 @@ export const useRawDataStore = create<DataState>()(
           if (commission > 0) {
             if (args.driverId == null) throw new Error('عمولة السائق تتطلب اختيار سائق')
             const driver = state.employees.find((e) => e.id === args.driverId)
-            const commEntryId = nextId(nextJournal)
+            const commEntryId = nextId(nextJournal, state.idFloors?.journal ?? 0)
             const commLines = buildDriverCommissionEntry(commission, driver?.nameAr ?? 'سائق', existing.tripNumber)
             nextJournal.push({
               id: commEntryId, entryNumber: commEntryId, date: now.slice(0, 10),
@@ -15591,8 +16602,8 @@ export const useRawDataStore = create<DataState>()(
           guardCreditLimit(get(), trip.customerId, amountMinor)
         }
         const treasury = args.treasury ?? '1101'
-        const expId = nextId(state.tripExpenses)
-        const entryId = nextId(state.journal)
+        const expId = nextId(state.tripExpenses, state.idFloors?.tripExpenses ?? 0)
+        const entryId = nextId(state.journal, state.idFloors?.journal ?? 0)
         const now = localIsoTimestamp()
         const expenseNumber = `TRE-${String(expId).padStart(4, '0')}`
         const lines = buildStandaloneTripExpenseEntry({
@@ -15639,7 +16650,7 @@ export const useRawDataStore = create<DataState>()(
         let nextCustodyTxs = state.custodyTxs
         if (args.paymentSource === 'custody' && custodyFile) {
           nextCustodyTxs = [...state.custodyTxs, {
-            id: nextId(state.custodyTxs),
+            id: nextId(state.custodyTxs, state.idFloors?.custodyTxs ?? 0),
             fileId: custodyFile.id,
             type: 'expense' as const,
             date: now.slice(0, 10),
@@ -15681,7 +16692,7 @@ export const useRawDataStore = create<DataState>()(
         })
         const nextVehicleCostEntries = args.bearer === 'company' && trip.vehicleId != null
           ? [...state.vehicleCostEntries, {
-              id: nextId(state.vehicleCostEntries),
+              id: nextId(state.vehicleCostEntries, state.idFloors?.vehicleCostEntries ?? 0),
               vehicleId: trip.vehicleId,
               date: now.slice(0, 10),
               kind: 'cost' as const,
@@ -15704,22 +16715,24 @@ export const useRawDataStore = create<DataState>()(
         })
         return record
       },
-      reverseTripExpense: (expenseId) => {
+      reverseTripExpense: (expenseId, reason) => {
         const state = get()
         const exp = state.tripExpenses.find((x) => x.id === expenseId)
         if (!exp) throw new Error('مصروف النقلة غير موجود')
         // المسار الحالي يحذف حركة العهدة ولا يحتفظ بأصلها وعكسها، وقد يمس ملفاً مسوّى.
         if (exp.paymentSource === 'custody' || exp.custodyFileId != null || state.custodyTxs.some(row => row.journalEntryId === exp.journalEntryId)) throw new Error('عكس مصروف نقلة مرتبط بعهدة غير مدعوم بأدلة كافية — راجعه بمستند تصحيح مستقل')
         if (exp.reversedByEntryId) throw new Error('مصروف النقلة معكوس بالفعل')
+        // سبب العكس إلزامي (كان بنقرة واحدة بلا أثر سبب) — مثل عكس القيد اليدوي والسند وتحويل العملة
+        if (typeof reason !== 'string' || !reason.trim()) throw new Error('سبب العكس إلزامي — اكتب سبباً واضحاً للمراجعة')
         const oldEntry = state.journal.find((e) => e.id === exp.journalEntryId)
         if (!oldEntry) throw new Error('قيد المصروف غير موجود')
-        const revId = nextId(state.journal)
+        const revId = nextId(state.journal, state.idFloors?.journal ?? 0)
         const now = localIsoTimestamp()
         const revEntry: JournalEntry = {
           id: revId,
           entryNumber: revId,
           date: now.slice(0, 10),
-          description: `عكس مصروف نقلة ${exp.expenseNumber} — ${exp.nameAr} (${exp.tripNumber})`,
+          description: `عكس مصروف نقلة ${exp.expenseNumber} — ${exp.nameAr} (${exp.tripNumber}) — السبب: ${reason.trim()}`,
           sourceType: 'reversal',
           sourceId: oldEntry.id,
           lines: buildReversalLines(oldEntry.lines),
@@ -15784,7 +16797,7 @@ export const useRawDataStore = create<DataState>()(
         const total = unsettled.reduce((s2, d) => s2 + d.amountMinor, 0)
         const lines = buildDriverSettlementEntry(total, driver.nameAr, treasury) // يرمي لو صفر
         const now = localIsoTimestamp()
-        const entryId = nextId(state.journal)
+        const entryId = nextId(state.journal, state.idFloors?.journal ?? 0)
         const entry: JournalEntry = {
           id: entryId, entryNumber: entryId, date: now.slice(0, 10),
           description: `تسوية مستحقات السائق ${driver.nameAr} (${unsettled.length} رحلة)`,
@@ -15820,8 +16833,9 @@ export const useRawDataStore = create<DataState>()(
         if (!state.treasuries.some((t) => t.code === treasury)) throw new Error('الخزينة/البنك غير موجود — أضفه من «الخزينة والبنوك» أولاً')
         const now = localIsoTimestamp()
         const date = args.date ?? now.slice(0, 10)
-        const entryId = nextId(state.journal)
-        const costId = nextId(state.vehicleCostEntries)
+        assertDocumentPostingDate(state, date, 'مصروف المركبة')
+        const entryId = nextId(state.journal, state.idFloors?.journal ?? 0)
+        const costId = nextId(state.vehicleCostEntries, state.idFloors?.vehicleCostEntries ?? 0)
         const partNote = part ? ` — قطعة غيار: ${part.nameAr} × ${partQty}` : ''
         const entry: JournalEntry = {
           id: entryId, entryNumber: entryId, date,
@@ -15851,7 +16865,7 @@ export const useRawDataStore = create<DataState>()(
         if (!p.nameAr.trim()) throw new Error('اسم القطعة مطلوب')
         if (!(p.qty >= 0)) throw new Error('الرصيد لا يكون سالباً')
         if (!(p.unitCostMinor >= 0)) throw new Error('تكلفة الوحدة لا تكون سالبة')
-        const part: VehiclePart = { ...p, nameAr: p.nameAr.trim(), id: nextId(state.vehicleParts) }
+        const part: VehiclePart = { ...p, nameAr: p.nameAr.trim(), id: nextId(state.vehicleParts, state.idFloors?.vehicleParts ?? 0) }
         set({ vehicleParts: [...state.vehicleParts, part] })
         return part
       },
@@ -15877,7 +16891,7 @@ export const useRawDataStore = create<DataState>()(
         const errors = validateProvider(args.nameAr, args.coveragePercent, state.insuranceProviders)
         if (errors.length) throw new Error(errors.join('، '))
         const provider: InsuranceProvider = {
-          id: nextId(state.insuranceProviders), nameAr: args.nameAr.trim(),
+          id: nextId(state.insuranceProviders, state.idFloors?.insuranceProviders ?? 0), nameAr: args.nameAr.trim(),
           coveragePercent: args.coveragePercent, phone: args.phone ?? '', notes: args.notes ?? '', isActive: true,
         }
         set({ insuranceProviders: [...state.insuranceProviders, provider] })
@@ -15988,8 +17002,8 @@ export const useRawDataStore = create<DataState>()(
           treasury: args.treasury ?? '1101', providerName: provider.nameAr,
         })
         const now = localIsoTimestamp()
-        const entryId = nextId(state.journal)
-        const claimId = nextId(state.insuranceClaims)
+        const entryId = nextId(state.journal, state.idFloors?.journal ?? 0)
+        const claimId = nextId(state.insuranceClaims, state.idFloors?.insuranceClaims ?? 0)
         const shift = insuredShiftStamp(state, args.treasury ?? '1101')
         const entry: JournalEntry = {
           id: entryId, entryNumber: entryId, date: now.slice(0, 10),
@@ -16062,7 +17076,7 @@ export const useRawDataStore = create<DataState>()(
           const qty = claim.expiryBatches.filter(batch => batch.itemId === line.itemId).reduce((sum, batch) => sum + batch.qty, 0)
           if ((qty > 0 || state.items.find(item => item.id === line.itemId)?.trackExpiry) && Math.abs(qty - line.qty) > 1e-9) throw new Error('توزيع دفعات صلاحية البيع غير مكتمل — يلزم المراجعة')
         }
-        const now = localIsoTimestamp(), date = now.slice(0, 10), id = nextId(state.journal)
+        const now = localIsoTimestamp(), date = now.slice(0, 10), id = nextId(state.journal, state.idFloors?.journal ?? 0)
         const lines = settledInsuredSaleRefundLines(original, claim, args.treasury)
         const shift = insuredShiftStamp(state, args.treasury)
         const entry: JournalEntry = { id, entryNumber: id, date, insuredShift: shift, description: `رد كامل بيع مؤمّن #${claim.id} — ${args.reason.trim()}`, sourceType: 'insured_sale_return', sourceId: claim.id, lines, createdBy: activeUserName(state), createdAt: now, reversedByEntryId: null, reversesEntryId: null }
@@ -16118,7 +17132,7 @@ export const useRawDataStore = create<DataState>()(
         const qty = Math.round((item.stockQty + args.qty) * 1000) / 1000
         const value = (item.stockValueMinor ?? Math.round(item.stockQty * item.costMinor)) + amounts.cost
         if (!Number.isSafeInteger(value) || value < 0) throw new Error('قيمة المخزون غير صالحة')
-        const now = localIsoTimestamp(), date = now.slice(0, 10), id = nextId(state.journal)
+        const now = localIsoTimestamp(), date = now.slice(0, 10), id = nextId(state.journal, state.idFloors?.journal ?? 0)
         const lines = insuredPartialReturnLines(claim, original, previousQty, args.qty, args.treasury)
         const shift = insuredShiftStamp(state, args.treasury)
         const entry: JournalEntry = { id, entryNumber: id, date, insuredShift: shift, description: `رد جزئي بيع مؤمّن #${claim.id} — ${args.reason.trim()}`, sourceType: 'insured_sale_return', sourceId: claim.id, lines, createdBy: activeUserName(state), createdAt: now, reversedByEntryId: null, reversesEntryId: null }
@@ -16145,7 +17159,7 @@ export const useRawDataStore = create<DataState>()(
         assertTreasuryForPosting(state, args.treasury ?? '1101', 'receipt', patientShareMinor)
         const shift = insuredShiftStamp(state, args.treasury ?? '1101')
         const now = localIsoTimestamp()
-        const orderId = nextId(state.labOrders)
+        const orderId = nextId(state.labOrders, state.idFloors?.labOrders ?? 0)
         const orderNumber = `LAB-${String(orderId).padStart(4, '0')}`
         const entryLines = buildInsuredEntry({
           patientShareMinor, providerShareMinor, revenueMinor: totals.netMinor,
@@ -16153,7 +17167,7 @@ export const useRawDataStore = create<DataState>()(
           treasury: args.treasury ?? '1101', providerName: provider.nameAr,
         })
         let journal = state.journal
-        const entryId = nextId(journal)
+        const entryId = nextId(journal, state.idFloors?.journal ?? 0)
         journal = [...journal, {
           id: entryId, entryNumber: entryId, date: now.slice(0, 10),
           description: `طلب تحاليل ${orderNumber} — ${patient.nameAr} بتغطية ${provider.nameAr}`,
@@ -16163,7 +17177,7 @@ export const useRawDataStore = create<DataState>()(
         const commissionMinor = referrer ? commissionFor(totals.netMinor, referrer.commissionPercent) : 0
         let commissionEntryId: number | null = null
         if (commissionMinor > 0) {
-          commissionEntryId = nextId(journal)
+          commissionEntryId = nextId(journal, state.idFloors?.journal ?? 0)
           journal = [...journal, {
             id: commissionEntryId, entryNumber: commissionEntryId, date: now.slice(0, 10),
             description: `استحقاق عمولة د. ${referrer!.nameAr} عن ${orderNumber}`,
@@ -16194,7 +17208,7 @@ export const useRawDataStore = create<DataState>()(
           notes: `${args.notes ?? ''} [تغطية ${provider.nameAr} ${provider.coveragePercent}٪]`.trim(),
         }
         const claim: InsuranceClaim = {
-          id: nextId(state.insuranceClaims), providerId: provider.id, source: 'lab_order', sourceId: orderId,
+          id: nextId(state.insuranceClaims, state.idFloors?.insuranceClaims ?? 0), providerId: provider.id, source: 'lab_order', sourceId: orderId,
           date: now.slice(0, 10), totalMinor: totals.totalMinor, claimMinor: providerShareMinor, serviceShift: shift,
           settled: false, settlementEntryId: null,
         }
@@ -16236,7 +17250,7 @@ export const useRawDataStore = create<DataState>()(
         const remaining = get().getInsuranceRefundBalance(claim.id)
         if (args.amountMinor > remaining) throw new Error('قيمة الصرف تتجاوز المتبقي المستحق للجهة')
         const now = localIsoTimestamp()
-        const entryId = nextId(state.journal)
+        const entryId = nextId(state.journal, state.idFloors?.journal ?? 0)
         const date = now.slice(0, 10)
         const shift = insuredShiftStamp(state, args.treasury)
         const entry: JournalEntry = {
@@ -16261,7 +17275,7 @@ export const useRawDataStore = create<DataState>()(
         assertTreasuryForPosting(state, treasury, 'receipt', total)
         const lines = buildClaimSettlementEntry(total, provider.nameAr, treasury) // يرمي لو صفر
         const now = localIsoTimestamp()
-        const entryId = nextId(state.journal)
+        const entryId = nextId(state.journal, state.idFloors?.journal ?? 0)
         const shift = insuredShiftStamp(state, treasury)
         const entry: JournalEntry = {
           id: entryId, entryNumber: entryId, date: now.slice(0, 10), insuredShift: shift,
@@ -16312,7 +17326,7 @@ export const useRawDataStore = create<DataState>()(
         if (!item) throw new Error('الصنف غير موجود')
         return undistributedQty(item.stockQty ?? 0, state.variantStocks, itemId)
       },
-      addEquipment: (e) => set((s) => ({ equipment: [...s.equipment, { ...e, id: nextId(s.equipment) }] })),
+      addEquipment: (e) => set((s) => ({ equipment: [...s.equipment, { ...e, id: nextId(s.equipment, s.idFloors?.equipment ?? 0) }] })),
       updateEquipment: (id, patch) =>
         set((s) => ({ equipment: s.equipment.map((x) => (x.id === id ? { ...x, ...patch } : x)) })),
       removeEquipment: (id) => {
@@ -16355,7 +17369,7 @@ export const useRawDataStore = create<DataState>()(
         if (totals.collectCreditMinor > 0) {
           guardCreditLimit(get(), args.customerId, totals.collectCreditMinor, args.creditLimitOverrideBy)
         }
-        const contractId = nextId(state.rentalContracts)
+        const contractId = nextId(state.rentalContracts, state.idFloors?.rentalContracts ?? 0)
         const now = localIsoTimestamp()
         const contractNumber = `RC-${String(contractId).padStart(4, '0')}`
         const entryLines = billingMode === 'reference'
@@ -16365,7 +17379,7 @@ export const useRawDataStore = create<DataState>()(
         let openEntryId = 0
         let nextJournal = state.journal
         if (entryLines && entryLines.length > 0) {
-          openEntryId = nextId(state.journal)
+          openEntryId = nextId(state.journal, state.idFloors?.journal ?? 0)
           const entry: JournalEntry = {
             id: openEntryId,
             entryNumber: openEntryId,
@@ -16453,7 +17467,7 @@ export const useRawDataStore = create<DataState>()(
         if (creditPart > 0) {
           guardCreditLimit(get(), contract.customerId, creditPart, args.creditLimitOverrideBy)
         }
-        const invId = nextId(state.rentalInvoices)
+        const invId = nextId(state.rentalInvoices, state.idFloors?.rentalInvoices ?? 0)
         const invoiceNumber = `RINV-${String(invId).padStart(4, '0')}`
         const now = localIsoTimestamp()
         const customerName = (contract.customerId != null ? state.customers.find((c) => c.id === contract.customerId)?.nameAr : null) ?? 'عميل'
@@ -16471,7 +17485,7 @@ export const useRawDataStore = create<DataState>()(
           paidNowMinor,
           treasuryAccount: treasury,
         })
-        const entryId = nextId(state.journal)
+        const entryId = nextId(state.journal, state.idFloors?.journal ?? 0)
         const entry: JournalEntry = {
           id: entryId,
           entryNumber: entryId,
@@ -16551,7 +17565,7 @@ export const useRawDataStore = create<DataState>()(
         if (extraMinor > 0) {
           const extraVatMinor = Math.round((extraMinor * contract.vatPercent) / 100)
           if (contract.payment !== 'cash') guardCreditLimit(get(), contract.customerId, extraMinor + extraVatMinor)
-          extraEntryId = nextId(journal)
+          extraEntryId = nextId(journal, state.idFloors?.journal ?? 0)
           const extraLines = buildExtraUsageEntry(extraMinor, contract.vatPercent, contract.payment, contract.contractNumber, treasury)
           journal = [...journal, {
             id: extraEntryId,
@@ -16572,7 +17586,7 @@ export const useRawDataStore = create<DataState>()(
         const closeLines = buildRentalCloseEntry(contract.totals.depositMinor, deductMinor, contract.contractNumber, treasury)
         let closeEntryId: number | null = null
         if (closeLines) {
-          closeEntryId = nextId(journal)
+          closeEntryId = nextId(journal, state.idFloors?.journal ?? 0)
           const entry: JournalEntry = {
             id: closeEntryId,
             entryNumber: closeEntryId,
@@ -16612,7 +17626,7 @@ export const useRawDataStore = create<DataState>()(
         const state = get()
         const contract = state.rentalContracts.find((c) => c.id === contractId)
         if (!contract) throw new Error('العقد غير موجود')
-        if (!dataUrl) throw new Error('التوقيع فارغ')
+        assertSignatureDataUrl(dataUrl)
         const updated: RentalContract = phase === 'delivery'
           ? { ...contract, deliverySignatureDataUrl: dataUrl }
           : { ...contract, returnSignatureDataUrl: dataUrl }
@@ -16628,7 +17642,7 @@ export const useRawDataStore = create<DataState>()(
           errors.push(`قراءة بداية الوردية (${s.startReading}) أقل من عدّاد المعدة (${eq.meterReading}) — العدّاد لا يرجع للخلف`)
         }
         if (errors.length) throw new Error(errors.join(' — '))
-        const shift: OperatorShift = { ...s, id: nextId(state.operatorShifts) }
+        const shift: OperatorShift = { ...s, id: nextId(state.operatorShifts, state.idFloors?.operatorShifts ?? 0) }
         set({
           operatorShifts: [...state.operatorShifts, shift],
           // عدّاد المعدة يتقدم لقراءة نهاية الوردية
@@ -16674,8 +17688,8 @@ export const useRawDataStore = create<DataState>()(
           throw new Error('تحميل المصروف على المستأجر يتطلب ربط المصروف بعقد لعميل مسجل')
         }
         const now = localIsoTimestamp()
-        const entryId = nextId(state.journal)
-        const costId = nextId(state.equipmentCosts)
+        const entryId = nextId(state.journal, state.idFloors?.journal ?? 0)
+        const costId = nextId(state.equipmentCosts, state.idFloors?.equipmentCosts ?? 0)
         const label = EQUIPMENT_COST_LABELS[args.kind]
         const partNote = part ? ` — قطعة غيار: ${part.nameAr} × ${partQty}` : ''
         const debitAccount = borneBy === 'customer' ? '1104' : '5105'
@@ -16709,17 +17723,18 @@ export const useRawDataStore = create<DataState>()(
       getEquipmentProfit: (equipmentId) => {
         const state = getBranchScopedDataState(get())
         if (!state.equipment.some((e) => e.id === equipmentId)) throw new Error('المعدة غير موجودة')
-        let rent = 0, extra = 0, contractHours = 0
+        let rent = 0, extra = 0, contractHours = 0, damageCompensation = 0
         for (const c of state.rentalContracts) {
           if (c.equipmentId !== equipmentId) continue
-          if (c.billingMode === 'reference') {
-            const invRent = state.rentalInvoices
-              .filter((inv) => inv.contractId === c.id)
-              .reduce((sum, inv) => sum + inv.netMinor, 0)
-            rent += invRent - (c.refundedMinor ?? 0)
-          } else {
-            rent += c.totals.rentMinor - (c.refundedMinor ?? 0)
-          }
+          // إيراد العقد الصافي بدالة واحدة تطابق الدفتر (إيجار + تجاوز + خصم تأمين − مرتجع صافي) — كانت البطاقة
+          // تطرح المرتجع شاملاً ضريبته من إيراد صافٍ. خصم التأمين «تعويض أضرار: إيراد عام لا تشغيلي» بقرار موثّق
+          // (بوابة السيناريوهات الخمس) فيُستثنى من إيراد التشغيل ويُعاد صفاً مستقلاً: إيراد التشغيل + التعويض = الدفتر.
+          // البطاقة تجمع التجاوز بعدها، فيُمرَّر هنا الإيجار بلا تجاوز.
+          const invRent = c.billingMode === 'reference'
+            ? state.rentalInvoices.filter((inv) => inv.contractId === c.id).reduce((sum, inv) => sum + inv.netMinor, 0)
+            : 0
+          rent += rentalContractRevenueMinor(c, invRent) - c.extraMinor - (c.deductMinor ?? 0)
+          damageCompensation += c.deductMinor ?? 0
           extra += c.extraMinor
           if (c.rateType === 'hourly' && c.startReading != null && c.endReading != null && c.endReading > c.startReading) {
             contractHours += usageHours(c.startReading, c.endReading)
@@ -16740,6 +17755,7 @@ export const useRawDataStore = create<DataState>()(
           indirectCostsMinor,
           driverCostsMinor,
           customerBorneCostsMinor,
+          damageCompensationMinor: damageCompensation,
         }
       },
       addEquipmentPart: (p) => {
@@ -16747,7 +17763,7 @@ export const useRawDataStore = create<DataState>()(
         if (!p.nameAr.trim()) throw new Error('اسم القطعة مطلوب')
         if (!(p.qty >= 0)) throw new Error('الرصيد لا يكون سالباً')
         if (!(p.unitCostMinor >= 0)) throw new Error('تكلفة الوحدة لا تكون سالبة')
-        const part: EquipmentPart = { ...p, nameAr: p.nameAr.trim(), id: nextId(state.equipmentParts) }
+        const part: EquipmentPart = { ...p, nameAr: p.nameAr.trim(), id: nextId(state.equipmentParts, state.idFloors?.equipmentParts ?? 0) }
         set({ equipmentParts: [...state.equipmentParts, part] })
         return part
       },
@@ -16772,7 +17788,7 @@ export const useRawDataStore = create<DataState>()(
         const state = get()
         const errors = validateLabTest(t, state.labTests)
         if (errors.length) throw new Error(errors.join(' — '))
-        const test: LabTest = { ...t, id: nextId(state.labTests), isActive: true }
+        const test: LabTest = { ...t, id: nextId(state.labTests, state.idFloors?.labTests ?? 0), isActive: true }
         set({ labTests: [...state.labTests, test] })
         return test
       },
@@ -16788,7 +17804,7 @@ export const useRawDataStore = create<DataState>()(
       seedStarterTests: (defaultPriceMinor) => {
         const state = get()
         const existingCodes = new Set(state.labTests.map((t) => t.code.toUpperCase()))
-        let id = nextId(state.labTests)
+        let id = nextId(state.labTests, state.idFloors?.labTests ?? 0)
         const added: LabTest[] = []
         for (const st of STARTER_TESTS) {
           if (existingCodes.has(st.code.toUpperCase())) continue
@@ -16801,7 +17817,7 @@ export const useRawDataStore = create<DataState>()(
         const state = get()
         const errors = validateReferrer(r)
         if (errors.length) throw new Error(errors.join(' — '))
-        const ref: Referrer = { ...r, id: nextId(state.labReferrers), isActive: true }
+        const ref: Referrer = { ...r, id: nextId(state.labReferrers, state.idFloors?.labReferrers ?? 0), isActive: true }
         set({ labReferrers: [...state.labReferrers, ref] })
         return ref
       },
@@ -16820,7 +17836,7 @@ export const useRawDataStore = create<DataState>()(
       addLabPatient: (p) => {
         const state = get()
         if (!p.nameAr.trim()) throw new Error('اسم المريض مطلوب')
-        const patient: LabPatient = { ...p, id: nextId(state.labPatients) }
+        const patient: LabPatient = { ...p, id: nextId(state.labPatients, state.idFloors?.labPatients ?? 0) }
         set({ labPatients: [...state.labPatients, patient] })
         return patient
       },
@@ -16850,13 +17866,13 @@ export const useRawDataStore = create<DataState>()(
           guardCreditLimit(get(), labDebtor?.customerId ?? patient.linkedCustomerId ?? null, labDueMinor, args.creditLimitOverrideBy)
         }
         const now = localIsoTimestamp()
-        const orderId = nextId(state.labOrders)
+        const orderId = nextId(state.labOrders, state.idFloors?.labOrders ?? 0)
         const orderNumber = `LAB-${String(orderId).padStart(4, '0')}`
         const labPaidMinor = args.paidMinor ?? (args.payment === 'cash' ? totals.totalMinor : 0)
         const entryLines = buildLabOrderEntry(totals, args.payment, orderNumber, args.treasury ?? '1101', labPaidMinor)
 
         let journal = state.journal
-        const entryId = nextId(journal)
+        const entryId = nextId(journal, state.idFloors?.journal ?? 0)
         journal = [...journal, {
           id: entryId, entryNumber: entryId, date: now.slice(0, 10),
           description: `طلب تحاليل ${orderNumber} — ${patient.nameAr}`,
@@ -16868,7 +17884,7 @@ export const useRawDataStore = create<DataState>()(
         const commissionMinor = referrer ? commissionFor(totals.netMinor, referrer.commissionPercent) : 0
         let commissionEntryId: number | null = null
         if (commissionMinor > 0) {
-          commissionEntryId = nextId(journal)
+          commissionEntryId = nextId(journal, state.idFloors?.journal ?? 0)
           journal = [...journal, {
             id: commissionEntryId, entryNumber: commissionEntryId, date: now.slice(0, 10),
             description: `استحقاق عمولة د. ${referrer!.nameAr} عن ${orderNumber}`,
@@ -16971,7 +17987,7 @@ export const useRawDataStore = create<DataState>()(
         const total = unpaid.reduce((a, o) => a + o.commissionMinor, 0)
         const lines = buildCommissionPayoutEntry(total, referrer.nameAr, treasury) // يرمي لو صفر
         const now = localIsoTimestamp()
-        const entryId = nextId(state.journal)
+        const entryId = nextId(state.journal, state.idFloors?.journal ?? 0)
         const entry: JournalEntry = {
           id: entryId, entryNumber: entryId, date: now.slice(0, 10),
           description: `صرف عمولات د. ${referrer.nameAr} (${unpaid.length} طلب)`,
@@ -17002,7 +18018,7 @@ export const useRawDataStore = create<DataState>()(
         assertProjectOperationalRunning(project)
         if (state.projectExtractDrafts.some(row => row.projectId === projectId)) throw new Error('توجد مسودة مستخلص للمشروع — راجعها أو احذفها قبل إصدار المحضر')
         if (state.projectCloseouts.some(row => row.projectId === projectId && row.basis === basis)) throw new Error('يوجد محضر لهذا الحصر بالفعل — افتحه من السجل')
-        const id = nextId(state.projectCloseouts), at = localIsoTimestamp(), by = activeUserName(state)
+        const id = nextId(state.projectCloseouts, state.idFloors?.projectCloseouts ?? 0), at = localIsoTimestamp(), by = activeUserName(state)
         const branchId = (project as Project & { branchId?: number | null }).branchId ?? survey.branchId
         const record: ProjectCloseout = { id, number: `PC-${String(id).padStart(4, '0')}`, projectId, ...(branchId != null ? { branchId } : {}), projectCode: project.code, projectName: project.nameAr, clientName: project.clientName, surveyId: survey.id, surveyRevision: survey.revisions.length, at, by, notes: notes.trim(), basis, extractNumbers: history.map(row => row.extractNumber), ...(report ? { quantityBasis: 'net-after-credit', quantityEvents: report.events.map(event => ({ ...event })) } : {}), lines }
         set({ projectCloseouts: [...state.projectCloseouts, record], auditLog: appendAudit(state.auditLog, [{ at, user: by, kind: 'ops', title: `إصدار محضر إقفال كميات ${record.number} للمشروع ${project.code}` }]) })
@@ -17043,7 +18059,7 @@ export const useRawDataStore = create<DataState>()(
         if (survey.revisions.length !== expectedRevision) throw new Error('تغير الحصر — أعد مراجعته قبل تجهيز المستخلص')
         const items = scoped.boqItems.filter(row => row.projectId === projectId)
         const history = scoped.projectExtracts.filter(row => row.projectId === projectId)
-        if (history.some(row => row.isFinal)) throw new Error('صدر مستخلص ختامي — لا مستخلصات بعده')
+        if (projectFinalLocked(state.projectExtracts, state.finalExtractReopens, project.id)) throw new Error('صدر مستخلص ختامي — لا مستخلصات بعده (أو أعِد فتحه بمستند إعادة الفتح)')
         if (state.projectExtracts.filter(row => row.projectId === projectId).length !== history.length) throw new Error('مستخلص سابق تابع لفرع آخر — راجع البيانات')
         for (const extract of history) {
           assertProjectExtractOriginalIntegrity(extract, customerReviewJournal(state))
@@ -17058,7 +18074,7 @@ export const useRawDataStore = create<DataState>()(
         const billed = new Map(exactBilledQuantities(items, history).map(line => [line.boqItemId, line.cumulativeQty]))
         const lines = survey.lines.filter(line => line.cumulativeQty > (billed.get(line.boqItemId) ?? 0)).map(line => ({ boqItemId: line.boqItemId, cumulativeQty: line.cumulativeQty }))
         if (!lines.length) throw new Error('لا توجد كمية محصورة غير مستخلصة — لا تُنشأ فاتورة صفرية')
-        computeQuantityExtractLines(lines, items, history)
+        computeQuantityExtractLines(lines, items, history, false, projectQuantityTolerance(project))
         const drafts = state.projectExtractDrafts.filter(row => row.projectId === projectId)
         if (drafts.length > 1 || (drafts.length && !scoped.projectExtractDrafts.some(row => row.id === drafts[0].id))) throw new Error('مسودة المشروع غير فريدة أو تابعة لفرع آخر — راجع البيانات')
         const previous = drafts[0]
@@ -17155,6 +18171,7 @@ export const useRawDataStore = create<DataState>()(
           if (owners.length !== 1) throw new Error('فرع المشروع غير واضح — راجع الارتباط قبل الحذف')
           assertProjectRelatedBranches(state, project, owners[0])
         }
+        if (state.projectFinalSettlements.some(row => row.projectId === id)) throw new Error('للمشروع تسوية ختامية (مسودة أو معتمدة) — لا يُحذف مشروع له تسوية')
         if (state.changeOrders.some(order => order.projectId === id && order.status !== 'draft')) throw new Error('المشروع يتضمن أمر تغيير محسوم — احتفظ بمستند العقد وراجع ارتباطه قبل الحذف')
         if (expectedFingerprint != null && expectedFingerprint !== projectDeletionFingerprint(scoped, id)) throw new Error('تغير المشروع أو متعلقاته منذ التأكيد — راجعه قبل الحذف')
         if (project.status !== 'active') throw new Error('المشروع مقفل أو مسلّم — راجع حالته قبل الحذف')
@@ -17217,7 +18234,7 @@ export const useRawDataStore = create<DataState>()(
         const state = get()
         const project = prepareNewProject(state, p)
         if (!lines.length) throw new Error('أدخل بند جدول كميات واحداً على الأقل')
-        let next = nextId(state.boqItems)
+        let next = nextId(state.boqItems, state.idFloors?.boqItems ?? 0)
         const items = lines.map(line => {
           const errors = validateBoqItem(line)
           if (!Number.isFinite(line.qty)) errors.push('الكمية غير صالحة')
@@ -17227,7 +18244,12 @@ export const useRawDataStore = create<DataState>()(
           return { ...line, projectId: project.id, id: next++, progressPercent: 0 }
         })
         const total = items.reduce((sum, line) => sum + boqItemTotal(line), 0)
-        if (!Number.isSafeInteger(total) || total !== project.contractValueMinor) throw new Error('قيمة العقد لا تطابق مجموع بنود المشروع')
+        // البند 5: عقد شامل للضريبة — أسعار البنود شاملة، والصافي المفكوك هو قيمة العقد؛ لا يُقبل غير ذلك.
+        const inclusive = project.contractGrossMinor != null && project.contractVatPercent != null
+        const matchesContract = inclusive
+          ? total === project.contractGrossMinor && project.contractValueMinor === netFromInclusiveVat(total, project.contractVatPercent!)
+          : total === project.contractValueMinor
+        if (!Number.isSafeInteger(total) || !matchesContract) throw new Error('قيمة العقد لا تطابق مجموع بنود المشروع')
         set({ projects: [...state.projects, project], boqItems: [...state.boqItems, ...items] })
         return project
       },
@@ -17265,12 +18287,12 @@ export const useRawDataStore = create<DataState>()(
           assertNoProjectFinancialReferences(state, id)
           if (oldItems.length && !lines.length) throw new Error('لا يمكن تفريغ جدول الكميات بالكامل')
         }
-        const projectKeys = new Set(['nameAr', 'clientName', 'clientId', 'contractValueMinor', 'retentionPercent', 'startDate', 'contractNumber', 'location', 'expectedEndDate', 'managerEmployeeId', 'notes', 'tags', 'actualHandoverDate', 'defectsLiabilityMonths'])
+        const projectKeys = new Set(['nameAr', 'clientName', 'clientId', 'contractValueMinor', 'retentionPercent', 'startDate', 'contractNumber', 'location', 'expectedEndDate', 'managerEmployeeId', 'notes', 'tags', 'actualHandoverDate', 'defectsLiabilityMonths', 'revenueRecognition', 'revenueRecognitionEvidence', 'contractGrossMinor', 'contractVatPercent', 'contractType', 'quantityTolerancePercent', 'costPlusMargins', 'costPlusCeilingMinor'])
         if (!changes || Reflect.ownKeys(changes).some(key => typeof key !== 'string' || !projectKeys.has(key))) throw new Error('حقل تعديل مشروع غير مسموح')
         const hasExtracts = state.projectExtracts.some(row => row.projectId === id)
         if (changes.retentionPercent !== undefined && changes.retentionPercent !== project.retentionPercent && state.projectExtracts.some(row => row.projectId === id && row.isFinal)) throw new Error('صدر مستخلص ختامي — لا تتغير نسبة المحتجز قبل مراجعة إعادة الفتح')
         if (changes.clientId !== undefined && (changes.clientId ?? null) !== (project.clientId ?? null) && (hasExtracts || state.clientAdvances.some(row => row.projectId === id))) throw new Error('لا يمكن تغيير عميل المشروع بعد مستخلص أو دفعة مقدمة')
-        let next = nextId(state.boqItems)
+        let next = nextId(state.boqItems, state.idFloors?.boqItems ?? 0)
         const updatedItems = changed ? lines.map(line => {
           const errors = validateBoqItem(line)
           normalizeMovementQty(line.qty)
@@ -17289,12 +18311,23 @@ export const useRawDataStore = create<DataState>()(
         if (financialChanged) assertProjectOperationalRunning(project)
         if (financialChanged && state.quotations.some(row => row.projectId === id && row.status === 'won')) throw new Error('المشروع مرتبط بعرض فائز — راجع العقد المعتمد قبل تغيير كميات البنود أو أسعارها')
         const oldTotal = oldItems.reduce((sum, item) => sum + boqItemTotal(item), 0)
-        if (financialChanged && oldItems.length && oldTotal !== project.contractValueMinor) throw new Error('قيمة العقد لا تطابق مجموع البنود السابق — راجع العقد المعتمد قبل تغيير القيمة')
-        const newValue = updatedItems.length ? (financialChanged ? total : project.contractValueMinor) : (changes.contractValueMinor ?? project.contractValueMinor)
+        // البند 5: في العقد الشامل للضريبة أسعار البنود شاملة (تساوي contractGrossMinor) والصافي المفكوك هو قيمة العقد.
+        const oldInclusiveMatches = project.contractGrossMinor != null && project.contractVatPercent != null && oldTotal === project.contractGrossMinor && project.contractValueMinor === netFromInclusiveVat(oldTotal, project.contractVatPercent)
+        const oldMatchesContract = project.contractGrossMinor != null ? oldInclusiveMatches : oldTotal === project.contractValueMinor
+        if (financialChanged && oldItems.length && !oldMatchesContract) throw new Error('قيمة العقد لا تطابق مجموع البنود السابق — راجع العقد المعتمد قبل تغيير القيمة')
+        const nextVatPercent = changes.contractVatPercent !== undefined ? changes.contractVatPercent : project.contractVatPercent ?? null
+        const nextInclusive = nextVatPercent != null && (changes.contractGrossMinor !== undefined ? changes.contractGrossMinor !== null : project.contractGrossMinor != null)
+        const newValue = updatedItems.length
+          ? (financialChanged ? (nextInclusive && nextVatPercent != null ? netFromInclusiveVat(total, nextVatPercent) : total) : project.contractValueMinor)
+          : (changes.contractValueMinor ?? project.contractValueMinor)
+        const nextGross = updatedItems.length && financialChanged && nextInclusive ? total : (changes.contractGrossMinor !== undefined ? changes.contractGrossMinor : project.contractGrossMinor)
         if (newValue !== project.contractValueMinor || (changes.retentionPercent !== undefined && changes.retentionPercent !== project.retentionPercent)) assertProjectOperationalRunning(project)
         if (hasExtracts && newValue !== project.contractValueMinor) throw new Error('صدرت مستخلصات — لا تغير قيمة العقد مباشرة')
-        const updated: Project = { ...project, ...changes, contractValueMinor: newValue, boqSections: sections }
+        if (hasExtracts && contractBasisChanged(project, changes)) throw new Error('صدرت مستخلصات — لا يتغير نوع العقد ولا هوامش/سقف التكلفة + هامش بعد الاستخلص مباشرةً؛ ارفع السقف بأمر تغيير (نوع «سقف») ويُطبَّق عند الاعتماد، وعالج الهوامش بامتثال مستند أو مشروع بديل')
+        const updated: Project = { ...project, ...changes, contractValueMinor: newValue, ...(nextGross !== undefined ? { contractGrossMinor: nextGross } : {}), boqSections: sections }
         const errors = validateProject(updated)
+        errors.push(...validateContractRecognitionFields(updated))
+        errors.push(...validateContractTypeFields(updated))
         if (!Number.isFinite(updated.retentionPercent)) errors.push('نسبة المحتجز غير صالحة')
         if (updated.defectsLiabilityMonths != null && (!Number.isSafeInteger(updated.defectsLiabilityMonths) || updated.defectsLiabilityMonths < 0)) errors.push('فترة الضمان غير صالحة')
         if (errors.length) throw new Error(errors.join(' — '))
@@ -17309,12 +18342,13 @@ export const useRawDataStore = create<DataState>()(
       updateProject: (id, changes) => {
         const state = get()
         if (!changes || typeof changes !== 'object' || Object.prototype.hasOwnProperty.call(changes, 'customerContactHistory')) throw new Error('لا يمكن تعديل سجل تواصل المشروع التاريخي مباشرة')
-        const projectKeys = new Set(['nameAr', 'clientName', 'clientId', 'contractValueMinor', 'retentionPercent', 'startDate', 'contractNumber', 'location', 'expectedEndDate', 'managerEmployeeId', 'notes', 'tags', 'actualHandoverDate', 'defectsLiabilityMonths'])
+        const projectKeys = new Set(['nameAr', 'clientName', 'clientId', 'contractValueMinor', 'retentionPercent', 'startDate', 'contractNumber', 'location', 'expectedEndDate', 'managerEmployeeId', 'notes', 'tags', 'actualHandoverDate', 'defectsLiabilityMonths', 'revenueRecognition', 'revenueRecognitionEvidence', 'contractGrossMinor', 'contractVatPercent', 'contractType', 'quantityTolerancePercent', 'costPlusMargins', 'costPlusCeilingMinor'])
         if (Reflect.ownKeys(changes).some(key => typeof key !== 'string' || !projectKeys.has(key))) throw new Error('حقل تعديل مشروع غير مسموح')
         const project = state.projects.find((p2) => p2.id === id)
         if (!project) throw new Error('المشروع غير موجود')
         if ((changes.contractValueMinor !== undefined && changes.contractValueMinor !== project.contractValueMinor) || (changes.retentionPercent !== undefined && changes.retentionPercent !== project.retentionPercent)) assertProjectOperationalRunning(project)
         const hasExtracts = state.projectExtracts.some((e) => e.projectId === id)
+        if (hasExtracts && contractBasisChanged(project, changes)) throw new Error('صدرت مستخلصات — لا يتغير نوع العقد ولا هوامش/سقف التكلفة + هامش بعد الاستخلص مباشرةً؛ ارفع السقف بأمر تغيير (نوع «سقف») ويُطبَّق عند الاعتماد، وعالج الهوامش بامتثال مستند أو مشروع بديل')
         if (changes.retentionPercent !== undefined && changes.retentionPercent !== project.retentionPercent && state.projectExtracts.some(row => row.projectId === id && row.isFinal)) throw new Error('صدر مستخلص ختامي — لا تتغير نسبة المحتجز قبل مراجعة إعادة الفتح')
         // ذمم المستخلصات وتوزيع تحصيلاتها يستنتجان العميل من المشروع؛ تغيير الرابط
         // بأثر رجعي ينقل الدين وحده ويترك التحصيل على العميل القديم.
@@ -17327,6 +18361,8 @@ export const useRawDataStore = create<DataState>()(
         }
         const merged: Project = { ...project, ...changes }
         const errors = validateProject(merged)
+        errors.push(...validateContractRecognitionFields(merged))
+        errors.push(...validateContractTypeFields(merged))
         if (errors.length) throw new Error(errors.join(' — '))
         if (merged.clientId != null && !state.customers.find((c) => c.id === merged.clientId)) throw new Error('العميل المربوط غير موجود')
         if ((merged.clientId ?? null) !== (project.clientId ?? null)) merged.customerContactHistory = appendCustomerContact(project.customerContactHistory, state.customers.find(row => row.id === merged.clientId), state)
@@ -17623,7 +18659,8 @@ export const useRawDataStore = create<DataState>()(
           assertProjectExtractOriginalIntegrity(extract, journal)
           const entry = journal.get(extract.journalEntryId)!
           if (entry.lines.some(line => line.accountCode === '1104' && (line.partyKind != null || line.partyId != null))) throw new Error('قيد المستخلص يحمل طرفاً صريحاً — يلزم تسوية يدوية منفصلة')
-          if (extract.payment === 'cash' && entry.lines.some(line => line.debit > 0 && line.accountCode !== '1105' && line.accountCode !== '2109' && !state.treasuries.some(treasury => treasury.code === line.accountCode))) throw new FinancialDataReviewError(`خزينة المستخلص ${extract.extractNumber}`)
+          // مدين 2102 في المستخلص = حصة ضريبة دفعة مستردة سبقت (تُطابق تخصيصها الموثق في مراجعة المستخلص) لا تحصيلاً.
+          if (extract.payment === 'cash' && entry.lines.some(line => line.debit > 0 && line.accountCode !== '1105' && line.accountCode !== '2109' && line.accountCode !== '2102' && !state.treasuries.some(treasury => treasury.code === line.accountCode))) throw new FinancialDataReviewError(`خزينة المستخلص ${extract.extractNumber}`)
           for (const refund of extract.refunds ?? []) {
             if (state.journal.filter(entry => entry.id === refund.journalEntryId).length !== 1) throw new FinancialDataReviewError(`إشعارات المستخلص ${extract.extractNumber}`)
             const refundEntry = journal.get(refund.journalEntryId)
@@ -17644,7 +18681,11 @@ export const useRawDataStore = create<DataState>()(
           try { assertBalanced(entry.lines) } catch { fail() }
           const credit = entry.lines.filter(line => line.accountCode === '2109').reduce((sum, line) => sum + line.credit - line.debit, 0)
           const total = entry.lines.reduce((sum, line) => sum + line.debit, 0)
-          if (credit !== advance.amountMinor || total !== advance.amountMinor || entry.lines.some(line => line.debit > 0 && !state.treasuries.some(treasury => treasury.code === line.accountCode)) || entry.lines.some(line => line.accountCode === '1104' && (line.debit !== 0 || line.credit !== 0))) fail()
+          // دفعة بواقعة ضريبية موثقة: 2109 بالصافي و2102 بالضريبة المستحقة عند القبض؛ القديمة: 2109 بكامل المقبوض.
+          const tax = advance.tax ?? null
+          if (tax != null && !isValidAdvanceTaxEvidence(tax)) fail()
+          const vatCredit = entry.lines.filter(line => line.accountCode === '2102').reduce((sum, line) => sum + line.credit - line.debit, 0)
+          if (credit !== (tax ? tax.netMinor : advance.amountMinor) || vatCredit !== (tax ? tax.vatMinor : 0) || total !== advance.amountMinor || (advance.refundedMinor ?? 0) < 0 || advance.recoveredMinor + (advance.refundedMinor ?? 0) > advance.amountMinor || entry.lines.some(line => line.debit > 0 && !state.treasuries.some(treasury => treasury.code === line.accountCode)) || entry.lines.some(line => line.accountCode === '1104' && (line.debit !== 0 || line.credit !== 0))) fail()
           recovered += advance.recoveredMinor
           if (!Number.isSafeInteger(recovered)) fail()
         }
@@ -17828,11 +18869,18 @@ export const useRawDataStore = create<DataState>()(
           // الضريبة جزء من بند العرض (طلب المالك ㉘): تُحفظ وإلا ضاعت إجماليات العرض عند التخزين
           vatPercent: Math.min(100, Math.max(0, l.vatPercent ?? 0)),
           taxIncluded: !!l.taxIncluded,
+          // خصم البند (طلب المالك 2026-12-06) يُحفظ مع البند — كان يُسقَط عند الإنشاء فيضيع في التحميل والطباعة
+          discountPercent: normalizeDiscountPercent(l.discountPercent),
+          // ربط البند بصنف الكتالوج إن وُجد في الفرع — يُسقَط إن حُذف الصنف حتى لا يتعلق العرض بصنف معدوم
+          ...(l.itemId != null && scoped.items.some((row) => row.id === l.itemId) ? { itemId: l.itemId } : {}),
         }))
-        const errors = validateQuotation({ ...q, lines: fullLines })
+        const today = todayLocalIso()
+        const date = q.date?.trim() || today
+        const errors = validateQuotation({ ...q, lines: fullLines, date, today })
         if (errors.length) throw new Error(errors.join(' — '))
         // ربط العميل إداري — لا أثر على رصيده المحاسبي إطلاقاً
         if (q.clientId != null && !scoped.customers.find((c) => c.id === q.clientId)) throw new Error('العميل المربوط غير موجود في الفرع الحالي')
+        assertQuotationRepAndCurrency(state, scoped, q.salesRepEmployeeId ?? null, q.currency ?? null)
         const id = nextId([...state.quotations, ...state.quotationDeletionRecords])
         const quote: Quotation = {
           id,
@@ -17843,15 +18891,19 @@ export const useRawDataStore = create<DataState>()(
           clientId: q.clientId ?? null,
           ...(q.clientId != null ? { customerContactHistory: appendCustomerContact(undefined, scoped.customers.find(customer => customer.id === q.clientId), state) } : {}),
           titleAr: q.titleAr.trim(),
-          date: todayLocalIso(),
+          date,
           validUntil: q.validUntil,
+          discountPercent: normalizeDiscountPercent(q.discountPercent),
           lines: fullLines.filter((l) => l.descriptionAr.trim() && l.qty > 0),
           status: 'draft',
           notes: q.notes,
           projectId: null,
           winProbability: Math.min(100, Math.max(0, q.winProbability ?? 50)),
           bidBondMinor: Number.isInteger(q.bidBondMinor) && (q.bidBondMinor ?? 0) >= 0 ? (q.bidBondMinor as number) : 0,
+          ...(q.salesRepEmployeeId != null ? { salesRepEmployeeId: q.salesRepEmployeeId } : {}),
+          ...(q.currency ? { currency: { code: q.currency.code.trim().toUpperCase(), rate: q.currency.rate } } : {}),
         }
+        // تدقيق الإضافة يأتي من المراقب العام (auditFromPatch: «إضافة عرض سعر/مناقصة: …»)
         set({ quotations: [...state.quotations, quote] })
         return quote
       },
@@ -17873,7 +18925,7 @@ export const useRawDataStore = create<DataState>()(
         })
       },
 
-      setQuotationStatus: (id, status) => {
+      setQuotationStatus: (id, status, details) => {
         const state = get()
         const scoped = assertQuotationAccess(state)
         const q = scoped.quotations.find((x) => x.id === id)
@@ -17881,21 +18933,62 @@ export const useRawDataStore = create<DataState>()(
         if (!QUOTATION_TRANSITIONS[q.status].includes(status)) {
           throw new Error(`لا يمكن الانتقال من «${q.status}» إلى «${status}»`)
         }
-        set({ quotations: state.quotations.map((x) => (x.id === id ? { ...x, status } : x)) })
+        const at = localIsoTimestamp(), by = activeUserName(state)
+        const total = quotationTotals(q.lines, q.discountPercent).grossMinor
+        const note = details?.note?.trim() || undefined
+        /* إعادة الفتح (طلب المالك 2026-12-06): won → submitted بلا مشروع فقط، وlost → submitted بسبب إلزامي.
+           lost → won مباشرة تبقى مرفوضة (القرار الموثّق): يُعاد الفتح ثم يُعلن الفوز بخطوتين موثّقتين. */
+        if (q.status !== 'draft' && status === 'submitted') {
+          if (q.projectId != null) throw new Error('العرض الفائز تحوّل لمشروع — لا يُعاد فتحه؛ عدّل من المشروع أو بأوامر التغيير')
+          if (!details?.reason?.trim()) throw new Error(q.status === 'lost' ? 'سبب إعادة فتح عرض خاسر مطلوب' : 'سبب إعادة فتح عرض فائز مطلوب')
+        }
+        if (status === 'lost' && !isQuotationLostReason(details?.reason)) throw new Error('سبب خسارة العرض مطلوب — اختر السبب من القائمة')
+        const patch: Partial<Quotation> = { status }
+        const event: QuotationEvent = { at, by, kind: 'status', from: q.status, to: status, beforeMinor: total, afterMinor: total }
+        if (status === 'submitted') {
+          patch.submittedAt = at
+          if (q.status === 'lost') { patch.lostReason = undefined; patch.lostNote = undefined; patch.lostAt = undefined; patch.acceptance = undefined }
+          if (q.status === 'won') { patch.wonAt = undefined; patch.acceptance = undefined }
+          event.reason = q.status === 'draft' ? undefined : details?.reason?.trim() || 'إعادة فتح'
+          event.note = note
+        }
+        if (status === 'won') { patch.wonAt = at; event.reason = details?.reason?.trim() || undefined; event.note = note }
+        if (status === 'lost') {
+          const reason = details?.reason as QuotationLostReason
+          patch.lostAt = at
+          patch.lostReason = reason
+          patch.lostNote = note
+          event.reason = QUOTATION_LOST_REASON_LABELS[reason]
+          event.note = note
+        }
+        const label = (x: QuotationStatus) => QUOTATION_STATUS_LABELS[x]?.nameAr ?? x
+        const title = `حالة عرض السعر ${q.quoteNumber}: ${label(q.status)} ← ${label(status)}${event.reason ? ` — ${event.reason}` : ''}`
+        set({
+          quotations: state.quotations.map((x) => (x.id === id ? { ...x, ...patch, events: [...(x.events ?? []), event] } : x)),
+          auditLog: appendAudit(state.auditLog, [{ at, user: by, kind: 'edit', title, refKey: `quotation:${q.id}`, ...(q.branchId != null ? { branchId: q.branchId } : {}) }]),
+        })
       },
 
       /* ─── §94-مراجعة: فتح العرض المحفوظ وتعديله (طلب المالك: «لماذا لا يمكن فتحها وتعديلها؟») ─── */
-      updateQuotation: (id, changes) => {
+      updateQuotation: (id, changes, reasonArg) => {
         const state = get()
         const scoped = assertQuotationAccess(state)
         const q = scoped.quotations.find((x) => x.id === id)
         if (!q || q.deletedAt) throw new Error('العرض غير موجود في الفرع الحالي أو محذوف')
         if (q.projectId != null) throw new Error('العرض تحوّل لمشروع — لا يُعدَّل؛ بنوده صارت جدول كميات المشروع (أوامر التغيير من المشروع)')
-        // أنواع TypeScript لا تحمي وقت التشغيل: هوية العرض وحالته وفرعه وربطه
+        // أنواع TypeScript لا تحمي وقت التشغيل: هوية العرض وحالته وفرعه وربطه بمشروع
         // لا تُغيَّر عبر محرر المحتوى، حتى لو مرّر مستدعٍ حقولاً إضافية.
-        const editableFields = new Set(['kind', 'clientName', 'clientId', 'titleAr', 'validUntil', 'lines', 'notes', 'winProbability', 'bidBondMinor'])
+        // التاريخ والخصم والمندوب والعملة محتوى يُعدَّل (طلب المالك 2026-12-06) بخلاف الحالة.
+        const editableFields = new Set(['kind', 'clientName', 'clientId', 'titleAr', 'validUntil', 'lines', 'notes', 'winProbability', 'bidBondMinor', 'date', 'discountPercent', 'salesRepEmployeeId', 'currency'])
+        /* تعديل عرض بعد تقديمه يُوثَّق بسبب إلزامي — المسودة تُعدَّل بحرية (سد فجوة «تعديل بلا أثر») */
+        const reason = reasonArg?.trim() || ''
+        if (q.status !== 'draft' && !reason) throw new Error(`تعديل عرض «${QUOTATION_STATUS_LABELS[q.status]?.nameAr ?? q.status}» يطلب سبباً — اكتب سبب التعديل ليُسجَّل في سجل العرض`)
+        const today = todayLocalIso()
         if (!changes || typeof changes !== 'object' || Array.isArray(changes) || Reflect.ownKeys(changes).some(key => typeof key !== 'string' || !editableFields.has(key))) throw new Error('حقل تعديل عرض السعر غير مسموح — راجع بيانات المستند')
-        const merged: Quotation = { ...q, ...changes, lines: q.lines } /* البنود تُستبدل بعد التطبيع أدناه — لا تتسرب بنود النوع الفضفاض */
+        /* البنود والعملة تُعالَجان صراحةً أدناه (null للعملة = إزالتها) — لا تتسرب بنود النوع الفضفاض */
+        const { lines: _linesChange, currency: _currencyChange, ...contentChanges } = changes
+        void _linesChange; void _currencyChange
+        const merged: Quotation = { ...q, ...contentChanges, lines: q.lines }
         const fullLines: QuotationLine[] = (changes.lines ?? q.lines).map((l) => ({
           nameAr: (l.nameAr ?? '').trim() || l.descriptionAr.trim().slice(0, 40),
           descriptionAr: l.descriptionAr,
@@ -17905,19 +18998,46 @@ export const useRawDataStore = create<DataState>()(
           estCostMinor: Number.isInteger(l.estCostMinor) && (l.estCostMinor ?? 0) >= 0 ? (l.estCostMinor as number) : 0,
           vatPercent: Math.min(100, Math.max(0, l.vatPercent ?? 0)),
           taxIncluded: !!l.taxIncluded,
+          discountPercent: normalizeDiscountPercent(l.discountPercent),
+          ...(l.itemId != null && scoped.items.some((row) => row.id === l.itemId) ? { itemId: l.itemId } : {}),
         }))
         merged.lines = fullLines.filter((l) => l.descriptionAr.trim() && l.qty > 0)
-        const errors = validateQuotation({ clientName: merged.clientName, clientId: merged.clientId, titleAr: merged.titleAr, lines: merged.lines })
+        merged.discountPercent = normalizeDiscountPercent(changes.discountPercent ?? q.discountPercent)
+        merged.date = (changes.date ?? q.date).trim()
+        const errors = validateQuotation({ clientName: merged.clientName, clientId: merged.clientId, titleAr: merged.titleAr, lines: merged.lines, date: merged.date, discountPercent: merged.discountPercent, today })
         if (errors.length) throw new Error(errors.join(' — '))
         if (merged.clientId != null && !scoped.customers.find((c) => c.id === merged.clientId)) throw new Error('العميل المربوط غير موجود في الفرع الحالي')
+        const nextRep = changes.salesRepEmployeeId !== undefined ? changes.salesRepEmployeeId : (q.salesRepEmployeeId ?? null)
+        const nextCurrency = changes.currency !== undefined ? changes.currency : (q.currency ?? null)
+        assertQuotationRepAndCurrency(state, scoped, nextRep, nextCurrency)
+        if (nextRep != null) merged.salesRepEmployeeId = nextRep
+        else delete merged.salesRepEmployeeId
+        if (nextCurrency) merged.currency = { code: nextCurrency.code.trim().toUpperCase(), rate: nextCurrency.rate }
+        else delete merged.currency
         if ((merged.clientId ?? null) !== (q.clientId ?? null)) merged.customerContactHistory = appendCustomerContact(q.customerContactHistory, scoped.customers.find(customer => customer.id === merged.clientId), state)
         merged.clientName = merged.clientName.trim()
         merged.titleAr = merged.titleAr.trim()
         merged.winProbability = Math.min(100, Math.max(0, changes.winProbability ?? q.winProbability))
         merged.bidBondMinor = Number.isInteger(changes.bidBondMinor ?? q.bidBondMinor) && (changes.bidBondMinor ?? q.bidBondMinor) >= 0 ? (changes.bidBondMinor ?? q.bidBondMinor) as number : 0
-        /* الرقم والحالة والتاريخ والمشروع المتولد لا تتغير — التعديل يصحح المحتوى فقط */
-        set({ quotations: state.quotations.map((x) => (x.id === id ? merged : x)) })
-        return merged
+        /* الرقم والحالة والمشروع المتولد لا تتغير — التعديل يصحح المحتوى فقط، وكل تغيير فعلي
+           يُسجَّل في سجل العرض بلقطة ما قبله وفي سجل التدقيق (سد فجوة «تعديل بلا تدقيق»). */
+        const before = quotationSnapshot(q), after = quotationSnapshot(merged)
+        const beforeMinor = quotationTotals(q.lines, q.discountPercent).grossMinor
+        const afterMinor = quotationTotals(merged.lines, merged.discountPercent).grossMinor
+        if (JSON.stringify(before) === JSON.stringify(after) && (q.salesRepEmployeeId ?? null) === (merged.salesRepEmployeeId ?? null) && JSON.stringify(q.currency ?? null) === JSON.stringify(merged.currency ?? null)) {
+          set({ quotations: state.quotations.map((x) => (x.id === id ? merged : x)) })
+          return merged
+        }
+        const at = localIsoTimestamp(), by = activeUserName(state)
+        const event: QuotationEvent = { at, by, kind: 'edit', reason: reason || 'تعديل مسودة', beforeMinor, afterMinor, snapshot: before }
+        const title = `تعديل عرض السعر ${q.quoteNumber} — الإجمالي ${beforeMinor === afterMinor ? 'كما هو' : 'تغيّر'}${reason ? ` — السبب: ${sanitizeText(reason, 80)}` : ''}`
+        // القيمة المرجعة تحمل الحدث الجديد أيضاً — كان المرتجع يُظهر اللقطة القديمة لمن يستعمله (المحرر/الاختبارات)
+        const updated: Quotation = { ...merged, events: [...(q.events ?? []), event] }
+        set({
+          quotations: state.quotations.map((x) => (x.id === id ? updated : x)),
+          auditLog: appendAudit(state.auditLog, [{ at, user: by, kind: 'edit', title, refKey: `quotation:${q.id}`, ...(q.branchId != null ? { branchId: q.branchId } : {}) }]),
+        })
+        return updated
       },
 
       convertQuotationToProject: (id, retentionPercent) => {
@@ -17934,10 +19054,14 @@ export const useRawDataStore = create<DataState>()(
            الضريبة تظهر في إجماليات العرض فقط، والضريبة على الإيراد تحصّل وتُورَّد للدولة،
            فلو دخلت قيمة العقد لتضخم سقف المستخلصات ونسب الإنجاز. البنود كذلك بأسعار صافية
            (إن كان سعر العرض شاملاً الضريبة تُستخرج منه). */
-        const netContractMinor = quotationTotals(q.lines).netMinor
+        // قيمة العقد والبنود بعد خصوم البنود وخصم المستند (طلب المالك 2026-12-06) — التخصيص نفسه الذي
+        // يُطبع في العرض ويُنقل للفاتورة، فلا يختلف جدول الكميات عن العرض الموقَّع.
+        const allocations = quotationLineAllocations(q.lines, q.discountPercent)
+        const netContractMinor = quotationTotals(q.lines, q.discountPercent).netMinor
+        if (allocations.reduce((sum, allocation) => sum + allocation.netMinor, 0) !== netContractMinor) throw new Error('توزيع الخصومات لا يساوي صافي العرض — راجع نسب الخصم')
         // جدول الكميات يخزن سعر وحدة صحيحاً؛ لا ننشئ مشروعاً إذا غيّر التقريب صافي أي بند.
-        for (const line of q.lines) {
-          const net = quotationLineNetMinor(line)
+        for (const [index, line] of q.lines.entries()) {
+          const net = allocations[index]?.netMinor ?? quotationLineNetMinor(line)
           const unit = Math.round(net / line.qty)
           if (!Number.isFinite(line.qty) || line.qty <= 0 || !Number.isSafeInteger(net) || !Number.isSafeInteger(unit) || Math.round(line.qty * unit) !== net) {
             throw new Error('لا يمكن تحويل العرض إلى مشروع بدقة بسبب تقريب صافي سعر الوحدة؛ راجع كمية البند أو سعره قبل التحويل')
@@ -17950,10 +19074,10 @@ export const useRawDataStore = create<DataState>()(
           contractValueMinor: netContractMinor,
           retentionPercent,
           startDate: todayLocalIso(),
-          notes: `متولد من ${q.quoteNumber}${quotationTotals(q.lines).taxMinor > 0 ? ' — قيمة العقد صافية بلا الضريبة' : ''}`,
+          notes: `متولد من ${q.quoteNumber}${quotationTotals(q.lines, q.discountPercent).taxMinor > 0 ? ' — قيمة العقد صافية بلا الضريبة' : ''}${q.discountPercent ? ` — بعد خصم مستند ${q.discountPercent}٪` : ''}`,
         })
         // تحويل بضغطة: كل بنود العرض تنتقل جدولَ كميات للمشروع بأكوادها وتكاليفها التقديرية — بأسعار صافية
-        const startBoqId = nextId(get().boqItems)
+        const startBoqId = nextId(get().boqItems, get().idFloors?.boqItems ?? 0)
         const boq: BoqItem[] = q.lines.map((l, i) => ({
           id: startBoqId + i,
           projectId: project.id,
@@ -17961,7 +19085,7 @@ export const useRawDataStore = create<DataState>()(
           descriptionAr: l.nameAr && l.nameAr !== l.descriptionAr ? `${l.nameAr} — ${l.descriptionAr}` : l.descriptionAr,
           unit: l.unitAr,
           qty: l.qty,
-          unitPriceMinor: Math.round(quotationLineNetMinor(l) / l.qty), /* صافي سعر الوحدة = صافي البند ÷ كميته */
+          unitPriceMinor: Math.round((allocations[i]?.netMinor ?? quotationLineNetMinor(l)) / l.qty), /* صافي سعر الوحدة = صافي البند بعد الخصومات ÷ كميته */
           estCostMinor: l.estCostMinor,
           progressPercent: 0,
         }))
@@ -17977,6 +19101,79 @@ export const useRawDataStore = create<DataState>()(
         return project
       },
 
+      /* ─── نسخ عرض (طلب المالك 2026-12-06): مسودة جديدة بنفس العميل والبنود والخصومات والعملة والمندوب ─── */
+      duplicateQuotation: (id) => {
+        const state = get()
+        const scoped = assertQuotationAccess(state)
+        const source = scoped.quotations.find((x) => x.id === id)
+        if (!source || source.deletedAt) throw new Error('العرض غير موجود في الفرع الحالي أو محذوف')
+        if (!scoped.customers.some((c) => c.id === source.clientId)) throw new Error('عميل العرض المصدر غير موجود في الفرع الحالي — اختر العميل من جديد')
+        const newId = nextId([...state.quotations, ...state.quotationDeletionRecords])
+        const today = todayLocalIso()
+        const validUntil = todayLocalIso(new Date(new Date(`${today}T00:00:00`).setMonth(new Date(`${today}T00:00:00`).getMonth() + 1)))
+        const copy: Quotation = {
+          ...source,
+          id: newId,
+          quoteNumber: `${source.kind === 'tender' ? 'TN' : 'QT'}-${String(newId).padStart(4, '0')}`,
+          titleAr: `${source.titleAr} — نسخة`,
+          date: today,
+          validUntil,
+          lines: source.lines.map((line) => ({ ...line })),
+          status: 'draft',
+          projectId: null,
+          bidBondMinor: 0,
+          events: [],
+          lostReason: undefined, lostNote: undefined, submittedAt: undefined, wonAt: undefined, lostAt: undefined, acceptance: undefined,
+          copiedFromId: source.id,
+        }
+        const at = localIsoTimestamp(), by = activeUserName(state)
+        set({
+          quotations: [...state.quotations, copy],
+          auditLog: appendAudit(state.auditLog, [{ at, user: by, kind: 'add', title: `نسخ عرض السعر ${source.quoteNumber} ← ${copy.quoteNumber}`, refKey: `quotation:${copy.id}`, ...(copy.branchId != null ? { branchId: copy.branchId } : {}) }]),
+        })
+        return copy
+      },
+
+      /* ─── سجل الإرسال (طلب المالك 2026-12-06): نسخة العرض المرسلة لقطةً في سجل العرض ─── */
+      recordQuotationSend: (id, channel) => {
+        const state = get()
+        const scoped = assertQuotationAccess(state)
+        const q = scoped.quotations.find((x) => x.id === id)
+        if (!q || q.deletedAt) throw new Error('العرض غير موجود في الفرع الحالي أو محذوف')
+        const at = localIsoTimestamp(), by = activeUserName(state)
+        const total = quotationTotals(q.lines, q.discountPercent).grossMinor
+        const event: QuotationEvent = { at, by, kind: 'send', channel, beforeMinor: total, afterMinor: total, snapshot: quotationSnapshot(q) }
+        set({
+          quotations: state.quotations.map((x) => (x.id === id ? { ...x, events: [...(x.events ?? []), event] } : x)),
+          auditLog: appendAudit(state.auditLog, [{ at, user: by, kind: 'edit', title: `إرسال نسخة عرض السعر ${q.quoteNumber} — ${QUOTATION_SEND_CHANNEL_LABELS[channel]}`, refKey: `quotation:${q.id}`, ...(q.branchId != null ? { branchId: q.branchId } : {}) }]),
+        })
+      },
+
+      /* ─── قبول العميل (طلب المالك 2026-12-06): المقدَّم يصبح فائزاً بلقطة ما قُبِل — والفائز يُستكمل بيانات قبوله ─── */
+      recordQuotationAcceptance: (id, acceptance) => {
+        const state = get()
+        const scoped = assertQuotationAccess(state)
+        const q = scoped.quotations.find((x) => x.id === id)
+        if (!q || q.deletedAt) throw new Error('العرض غير موجود في الفرع الحالي أو محذوف')
+        if (q.status !== 'submitted' && q.status !== 'won') throw new Error('قبول العميل يُسجَّل للعرض المقدَّم (فيعلَن فائزاً) أو الفائز (لاستكمال بيانات القبول)')
+        const by = acceptance.by.trim()
+        if (!by) throw new Error('اسم من قبل العرض (بالنيابة عن العميل) مطلوب')
+        if (!QUOTATION_ACCEPTANCE_CHANNEL_LABELS[acceptance.channel]) throw new Error('قناة القبول غير معروفة')
+        const at = localIsoTimestamp(), byUser = activeUserName(state)
+        const snapshot = quotationSnapshot(q)
+        const total = quotationTotals(q.lines, q.discountPercent).grossMinor
+        const event: QuotationEvent = { at, by: byUser, kind: 'acceptance', from: q.status, to: 'won', channel: acceptance.channel, note: [by, acceptance.note?.trim()].filter(Boolean).join(' — '), beforeMinor: total, afterMinor: total, snapshot }
+        const patch: Partial<Quotation> = {
+          status: 'won', wonAt: q.wonAt ?? at,
+          acceptance: { at, by, channel: acceptance.channel, ...(acceptance.note?.trim() ? { note: acceptance.note.trim() } : {}) },
+        }
+        set({
+          quotations: state.quotations.map((x) => (x.id === id ? { ...x, ...patch, events: [...(x.events ?? []), event] } : x)),
+          auditLog: appendAudit(state.auditLog, [{ at, user: byUser, kind: 'edit', title: `قبول العميل عرض السعر ${q.quoteNumber} — ${QUOTATION_ACCEPTANCE_CHANNEL_LABELS[acceptance.channel]} (بالنيابة: ${sanitizeText(by, 60)})`, refKey: `quotation:${q.id}`, ...(q.branchId != null ? { branchId: q.branchId } : {}) }]),
+        })
+        return { ...q, ...patch, events: [...(q.events ?? []), event] }
+      },
+
       openCustodyFile: (args) => {
         const state = get(), scoped = custodyWriteScope(state)
         const errors = validateCustodyFile(args)
@@ -17985,7 +19182,7 @@ export const useRawDataStore = create<DataState>()(
         if (args.projectId != null && scoped.projects.find(project => project.id === args.projectId)?.status !== 'active') throw new Error('المشروع مقفل — لا تفتح عليه عهدة جديدة')
         if (args.projectId != null) assertProjectOperationalRunning(scoped.projects.find(project => project.id === args.projectId)!)
         if (scoped.employees.find(e => e.id === args.employeeId)?.active === false) throw new Error('لا يمكن فتح عهدة لموظف غير نشط')
-        const id = nextId(state.custodyFiles)
+        const id = nextId(state.custodyFiles, state.idFloors?.custodyFiles ?? 0)
         const openedAt = todayLocalIso()
         const file: CustodyFile = {
           id, fileNumber: custodyFileNumber(id, openedAt),
@@ -18006,8 +19203,8 @@ export const useRawDataStore = create<DataState>()(
         if (![summary.remainingMinor + args.amountMinor, summary.fundedMinor + args.amountMinor].every(Number.isSafeInteger)) throw new Error('رصيد العهدة بعد التمويل خارج الحدود الآمنة')
         const now = custodyPostingNow(state)
         assertTreasuryForPosting(state, args.treasury, 'payment', args.amountMinor)
-        const txId = nextId(state.custodyTxs)
-        const entryId = nextId(state.journal)
+        const txId = nextId(state.custodyTxs, state.idFloors?.custodyTxs ?? 0)
+        const entryId = nextId(state.journal, state.idFloors?.journal ?? 0)
         const entry: JournalEntry = {
           id: entryId, entryNumber: entryId, date: now.slice(0, 10),
           description: `تعزيز عهدة ${file.fileNumber} — ${emp?.nameAr ?? ''}${args.description ? ` — ${args.description}` : ''}`,
@@ -18042,12 +19239,12 @@ export const useRawDataStore = create<DataState>()(
         const entryLines = buildCustodyExpenseEntry(expenseAccount, fromCustodyMinor, excessMinor, `${args.description.trim()} (${file.fileNumber})`, inputVatMinor)
         if (inputVatMinor > 0) {
           const setup = useAppStore.getState().setup
-          if (!resolveBusinessTax(setup.taxRegistrationStatus, setup.vatPercent).canRecoverInputTax) throw new Error('المنشأة غير مؤهلة لضريبة مدخلات قابلة للاسترداد وفق إعداداتها')
-          if (args.confirmRecoverableVat !== true || !args.taxInvoiceRef?.trim()) throw new Error('أكد أهلية خصم الضريبة وأدخل مرجع المستند الضريبي')
+          if (!inputTaxRecoverable({ ...setup, taxNumber: useAppStore.getState().einvoice.taxNumber })) throw new Error('المنشأة غير مؤهلة لضريبة مدخلات قابلة للاسترداد وفق إعداداتها')
+          if (!args.taxInvoiceRef?.trim()) throw new Error('أدخل مرجع المستند الضريبي')
         }
         const now = custodyPostingNow(state)
-        const txId = nextId(state.custodyTxs)
-        const entryId = nextId(state.journal)
+        const txId = nextId(state.custodyTxs, state.idFloors?.custodyTxs ?? 0)
+        const entryId = nextId(state.journal, state.idFloors?.journal ?? 0)
         const emp = state.employees.find((e) => e.id === file.employeeId)
         const entry: JournalEntry = {
           id: entryId, entryNumber: entryId, date: now.slice(0, 10),
@@ -18066,7 +19263,7 @@ export const useRawDataStore = create<DataState>()(
         let projectCosts = state.projectCosts
         if (projectId != null) {
           projectCosts = [...projectCosts, {
-            id: nextId(projectCosts), projectId, kind: 'other' as CostKind,
+            id: nextId(projectCosts, state.idFloors?.projectCosts ?? 0), projectId, kind: 'other' as CostKind,
             amountMinor: args.amountMinor - inputVatMinor, date: now.slice(0, 10),
             ...(inputVatMinor > 0 ? { vatMinor: inputVatMinor, grossMinor: args.amountMinor, invoiceRef: args.taxInvoiceRef!.trim() } : {}),
             custodyFileId: file.id,
@@ -18093,7 +19290,7 @@ export const useRawDataStore = create<DataState>()(
         let entryId: number | null = null
 
         if (entryLines) {
-          entryId = nextId(journal)
+          entryId = nextId(journal, state.idFloors?.journal ?? 0)
           journal = [...journal, {
             id: entryId, entryNumber: entryId, date: now.slice(0, 10),
             description: `تسوية عهدة ${file.fileNumber} — ${emp?.nameAr ?? ''}: مرتجع ${args.returnedMinor}${shortage > 0 ? ` + عجز ${shortage} سلفة تُخصم من الراتب` : ''}`,
@@ -18102,19 +19299,19 @@ export const useRawDataStore = create<DataState>()(
           }]
           if (args.returnedMinor > 0) {
             custodyTxs = [...custodyTxs, {
-              id: nextId(custodyTxs), fileId: file.id, type: 'return' as const, date: now.slice(0, 10),
+              id: nextId(custodyTxs, state.idFloors?.custodyTxs ?? 0), fileId: file.id, type: 'return' as const, date: now.slice(0, 10),
               amountMinor: args.returnedMinor, excessMinor: 0, description: 'مرتجع نقدي عند التسوية',
               treasury: args.treasury, projectId: null, purchaseId: null, journalEntryId: entryId,
             }]
           }
           if (shortage > 0) {
             custodyTxs = [...custodyTxs, {
-              id: nextId(custodyTxs), fileId: file.id, type: 'shortage' as const, date: now.slice(0, 10),
+              id: nextId(custodyTxs, state.idFloors?.custodyTxs ?? 0), fileId: file.id, type: 'shortage' as const, date: now.slice(0, 10),
               amountMinor: shortage, excessMinor: 0, description: 'عجز عهدة — سلفة على الموظف',
               treasury: null, projectId: null, purchaseId: null, journalEntryId: entryId,
             }]
             // العجز يصير سلفة تُخصم من الرواتب على دفعات بحرية المالك (طلب المالك)
-            const advId = nextId(employeeAdvances)
+            const advId = nextId(employeeAdvances, state.idFloors?.employeeAdvances ?? 0)
             employeeAdvances = [...employeeAdvances, {
               id: advId, advanceNumber: `ADV-${String(advId).padStart(4, '0')}`,
               employeeId: file.employeeId, date: now,
@@ -18319,8 +19516,9 @@ export const useRawDataStore = create<DataState>()(
         const access = validateTreasuryTransfer(user?.treasuryAccess, args.fromTreasury, args.toTreasury, value)
         if (access.length) throw new Error(access.join(' — '))
         const now = localIsoTimestamp(), date = args.date || now.slice(0, 10)
+        assertDocumentPostingDate(state, date, 'تحويل العملة')
         if (!isValidExpiryDate(date) || date > now.slice(0, 10) || flows.some(flow => flow.currency === currency && (flow.treasury === args.fromTreasury || flow.treasury === args.toTreasury) && (!isValidExpiryDate(flow.date) || flow.date > date))) throw new Error('تاريخ التحويل يسبق حركة ذات صلة أو يقع في المستقبل — راجع التاريخ')
-        const id = nextId(state.fxConversions), docNumber = `FXC-${String(id).padStart(4, '0')}`, entryId = nextId(state.journal)
+        const id = nextId(state.fxConversions, state.idFloors?.fxConversions ?? 0), docNumber = `FXC-${String(id).padStart(4, '0')}`, entryId = nextId(state.journal, state.idFloors?.journal ?? 0)
         const lines: JournalLine[] = [{ accountCode: args.toTreasury, debit: value, credit: 0, note: 'استلام عملة بين الخزائن بتكلفتها' }, { accountCode: args.fromTreasury, debit: 0, credit: value, note: 'إخراج عملة بين الخزائن بتكلفتها' }]
         assertBalanced(lines)
         const entry: JournalEntry = { id: entryId, entryNumber: entryId, date, description: `تحويل ${currency} بين الخزائن ${docNumber}`, sourceType: 'fx_conversion', sourceId: id, lines, createdBy: activeUserName(state), createdAt: now, reversedByEntryId: null, reversesEntryId: null }
@@ -18388,7 +19586,7 @@ export const useRawDataStore = create<DataState>()(
         fxHoldingsFromFlows(afterFlows, book.decimals)
         const afterIssues = fxConversionHistoryIssues(scoped.fxConversions.filter(row => row.id !== doc.id), afterFlows, book.code, book.decimals)
         if (afterIssues.length) throw new Error(`عكس التحويل يتعارض مع تاريخ العملة: ${afterIssues.join('، ')}`)
-        const now = localIsoTimestamp(), id = nextId(state.journal)
+        const now = localIsoTimestamp(), id = nextId(state.journal, state.idFloors?.journal ?? 0)
         if (!isValidExpiryDate(doc.date) || doc.date > now.slice(0, 10)) throw new Error('تاريخ التحويل غير صالح أو لاحق لتاريخ التصحيح — يلزم المراجعة')
         const reversal: JournalEntry = { id, entryNumber: id, date: now.slice(0, 10), description: `عكس تحويل ${doc.docNumber} — ${args.reason.trim()}`, sourceType: 'reversal', sourceId: original.id, lines: buildReversalLines(original.lines), createdBy: activeUserName(state), createdAt: now, reversedByEntryId: null, reversesEntryId: original.id }
         set({ journal: [...state.journal.map(entry => entry.id === original.id ? { ...entry, reversedByEntryId: id } : entry), reversal], fxConversions: state.fxConversions.map(row => row.id === doc.id ? { ...row, reversalEntryId: id } : row) })
@@ -18425,15 +19623,16 @@ export const useRawDataStore = create<DataState>()(
         const errors = validateFxConversion(input, holding ? holding.amountMinor : null)
         if (errors.length) throw new Error(errors.join(' — '))
         const computed = computeFxConversion(input)
-        const docId = nextId(state.fxConversions)
+        const docId = nextId(state.fxConversions, state.idFloors?.fxConversions ?? 0)
         const docNumber = `FXC-${String(docId).padStart(4, '0')}`
         const now = localIsoTimestamp()
         const date = args.date || now.slice(0, 10)
+        assertDocumentPostingDate(state, date, 'صرف العملة')
         const fromTxt = (args.fromAmountMinor / 10 ** args.fromDecimals).toFixed(args.fromDecimals)
         const toTxt = (computed.toAmountMinor / 10 ** args.toDecimals).toFixed(args.toDecimals)
         const label = `${fromTxt} ${from} → ${toTxt} ${to}`
         const lines = buildFxConversionEntry(input, computed, `${docNumber} — ${label}`)
-        const entryId = nextId(state.journal)
+        const entryId = nextId(state.journal, state.idFloors?.journal ?? 0)
         const entry: JournalEntry = {
           id: entryId, entryNumber: entryId, date,
           description: `تحويل عملة ${docNumber}: ${label}${args.feeMinor > 0 ? ` · مصاريف ${(args.feeMinor / 10 ** book.decimals).toFixed(book.decimals)}` : ''}${computed.gainMinor > 0 ? ` · ربح فرق عملة ${(computed.gainMinor / 10 ** book.decimals).toFixed(book.decimals)}` : ''}${computed.lossMinor > 0 ? ` · خسارة فرق عملة ${(computed.lossMinor / 10 ** book.decimals).toFixed(book.decimals)}` : ''}`,
@@ -18460,10 +19659,16 @@ export const useRawDataStore = create<DataState>()(
         const state = get()
         const project = state.projects.find((p) => p.id === args.projectId)
         if (!project) throw new Error('المشروع غير موجود')
+        // أسعار BOQ الشاملة لا يجوز تمريرها كصافي ثم إضافة الضريبة مجدداً.
+        if (project.contractGrossMinor != null && (project.contractVatPercent ?? 0) > 0 && (args.extractLines?.length || args.extractQtyLines?.length || state.projectExtracts.some(row => row.projectId === project.id && row.lines?.length))) throw new Error('أسعار بنود العقد شاملة للضريبة — مسار المستخلص البندي موقوف مؤقتاً لمنع إضافة الضريبة مرتين؛ راجع المستخلصات السابقة مع المحاسب')
         assertProjectCustomerBranch(state, project)
         assertQuantityChangeLinks(state.boqItems.filter(item => item.projectId === project.id), state.changeOrders.filter(order => order.projectId === project.id))
         if (project.status === 'completed') throw new Error('المشروع مقفل — لا مستخلصات جديدة')
         assertProjectOperationalRunning(project)
+        // البند 2 — عقد «تكلفة + هامش»: يُستخلص من التكاليف المؤهلة (costPlus) لا بمبلغ إجمالي ولا ببنود الكميات
+        const costPlusContract = projectContractType(project) === 'cost_plus'
+        if (costPlusContract !== !!args.costPlus) throw new Error(costPlusContract ? 'عقد التكلفة + هامش يُستخلص من التكاليف المؤهلة (costPlus) — لا بمبلغ إجمالي ولا ببنود الكميات' : 'المشروع ليس عقد «تكلفة + هامش» — استخلص بالمبلغ أو ببنود جدول الكميات')
+        if (args.costPlus && (args.grossMinor != null || args.extractLines?.length || args.extractQtyLines?.length)) throw new Error('مستخلص التكلفة + هامش يُحسب من التكاليف المؤهلة — لا تدخل مبلغاً أو بنوداً')
         if (state.branches.length && !getEffectiveActiveBranch(state)) throw new Error('اختر الفرع قبل إصدار المستخلص')
         const documentDate = args.date ?? todayLocalIso()
         assertInvoicePostingDate(state, documentDate)
@@ -18483,14 +19688,31 @@ export const useRawDataStore = create<DataState>()(
           const claimed = state.projectExtracts
             .filter((e) => e.projectId === project.id && e.id !== (excludeExtractId ?? -1))
             .reduce((a, e) => a + e.totals.grossMinor, 0)
-          if (claimed + newGross > effective) {
-            throw new Error(`المستخلصات (${fmtMinorPlain(claimed + newGross)}) ستتجاوز قيمة العقد الفعلية (${fmtMinorPlain(effective)}) — المتبقي ${fmtMinorPlain(effective - claimed)}؛ اعتمد أمر تغيير بالفارق أولاً أو خفّض قيمة المستخلص`)
+          if (costPlusContract) {
+            // التكلفة + هامش: السقف هو السقف التعاقدي الاختياري فقط — قيمة العقد تقدير ولا تُقاس بها الأعمال؛ الختامي لا يشترط مساواة
+            const cap = projectCostPlusCeilingMinor(project)
+            if (cap != null && claimed + newGross > cap) throw new Error(`المستخلصات التراكمية (${fmtMinorPlain(claimed + newGross)}) تتجاوز السقف التعاقدي للتكلفة + هامش (${fmtMinorPlain(cap)}) — اعتمد أمر تغيير للسقف أولاً`)
+            if (cap != null) {
+              const projectInvoices = state.sales.filter(invoice => invoice.projectId === project.id)
+              const invoiceIds = new Set(projectInvoices.map(invoice => invoice.id))
+              assertQuantityCreditBillingBasis(state, project.id)
+              const billing = computeProjectBillingGuard({ contractValueMinor: project.contractValueMinor, changeOrders: state.changeOrders.filter(order => order.projectId === project.id), extracts: state.projectExtracts.filter(row => row.projectId === project.id), saleInvoices: projectInvoices, saleReturns: state.saleReturns.filter(row => invoiceIds.has(row.saleId)) })
+              if (!Number.isSafeInteger(billing.extraInvoicedNetMinor) || billing.extraInvoicedNetMinor < 0 || claimed + newGross + billing.extraInvoicedNetMinor > cap) throw new Error('المستخلص مع فواتير المشروع الإضافية يتجاوز السقف التعاقدي للتكلفة + هامش — راجع الفواتير')
+            }
+            if (!Number.isSafeInteger(claimed + newGross)) throw new Error('قيمة المستخلصات غير آمنة — راجع البيانات')
+            if (args.isFinal && state.projectExtracts.some(e => e.projectId === project.id && (e.refundedMinor ?? 0) > 0)) throw new Error('يوجد مرتجع مستخلص سابق — راجع تسوية العقد قبل المستخلص الختامي')
+            return
+          }
+          // العقد القياسي بهامش إعادة قياس: سقف القيمة يتسع بنسبة الهامش نفسها (الكميات تقديرية)؛ المقطوعي بلا هامش
+          const { ceiling, tolerance } = contractExtractValueCeiling(project, effective)
+          if (claimed + newGross > ceiling) {
+            throw new Error(`المستخلصات (${fmtMinorPlain(claimed + newGross)}) ستتجاوز قيمة العقد الفعلية${tolerance > 0 ? ` مع هامش ${tolerance}٪` : ''} (${fmtMinorPlain(ceiling)}) — المتبقي ${fmtMinorPlain(ceiling - claimed)}؛ اعتمد أمر تغيير بالفارق أولاً أو خفّض قيمة المستخلص`)
           }
           const projectInvoices = state.sales.filter(invoice => invoice.projectId === project.id)
           const invoiceIds = new Set(projectInvoices.map(invoice => invoice.id))
           assertQuantityCreditBillingBasis(state, project.id)
           const billing = computeProjectBillingGuard({ contractValueMinor: project.contractValueMinor, changeOrders: state.changeOrders.filter(order => order.projectId === project.id), extracts: state.projectExtracts.filter(row => row.projectId === project.id), saleInvoices: projectInvoices, saleReturns: state.saleReturns.filter(row => invoiceIds.has(row.saleId)) })
-          if (!Number.isSafeInteger(billing.extraInvoicedNetMinor) || billing.extraInvoicedNetMinor < 0 || claimed + newGross + billing.extraInvoicedNetMinor > effective) throw new Error('المستخلص مع فواتير المشروع الإضافية يتجاوز قيمة العقد — راجع الفواتير أو اعتمد أمر تغيير أولاً')
+          if (!Number.isSafeInteger(billing.extraInvoicedNetMinor) || billing.extraInvoicedNetMinor < 0 || claimed + newGross + billing.extraInvoicedNetMinor > ceiling) throw new Error(`المستخلص مع فواتير المشروع الإضافية يتجاوز قيمة العقد${tolerance > 0 ? ` مع هامش ${tolerance}٪` : ''} — راجع الفواتير أو اعتمد أمر تغيير أولاً`)
           if (!Number.isSafeInteger(effective) || !Number.isSafeInteger(claimed + newGross)) throw new Error('قيمة العقد أو المستخلصات غير آمنة — راجع البيانات')
           if (args.isFinal && state.projectExtracts.some(e => e.projectId === project.id && (e.refundedMinor ?? 0) > 0)) throw new Error('يوجد مرتجع مستخلص سابق — راجع تسوية العقد قبل المستخلص الختامي')
           if (args.isFinal && claimed + newGross !== effective) throw new Error(`المستخلص الختامي يتطلب مساواة إجمالي المستخلصات لقيمة العقد الفعلية؛ الفرق ${fmtMinorPlain(effective - claimed - newGross)} — راجع كميات العقد وأوامر التغيير`)
@@ -18500,7 +19722,7 @@ export const useRawDataStore = create<DataState>()(
           const drafts = state.projectExtractDrafts.filter(row => row.projectId === project.id)
           if (drafts.length !== 1 || drafts[0].basis !== projectSurveyDraftBasis(state, project.id)) throw new Error('مسودة المستخلص متقادمة أو غير موجودة — جهزها مجدداً من الحصر')
         }
-        if (state.projectExtracts.some((x) => x.projectId === project.id && x.isFinal)) {
+        if (projectFinalLocked(state.projectExtracts, state.finalExtractReopens, project.id)) {
           throw new Error('صدر المستخلص الختامي لهذا المشروع — لا مستخلصات بعده، أفرج عن المحتجز لإقفاله')
         }
         // لا تتجاوز مسارات المبلغ والنسبة حارس تسلسل الكميات بعد إشعار قائم.
@@ -18511,7 +19733,13 @@ export const useRawDataStore = create<DataState>()(
         if (args.extractQtyLines?.length && args.extractLines?.length) throw new Error('اختر إدخال النسبة أو الكمية لا كليهما')
         const surveys = state.projectSurveys.filter(row => row.projectId === project.id)
         if (surveys.length > 1) throw new Error('يوجد أكثر من حصر رئيسي للمشروع — راجع البيانات')
-        if (args.extractQtyLines?.length) {
+        let costPlusBreakdown: CostPlusBreakdown | undefined
+        if (args.costPlus) {
+          // البند 2: التراكمي = Σ المؤهلة حتى التاريخ × (1 + هامش فئتها) بعد السقف؛ والحالي = التراكمي − السابق الصافي
+          costPlusBreakdown = computeCostPlusBreakdown({ project, costs: state.projectCosts.filter(c => c.projectId === project.id), extracts: state.projectExtracts.filter(e => e.projectId === project.id), asOfDate: documentDate })
+          if (costPlusBreakdown.currentMinor <= 0) throw new Error(costPlusNothingToBillMessage(costPlusBreakdown))
+          gross = costPlusBreakdown.currentMinor
+        } else if (args.extractQtyLines?.length) {
           const prior = state.projectExtracts.filter(e => e.projectId === project.id)
           const journal = customerReviewJournal(state)
           for (const ex of prior) {
@@ -18523,7 +19751,7 @@ export const useRawDataStore = create<DataState>()(
             }
           }
           assertProjectExtractRefundIntegrity(prior, journal)
-          const r = computeQuantityExtractLines(args.extractQtyLines, state.boqItems.filter(b => b.projectId === project.id), prior, args.acceptEstimatedPrior)
+          const r = computeQuantityExtractLines(args.extractQtyLines, state.boqItems.filter(b => b.projectId === project.id), prior, args.acceptEstimatedPrior, projectQuantityTolerance(project))
           extractLinesComputed = r.computed
           gross = r.grossMinor
         } else if (args.extractLines && args.extractLines.length > 0) {
@@ -18547,7 +19775,7 @@ export const useRawDataStore = create<DataState>()(
         const approvalRequests = planApprovalConsumption(state, 'project_extract', project.id, `مستخلص جديد — ${project.nameAr}`, gross)
         extractCeiling(gross)
         const totals = computeExtractTotals(gross, project.retentionPercent, args.vatPercent)
-        const id = nextId(state.projectExtracts)
+        const id = nextId(state.projectExtracts, state.idFloors?.projectExtracts ?? 0)
         const extractNumber = `PRX-${String(id).padStart(4, '0')}`
         // استرداد الدفعة المقدمة (اختياري): يخصم من مستحق المستخلص ويطفئ 2109
         const recovery = args.advanceRecoveryMinor ?? 0
@@ -18563,10 +19791,10 @@ export const useRawDataStore = create<DataState>()(
           guardCreditLimit(get(), project.clientId ?? null, Math.max(totals.dueMinor - recovery, 0), args.creditLimitOverrideBy)
         }
         const lines = recovery > 0
-          ? buildExtractEntryWithAdvance(totals, args.payment, extractNumber, treasury, recovery)
+          ? buildExtractEntryWithAdvanceTax(totals, args.payment, extractNumber, treasury, recovery, advancePlan.recoveredVatMinor)
           : buildExtractEntry(totals, args.payment, extractNumber, treasury)
         const now = localIsoTimestamp()
-        const entryId = nextId(state.journal)
+        const entryId = nextId(state.journal, state.idFloors?.journal ?? 0)
         const entry: JournalEntry = {
           id: entryId, entryNumber: entryId, date: documentDate,
           description: `مستخلص ${extractNumber} — ${project.nameAr}`,
@@ -18579,6 +19807,7 @@ export const useRawDataStore = create<DataState>()(
           lines: extractLinesComputed?.map((c) => ({ boqItemId: c.boqItemId, code: c.code, descriptionAr: c.descriptionAr, prevProgressPercent: c.prevProgressPercent, newProgressPercent: c.newProgressPercent, lineValueMinor: c.lineValueMinor, ...(c.newExecutedQty != null ? { prevExecutedQty: c.prevExecutedQty, newExecutedQty: c.newExecutedQty, previousQtyEstimated: c.previousQtyEstimated, contractQty: state.boqItems.find(b => b.id === c.boqItemId)?.qty, unitPriceMinor: state.boqItems.find(b => b.id === c.boqItemId)?.unitPriceMinor, unit: state.boqItems.find(b => b.id === c.boqItemId)?.unit } : {}) })),
           ...(recovery > 0 ? { advanceRecoveryMinor: recovery, advanceAllocations: advancePlan.allocations } : {}),
           ...(args.isFinal ? { isFinal: true } : {}),
+          ...(costPlusBreakdown ? { costPlus: { version: 1 as const, ...costPlusBreakdown } } : {}),
         }
         // تحديث نسب إنجاز بنود BOQ تلقائياً من المستخلص (ربط العقد بالمستخلص — AccFlex)
         const updatedBoq = extractLinesComputed
@@ -18616,11 +19845,14 @@ export const useRawDataStore = create<DataState>()(
         if (extract.createdAt && (!Number.isFinite(Date.parse(extract.createdAt)) || extract.date.slice(0, 10) !== todayLocalIso(new Date(extract.createdAt)))) throw new Error('المستخلص مؤرخ قبل وقت تسجيله — لا يُعدّل عبر مسار يعيد تأريخه؛ راجع المحاسب')
         const project = scoped.projects.find((p) => p.id === extract.projectId)
         if (!project) throw new Error('المشروع غير موجود في هذا الفرع')
+        if (project.contractGrossMinor != null && (project.contractVatPercent ?? 0) > 0 && (args.extractLines?.length || args.extractQtyLines?.length || state.projectExtracts.some(row => row.projectId === project.id && row.lines?.length))) throw new Error('أسعار بنود العقد شاملة للضريبة — تعديل المستخلص موقوف مؤقتاً لمنع إضافة الضريبة مرتين؛ راجع المستخلصات السابقة مع المحاسب')
         if (args.isFinal !== undefined && typeof args.isFinal !== 'boolean') throw new Error('طبيعة المستخلص الختامي غير صالحة')
-        if (extract.isFinal && args.isFinal === false) throw new Error('لا يمكن تحويل المستخلص الختامي إلى جزئي — إعادة فتحه تتطلب معالجة مستقلة')
+        if (extract.isFinal && args.isFinal === false) throw new Error('لا يمكن تحويل المستخلص الختامي إلى جزئي — الأصل لا يُمسّ؛ استخدم مستند إعادة فتح الختامي')
+        // 1.0.85 (د5): الختامي المُعاد فتحه لا يُعدَّل — مستند إعادة الفتح يشير إليه وبقيده، والأعمال اللاحقة في مستخلصات جديدة بتاريخها الفعلي
+        if (state.finalExtractReopens.some(row => row.finalExtractId === extract.id)) throw new Error('هذا الختامي أُعيد فتحه بمستند معتمد — لا يُعدَّل؛ سجّل الأعمال اللاحقة في مستخلص جديد بتاريخه الفعلي')
         const isFinal = extract.isFinal === true || args.isFinal === true
         const otherExtracts = state.projectExtracts.filter(row => row.projectId === project.id && row.id !== extract.id)
-        if (isFinal && otherExtracts.some(row => row.isFinal || row.id > extract.id)) throw new Error('يوجد مستخلص ختامي أو أحدث — لا يمكن اعتماد هذا المستخلص ختامياً')
+        if (isFinal && (otherExtracts.some(row => (row.isFinal && !reopenedFinalExtractIds(state.finalExtractReopens).has(row.id))) || otherExtracts.some(row => row.id > extract.id))) throw new Error('يوجد مستخلص ختامي أو أحدث — لا يمكن اعتماد هذا المستخلص ختامياً')
         assertProjectCustomerBranch(state, project, extract)
         assertQuantityChangeLinks(state.boqItems.filter(item => item.projectId === project.id), state.changeOrders.filter(order => order.projectId === project.id))
         assertProjectExtractRefundIntegrity(scoped.projectExtracts.filter(e => e.projectId === extract.projectId), customerReviewJournal(state))
@@ -18642,6 +19874,12 @@ export const useRawDataStore = create<DataState>()(
         const linkedSurvey = state.projectSurveys.filter(row => row.projectId === project.id)
         if (linkedSurvey.length > 1) throw new Error('يوجد أكثر من حصر رئيسي للمشروع — راجع البيانات')
         const recomputeLines = !!(args.extractLines?.length || args.extractQtyLines?.length)
+        // البند 2 — مستخلص التكلفة + هامش يُعدَّل بإعادة احتسائه من التكاليف المؤهلة فقط (لا مبلغ ولا بنود)
+        const costPlusContract = projectContractType(project) === 'cost_plus'
+        const isCostPlusExtract = extract.costPlus != null
+        if (isCostPlusExtract !== !!args.costPlus) throw new Error(isCostPlusExtract ? 'مستخلص التكلفة + هامش يُعدَّل بإعادة احتسابه من التكاليف المؤهلة (costPlus) — لا بمبلغ أو بنود' : 'هذا المستخلص ليس تكلفة + هامش — استعمل المبلغ أو البنود')
+        if (args.costPlus && !costPlusContract) throw new Error('نوع عقد المشروع ليس تكلفة + هامش — راجع بيانات المشروع قبل تعديل المستخلص')
+        if (args.costPlus && (args.grossMinor != null || recomputeLines)) throw new Error('مستخلص التكلفة + هامش يُحسب من التكاليف المؤهلة — لا تدخل مبلغاً أو بنوداً')
         if (recomputeLines) {
           const mine = new Set([...(extract.lines ?? []).map((l) => l.boqItemId), ...(args.extractQtyLines ?? []).map(line => line.boqItemId), ...(args.extractLines ?? []).map(line => line.boqItemId)])
           const later = state.projectExtracts.find((e) => e.projectId === extract.projectId && e.id > extract.id && e.lines?.some((l) => mine.has(l.boqItemId)))
@@ -18661,11 +19899,11 @@ export const useRawDataStore = create<DataState>()(
         if (extract.payment === 'cash' && previousReceipt > 0) {
           // عكس قيد نقدي يعيد إخراج المبلغ من حساب التحصيل الأصلي؛ لا يُخمن
           // من الإعداد الحالي ولا يتجاوز صلاحية الرد حتى لو تغيّر الدفع لآجل.
-          const receiptLines = original.lines.filter(line => line.debit > 0 && !['1105', '2109'].includes(line.accountCode))
+          const receiptLines = original.lines.filter(line => line.debit > 0 && !['1105', '2109', '2102'].includes(line.accountCode))
           if (receiptLines.length !== 1 || receiptLines[0].debit !== previousReceipt || receiptLines[0].credit !== 0) throw new FinancialDataReviewError(`خزينة المستخلص ${extract.extractNumber}`)
           assertTreasuryForPosting(state, receiptLines[0].accountCode, 'refund', previousReceipt)
         }
-        const reversalId = nextId(state.journal)
+        const reversalId = nextId(state.journal, state.idFloors?.journal ?? 0)
         const reversal: JournalEntry = {
           id: reversalId, entryNumber: reversalId, date: now.slice(0, 10),
           description: `عكس ${extract.extractNumber} للتعديل — ${reason}`,
@@ -18696,7 +19934,12 @@ export const useRawDataStore = create<DataState>()(
         /* ④ إعادة البناء من الحالة المرجَعة — نفس حراس الإصدار (نفس الرقم والمعرف) */
         let extractLinesComputed: ExtractLineComputed[] | undefined
         let gross = args.grossMinor ?? 0
-        if (recomputeLines) {
+        let costPlusBreakdown: CostPlusBreakdown | undefined
+        if (args.costPlus) {
+          costPlusBreakdown = computeCostPlusBreakdown({ project, costs: scoped.projectCosts.filter(c => c.projectId === project.id), extracts: scoped.projectExtracts.filter(e => e.projectId === project.id && e.id !== extract.id), asOfDate: now.slice(0, 10) })
+          if (costPlusBreakdown.currentMinor <= 0) throw new Error(costPlusNothingToBillMessage(costPlusBreakdown))
+          gross = costPlusBreakdown.currentMinor
+        } else if (recomputeLines) {
           if (args.extractQtyLines?.length) {
             const prior = state.projectExtracts.filter(e => e.projectId === project.id && e.id < extract.id)
             const journal = customerReviewJournal(state)
@@ -18711,7 +19954,7 @@ export const useRawDataStore = create<DataState>()(
             assertProjectExtractRefundIntegrity(prior, journal)
           }
           const r = args.extractQtyLines?.length
-            ? computeQuantityExtractLines(args.extractQtyLines, boqAfterRevert.filter(b => b.projectId === project.id), state.projectExtracts.filter(e => e.projectId === project.id && e.id < extract.id), args.acceptEstimatedPrior)
+            ? computeQuantityExtractLines(args.extractQtyLines, boqAfterRevert.filter(b => b.projectId === project.id), state.projectExtracts.filter(e => e.projectId === project.id && e.id < extract.id), args.acceptEstimatedPrior, projectQuantityTolerance(project))
             : computeExtractLines(args.extractLines!, boqAfterRevert.filter((b) => b.projectId === project.id))
           extractLinesComputed = r.computed
           gross = r.grossMinor
@@ -18720,19 +19963,25 @@ export const useRawDataStore = create<DataState>()(
         // بوابة الموافقات: تعديل مستخلص إجراء حرج كالإصدار — تُقاس بقيمة المستخلص الجديدة
         const approvalRequests = planApprovalConsumption(state, 'project_extract', project.id, `تعديل مستخلص ${extract.extractNumber} — ${project.nameAr}`, gross)
         /* سقف العقد مع إقصاء قيمة هذا المستخلص القديمة — التعديل يعيد حساب المتراكم كأنه استُبدل */
-        {
+        if (costPlusContract) {
+          const cap = projectCostPlusCeilingMinor(project)
+          const claimedOthers = state.projectExtracts.filter((e) => e.projectId === project.id && e.id !== extract.id).reduce((a, e) => a + e.totals.grossMinor, 0)
+          if (cap != null && claimedOthers + gross > cap) throw new Error(`بعد التعديل ستتجاوز المستخلصات التراكمية (${fmtMinorPlain(claimedOthers + gross)}) السقف التعاقدي للتكلفة + هامش (${fmtMinorPlain(cap)}) — اعتمد أمر تغيير للسقف أو راجع التكاليف`)
+          if (isFinal && state.projectExtracts.some(e => e.projectId === project.id && e.id !== extract.id && (e.refundedMinor ?? 0) > 0)) throw new Error('يوجد مرتجع مستخلص سابق — راجع تسوية العقد قبل المستخلص الختامي')
+        } else {
           const effective = effectiveContractValue(project.contractValueMinor, state.changeOrders.filter((o) => o.projectId === project.id))
           const claimed = state.projectExtracts
             .filter((e) => e.projectId === project.id && e.id !== extract.id)
             .reduce((a, e) => a + e.totals.grossMinor, 0)
-          if (claimed + gross > effective) {
-            throw new Error(`بعد التعديل سيتجاوز المتراكم (${fmtMinorPlain(claimed + gross)}) قيمة العقد الفعلية (${fmtMinorPlain(effective)}) — المتبقي ${fmtMinorPlain(effective - claimed)}؛ اعتمد أمر تغيير أو خفّض القيمة`)
+          const { ceiling, tolerance } = contractExtractValueCeiling(project, effective)
+          if (claimed + gross > ceiling) {
+            throw new Error(`بعد التعديل سيتجاوز المتراكم (${fmtMinorPlain(claimed + gross)}) قيمة العقد الفعلية${tolerance > 0 ? ` مع هامش ${tolerance}٪` : ''} (${fmtMinorPlain(ceiling)}) — المتبقي ${fmtMinorPlain(ceiling - claimed)}؛ اعتمد أمر تغيير أو خفّض القيمة`)
           }
           const projectInvoices = state.sales.filter(invoice => invoice.projectId === project.id)
           const invoiceIds = new Set(projectInvoices.map(invoice => invoice.id))
           assertQuantityCreditBillingBasis(state, project.id)
           const billing = computeProjectBillingGuard({ contractValueMinor: project.contractValueMinor, changeOrders: state.changeOrders.filter(order => order.projectId === project.id), extracts: state.projectExtracts.filter(row => row.projectId === project.id), saleInvoices: projectInvoices, saleReturns: state.saleReturns.filter(row => invoiceIds.has(row.saleId)) })
-          if (!Number.isSafeInteger(billing.extraInvoicedNetMinor) || billing.extraInvoicedNetMinor < 0 || claimed + gross + billing.extraInvoicedNetMinor > effective) throw new Error('المستخلص مع فواتير المشروع الإضافية يتجاوز قيمة العقد — راجع الفواتير أو اعتمد أمر تغيير أولاً')
+          if (!Number.isSafeInteger(billing.extraInvoicedNetMinor) || billing.extraInvoicedNetMinor < 0 || claimed + gross + billing.extraInvoicedNetMinor > ceiling) throw new Error(`المستخلص مع فواتير المشروع الإضافية يتجاوز قيمة العقد${tolerance > 0 ? ` مع هامش ${tolerance}٪` : ''} — راجع الفواتير أو اعتمد أمر تغيير أولاً`)
           if (!Number.isSafeInteger(effective) || !Number.isSafeInteger(claimed + gross)) throw new Error('قيمة العقد أو المستخلصات غير آمنة — راجع البيانات')
           const hasFinal = isFinal || state.projectExtracts.some(e => e.projectId === project.id && e.id !== extract.id && e.isFinal)
           if (hasFinal && state.projectExtracts.some(e => e.projectId === project.id && (e.refundedMinor ?? 0) > 0)) throw new Error('يوجد مرتجع مستخلص سابق — راجع تسوية العقد قبل المستخلص الختامي')
@@ -18751,7 +20000,7 @@ export const useRawDataStore = create<DataState>()(
           guardCreditLimit(get(), project.clientId ?? null, increase, args.creditLimitOverrideBy)
         }
         const lines = recovery > 0
-          ? buildExtractEntryWithAdvance(totals, args.payment, extract.extractNumber, treasury, recovery)
+          ? buildExtractEntryWithAdvanceTax(totals, args.payment, extract.extractNumber, treasury, recovery, advancePlan.recoveredVatMinor)
           : buildExtractEntry(totals, args.payment, extract.extractNumber, treasury)
         const entryId = reversalId + 1 /* القيد العاكس استولى على nextId — البديل بعده مباشرة */
         const entry: JournalEntry = {
@@ -18766,6 +20015,7 @@ export const useRawDataStore = create<DataState>()(
           lines: extractLinesComputed?.map((c) => ({ boqItemId: c.boqItemId, code: c.code, descriptionAr: c.descriptionAr, prevProgressPercent: c.prevProgressPercent, newProgressPercent: c.newProgressPercent, lineValueMinor: c.lineValueMinor, ...(c.newExecutedQty != null ? { prevExecutedQty: c.prevExecutedQty, newExecutedQty: c.newExecutedQty, previousQtyEstimated: c.previousQtyEstimated, contractQty: state.boqItems.find(b => b.id === c.boqItemId)?.qty, unitPriceMinor: state.boqItems.find(b => b.id === c.boqItemId)?.unitPriceMinor, unit: state.boqItems.find(b => b.id === c.boqItemId)?.unit } : {}) })),
           ...(recovery > 0 ? { advanceRecoveryMinor: recovery, advanceAllocations: advancePlan.allocations } : { advanceRecoveryMinor: undefined, advanceAllocations: undefined }),
           ...(isFinal ? { isFinal: true } : { isFinal: undefined }),
+          ...(costPlusBreakdown ? { costPlus: { version: 1 as const, ...costPlusBreakdown } } : {}),
           lastEditReason: reason, editedAt: now, editReversalEntryId: reversalId,
         }
         /* ⑤ تقدم BOQ الجديد واسترداد الدفعة الجديد (FIFO الأقدم أولاً) */
@@ -18800,6 +20050,7 @@ export const useRawDataStore = create<DataState>()(
         const state = getBranchScopedDataState(get())
         get().getProjectCostBreakdown(projectId) // تحقق من مبالغ وبنود تكلفة المشروع قبل المقارنة.
         const payroll = get().getProjectPayrollCosts(projectId)
+        const commitments = get().getProjectCommitments(projectId)
         return budgetVarianceReport(
           state.projectBudgets.filter((b) => b.projectId === projectId),
           [
@@ -18809,7 +20060,20 @@ export const useRawDataStore = create<DataState>()(
                 : [{ kind: c.kind, amountMinor: c.amountMinor }]),
             ...payroll.map((row) => ({ kind: 'labor' as CostKind, amountMinor: row.amountMinor })),
           ],
+          (Object.keys(commitments.rows) as CostKind[]).map((kind) => ({ kind, amountMinor: commitments.rows[kind] })),
         )
+      },
+      getProjectCommitments: (projectId) => {
+        const raw = get()
+        // المشروع نفسه يجب أن يكون في الفرع الحالي؛ أوامر الشراء والعقود تُقرأ خامًا مفلترة بمعرّف المشروع
+        // حتى لا يُخفى التزام لأن مخزن الأمر/مورده خارج نطاق الفرع (الالتزام يتبع المشروع لا المورد).
+        if (!getBranchScopedDataState(raw).projects.some((row) => row.id === projectId)) throw new Error('المشروع غير موجود في الفرع الحالي')
+        return projectCommitments({
+          projectId,
+          purchaseOrders: raw.purchaseOrders.filter((o) => o.projectId === projectId).map((o) => ({ id: o.id, orderNumber: o.orderNumber, status: o.status, projectId: o.projectId ?? null, supplierName: o.supplierName, lines: o.lines.map((l) => ({ nameAr: l.nameAr, qty: l.qty, receivedQty: l.receivedQty, unitPriceMinor: l.unitPriceMinor })) })),
+          subcontracts: raw.subContracts.filter((sc) => sc.projectId === projectId).map((sc) => ({ id: sc.id, contractNumber: sc.contractNumber, status: sc.status, projectId: sc.projectId, contractorName: sc.contractorName, scopeAr: sc.scopeAr, contractValueMinor: sc.contractValueMinor })),
+          certificates: raw.subCertificates.filter((c) => raw.subContracts.some((sc) => sc.id === c.contractId && sc.projectId === projectId)).map((c) => ({ contractId: c.contractId, amountMinor: c.amountMinor })),
+        })
       },
       addProjectTask: (args) => {
         const state = get()
@@ -18819,7 +20083,7 @@ export const useRawDataStore = create<DataState>()(
         const errors = validateProjectTask(args)
         if (errors.length) throw new Error(errors[0])
         if (args.boqItemId !== null && !state.boqItems.some((b) => b.id === args.boqItemId && b.projectId === args.projectId)) throw new Error('بند BOQ المربوط غير موجود في هذا المشروع')
-        const task: ProjectTask = { ...args, nameAr: args.nameAr.trim(), id: nextId(state.projectTasks), status: args.progressPercent >= 100 ? 'done' : args.progressPercent > 0 ? 'in_progress' : 'pending' }
+        const task: ProjectTask = { ...args, nameAr: args.nameAr.trim(), id: nextId(state.projectTasks, state.idFloors?.projectTasks ?? 0), status: args.progressPercent >= 100 ? 'done' : args.progressPercent > 0 ? 'in_progress' : 'pending' }
         set({ projectTasks: [...state.projectTasks, task] })
         return task
       },
@@ -18840,7 +20104,7 @@ export const useRawDataStore = create<DataState>()(
         const state = get()
         const errors = validateProperty(args)
         if (errors.length) throw new Error(errors.join(' — '))
-        const id = nextId(state.properties)
+        const id = nextId(state.properties, state.idFloors?.properties ?? 0)
         const property: Property = {
           id, code: `RE-${String(id).padStart(4, '0')}`,
           nameAr: args.nameAr.trim(), kind: args.kind, ownership: args.ownership,
@@ -18896,7 +20160,7 @@ export const useRawDataStore = create<DataState>()(
           for (const unit of acquisitionRows) {
             const payment = unit.acquisitionPayment ?? args.acquisitionPayment ?? 'cash'
             const treasury = args.treasury ?? '1101'
-            const entryId = nextId(journal)
+            const entryId = nextId(journal, state.idFloors?.journal ?? 0)
             const now = localIsoTimestamp()
             journal = [...journal, {
               id: entryId, entryNumber: entryId, date: now.slice(0, 10),
@@ -18909,7 +20173,7 @@ export const useRawDataStore = create<DataState>()(
         } else if (args.ownership === 'owned' && args.costMinor > 0) {
           const payment = args.acquisitionPayment ?? 'cash'
           const treasury = args.treasury ?? '1101'
-          const entryId = nextId(journal)
+          const entryId = nextId(journal, state.idFloors?.journal ?? 0)
           const now = localIsoTimestamp()
           journal = [...journal, {
             id: entryId, entryNumber: entryId, date: now.slice(0, 10),
@@ -18935,7 +20199,7 @@ export const useRawDataStore = create<DataState>()(
         if (!Number.isInteger(costMinor) || costMinor < 0) throw new Error('تكلفة الوحدة لا تكون سالبة')
         if (!Number.isInteger(salePriceMinor) || salePriceMinor < 0) throw new Error('سعر بيع الوحدة لا يكون سالباً')
         if (property.ownership === 'managed' && costMinor > 0) throw new Error('العقار المدار ليس أصلاً لديك — تكلفة الوحدة يجب أن تكون صفراً')
-        const id = nextId(state.propertyUnits)
+        const id = nextId(state.propertyUnits, state.idFloors?.propertyUnits ?? 0)
         const unit: PropertyUnit = {
           id, propertyId: args.propertyId, code: args.code.trim(), annualRentMinor: args.annualRentMinor,
           costMinor, salePriceMinor,
@@ -18944,7 +20208,7 @@ export const useRawDataStore = create<DataState>()(
         }
         let journal = state.journal
         if (property.ownership === 'owned' && costMinor > 0) {
-          const entryId = nextId(journal)
+          const entryId = nextId(journal, state.idFloors?.journal ?? 0)
           const now = localIsoTimestamp()
           journal = [...journal, {
             id: entryId, entryNumber: entryId, date: now.slice(0, 10),
@@ -18992,8 +20256,8 @@ export const useRawDataStore = create<DataState>()(
         if (dueMinor > 0) guardCreditLimit(get(), args.buyerCustomerId, dueMinor, null)
         const treasury = args.treasury ?? '1101'
         const now = localIsoTimestamp()
-        const entryId = nextId(state.journal)
-        const saleId = nextId(state.propertySales)
+        const entryId = nextId(state.journal, state.idFloors?.journal ?? 0)
+        const saleId = nextId(state.propertySales, state.idFloors?.propertySales ?? 0)
         const buyer = args.buyerCustomerId != null ? state.customers.find((c) => c.id === args.buyerCustomerId) : null
         const entry: JournalEntry = {
           id: entryId, entryNumber: entryId, date: now.slice(0, 10),
@@ -19062,12 +20326,12 @@ export const useRawDataStore = create<DataState>()(
         if (errors.length) throw new Error(errors.join(' — '))
         if (args.tenantId != null && !state.customers.some((c) => c.id === args.tenantId)) throw new Error('العميل المربوط غير موجود')
         const installments = generateLeaseSchedule(args.startDate, args.months, args.frequency, totalRentMinor)
-        const id = nextId(state.leases)
+        const id = nextId(state.leases, state.idFloors?.leases ?? 0)
         const now = localIsoTimestamp()
         // قبض التأمين المسترد (إن وجد): نقدية ← 2103
         let journal = state.journal
         if (args.depositMinor > 0) {
-          const entryId = nextId(state.journal)
+          const entryId = nextId(state.journal, state.idFloors?.journal ?? 0)
           journal = [...state.journal, {
             id: entryId, entryNumber: entryId, date: now.slice(0, 10),
             description: `تأمين عقد إيجار LC-${String(id).padStart(4, '0')} — ${args.tenantName.trim()}`,
@@ -19117,7 +20381,7 @@ export const useRawDataStore = create<DataState>()(
           vatOnCommissionMinor: vatOnCommission, vatOnRentMinor: vatOnRent, treasury, label,
         })
         const now = localIsoTimestamp()
-        const entryId = nextId(state.journal)
+        const entryId = nextId(state.journal, state.idFloors?.journal ?? 0)
         const entry: JournalEntry = {
           id: entryId, entryNumber: entryId, date: now.slice(0, 10),
           description: `تحصيل إيجار ${label} — ${lease.tenantName}`,
@@ -19125,7 +20389,7 @@ export const useRawDataStore = create<DataState>()(
           createdBy: activeUserName(get()), createdAt: now, reversedByEntryId: null, reversesEntryId: null,
         }
         const ownerTxns = ownerShareMinor > 0
-          ? [...state.ownerTxns, { id: nextId(state.ownerTxns), propertyId: property.id, kind: 'collection' as const, amountMinor: ownerShareMinor, date: now.slice(0, 10), note: label, journalEntryId: entryId }]
+          ? [...state.ownerTxns, { id: nextId(state.ownerTxns, state.idFloors?.ownerTxns ?? 0), propertyId: property.id, kind: 'collection' as const, amountMinor: ownerShareMinor, date: now.slice(0, 10), note: label, journalEntryId: entryId }]
           : state.ownerTxns
         let terminalTransaction: PaymentTerminalTransaction | null = null
         if (args.terminalPayment) {
@@ -19157,7 +20421,7 @@ export const useRawDataStore = create<DataState>()(
         if (args.amountMinor > balance) throw new Error(`المبلغ أكبر من مستحق المالك (${balance})`)
         const treasury = args.treasury ?? '1101'
         const now = localIsoTimestamp()
-        const entryId = nextId(state.journal)
+        const entryId = nextId(state.journal, state.idFloors?.journal ?? 0)
         const entry: JournalEntry = {
           id: entryId, entryNumber: entryId, date: now.slice(0, 10),
           description: `سداد لمالك العقار ${property.code} — ${property.ownerName}`,
@@ -19166,7 +20430,7 @@ export const useRawDataStore = create<DataState>()(
           createdBy: activeUserName(get()), createdAt: now, reversedByEntryId: null, reversesEntryId: null,
         }
         set({
-          ownerTxns: [...state.ownerTxns, { id: nextId(state.ownerTxns), propertyId: property.id, kind: 'payout', amountMinor: args.amountMinor, date: now.slice(0, 10), note: 'سداد', journalEntryId: entryId }],
+          ownerTxns: [...state.ownerTxns, { id: nextId(state.ownerTxns, state.idFloors?.ownerTxns ?? 0), propertyId: property.id, kind: 'payout', amountMinor: args.amountMinor, date: now.slice(0, 10), note: 'سداد', journalEntryId: entryId }],
           journal: [...state.journal, entry],
         })
       },
@@ -19182,7 +20446,7 @@ export const useRawDataStore = create<DataState>()(
           const treasury = args.treasury ?? '1101'
           refunded = lease.depositMinor - deduction
           const now = localIsoTimestamp()
-          const entryId = nextId(state.journal)
+          const entryId = nextId(state.journal, state.idFloors?.journal ?? 0)
           journal = [...state.journal, {
             id: entryId, entryNumber: entryId, date: now.slice(0, 10),
             description: `تسوية تأمين ${lease.contractNumber} — ${lease.tenantName}`,
@@ -19222,7 +20486,7 @@ export const useRawDataStore = create<DataState>()(
         if (args.bearer === 'owner' && totalCostMinor > get().getOwnerBalance(property.id)) throw new Error('الصيانة أكبر من مستحق المالك — حصّل أولاً أو حمّلها على المكتب')
         const treasury = args.treasury ?? '1101'
         const now = localIsoTimestamp()
-        const entryId = nextId(state.journal)
+        const entryId = nextId(state.journal, state.idFloors?.journal ?? 0)
         const entry: JournalEntry = {
           id: entryId, entryNumber: entryId, date: now.slice(0, 10),
           description: `صيانة وحدة ${unit.code} — ${property.nameAr}: ${args.description}`,
@@ -19252,7 +20516,7 @@ export const useRawDataStore = create<DataState>()(
           items: updatedItems,
           batches,
           ownerTxns: args.bearer === 'owner'
-            ? [...state.ownerTxns, { id: nextId(state.ownerTxns), propertyId: property.id, kind: 'maintenance', amountMinor: totalCostMinor, date: now.slice(0, 10), note: args.description, journalEntryId: entryId }]
+            ? [...state.ownerTxns, { id: nextId(state.ownerTxns, state.idFloors?.ownerTxns ?? 0), propertyId: property.id, kind: 'maintenance', amountMinor: totalCostMinor, date: now.slice(0, 10), note: args.description, journalEntryId: entryId }]
             : state.ownerTxns,
           journal: [...state.journal, entry],
         })
@@ -19290,7 +20554,7 @@ export const useRawDataStore = create<DataState>()(
         if (args.buyerCustomerId != null && !state.customers.some((c) => c.id === args.buyerCustomerId)) throw new Error('المشتري غير موجود في سجل العملاء')
         if (dueMinor > 0) guardCreditLimit(get(), args.buyerCustomerId, dueMinor, null)
         const now = localIsoTimestamp()
-        const entryId = nextId(state.journal)
+        const entryId = nextId(state.journal, state.idFloors?.journal ?? 0)
         const entry: JournalEntry = {
           id: entryId, entryNumber: entryId, date: now.slice(0, 10),
           description: `بيع عقار ${property.code} — ${property.nameAr}`,
@@ -19323,6 +20587,8 @@ export const useRawDataStore = create<DataState>()(
         const project = branchState.projects.find((p) => p.id === args.projectId)
         if (!project) throw new Error('المشروع غير موجود في هذا الفرع')
         if (project.status === 'completed') throw new Error('المشروع مقفل — لا تكاليف جديدة عليه')
+        // البند 7 (متابعة 2): تكلفة المشروع تُرحَّل بتاريخ الوقوع — لا مستقبل (كل مسارات الدفع)
+        if (args.date) assertDocumentPostingDate(state, args.date, 'تكلفة المشروع')
         assertProjectOperationalRunning(project)
         if (args.costCenterId != null && !branchState.costCenters.some((center) => center.id === args.costCenterId && center.isActive)) throw new Error('مركز التكلفة العام غير موجود أو غير نشط')
         // دعم فاتورة مصروفات متعددة البنود (شامل/غير شامل/بدون ضريبة) مع توافق كامل مع البند المفرد
@@ -19354,8 +20620,8 @@ export const useRawDataStore = create<DataState>()(
         if (!Number.isSafeInteger(netCostMinor) || netCostMinor <= 0 || !Number.isSafeInteger(vatCostMinor) || vatCostMinor < 0 || !Number.isSafeInteger(netCostMinor + vatCostMinor)) throw new Error('قيمة التكلفة أو ضريبة المدخلات غير صالحة')
         if (vatCostMinor > 0) {
           const setup = useAppStore.getState().setup
-          if (!resolveBusinessTax(setup.taxRegistrationStatus, setup.vatPercent).canRecoverInputTax) throw new Error('المنشأة غير مؤهلة لضريبة مدخلات قابلة للخصم وفق إعداداتها — راجع التكلفة والضريبة غير القابلة للخصم')
-          if (args.confirmRecoverableVat !== true || !args.invoiceRef?.trim()) throw new Error('أكد أهلية خصم ضريبة المدخلات وأدخل مرجع المستند الضريبي')
+          if (!inputTaxRecoverable({ ...setup, taxNumber: useAppStore.getState().einvoice.taxNumber })) throw new Error('المنشأة غير مؤهلة لضريبة مدخلات قابلة للخصم وفق إعداداتها — راجع التكلفة والضريبة غير القابلة للخصم')
+          if (!args.invoiceRef?.trim()) throw new Error('أدخل مرجع المستند الضريبي')
         }
         // مبلغ السداد صريح؛ إذا لم يصل من عميل قديم تبقى قاعدة التوافق النقدي/الآجل.
         const grossCostMinor = netCostMinor + vatCostMinor
@@ -19397,9 +20663,9 @@ export const useRawDataStore = create<DataState>()(
         // تاريخ المستند اختياري (مصروف بأثر رجعي) — بصيغة YYYY-MM-DD وإلا اليوم
         const expenseDate = args.date && /^\d{4}-\d{2}-\d{2}$/.test(args.date) ? args.date : null
         const costDate = expenseDate ? `${expenseDate}${now.slice(10)}` : now
-        const id = nextId(state.projectCosts)
+        const id = nextId(state.projectCosts, state.idFloors?.projectCosts ?? 0)
         const expenseNumber = `PEX-${String(id).padStart(4, '0')}`
-        const entryId = nextId(state.journal)
+        const entryId = nextId(state.journal, state.idFloors?.journal ?? 0)
         const entry: JournalEntry = {
           id: entryId, entryNumber: entryId, date: expenseDate ?? now.slice(0, 10),
           description: `تكلفة على ${project.nameAr}: ${resolvedDescription || '—'}${custodyFile ? ` — دفع من عهدة ${custodyFile.fileNumber}` : ''}`,
@@ -19412,7 +20678,7 @@ export const useRawDataStore = create<DataState>()(
           ...(args.invoiceRef?.trim() ? { invoiceRef: args.invoiceRef.trim() } : {}),
           projectId: project.id, costCenterId: args.costCenterId ?? null, date: costDate, kind: resolvedKind,
           description: resolvedDescription, amountMinor: netCostMinor,
-          ...(vatCostMinor > 0 ? { vatMinor: vatCostMinor, recoverableVatConfirmed: true } : {}),
+          ...(vatCostMinor > 0 ? { vatMinor: vatCostMinor } : {}),
           grossMinor: grossCostMinor,
           ...(computedLines ? { lines: computedLines } : {}),
           treasury: custodyFile || paidCostMinor === 0 ? null : payAccount,
@@ -19424,7 +20690,7 @@ export const useRawDataStore = create<DataState>()(
         let custodyTxs = state.custodyTxs
         if (custodyFile && paidCostMinor > 0) {
           custodyTxs = [...state.custodyTxs, {
-            id: nextId(state.custodyTxs), fileId: custodyFile.id, type: 'expense' as const,
+            id: nextId(state.custodyTxs, state.idFloors?.custodyTxs ?? 0), fileId: custodyFile.id, type: 'expense' as const,
             date: expenseDate ?? now.slice(0, 10), amountMinor: paidCostMinor, excessMinor: 0,
             description: `المدفوع من تكلفة مشروع ${project.nameAr}: ${resolvedDescription || '—'}`,
             treasury: null, projectId: project.id, purchaseId: null, journalEntryId: entryId,
@@ -19432,6 +20698,17 @@ export const useRawDataStore = create<DataState>()(
         }
         set({ projectCosts: [...state.projectCosts, cost], journal: [...state.journal, entry], custodyTxs })
         return cost
+      },
+      /* ─── البند 2: علم «غير قابل للفوترة» على بند تكلفة — استبعاد من فوترة التكلفة + هامش فقط؛
+         التكلفة تبقى في 5110 والربحية. يُقفل بعد دخوله في مستخلص صادر (دليل costIds). ─── */
+      setProjectCostNonBillable: (costId, nonBillable) => {
+        if (typeof nonBillable !== 'boolean') throw new Error('علم القابلية للفوترة غير صالح')
+        const state = get()
+        const cost = state.projectCosts.find((row) => row.id === costId)
+        if (!cost) throw new Error('بند التكلفة غير موجود')
+        if ((cost.nonBillable === true) === nonBillable) return
+        if (state.projectExtracts.some((row) => row.costPlus?.costIds.includes(costId))) throw new Error('بند التكلفة دخل في مستخلص تكلفة + هامش صادر — لا يُغيَّر علم القابلية للفوترة؛ عالج التسوية بإشعار أو مستخلص لاحق')
+        set({ projectCosts: state.projectCosts.map((row) => row.id === costId ? { ...row, ...(nonBillable ? { nonBillable: true } : { nonBillable: undefined }) } : row) })
       },
       getRemainingRetention: (projectId) => checkedProjectRetention(get(), projectId).remaining,
       releaseRetention: (projectId, treasury = '1101', terminalPaymentInput, selectedDate) => {
@@ -19466,8 +20743,8 @@ export const useRawDataStore = create<DataState>()(
         if (releases.length) throw new Error('يوجد تحصيل محتجز سابق لا يمكن تخصيص المتبقي بعده تلقائياً — راجع التوزيع والتسوية')
         const lines = buildRetentionReleaseEntry(remaining, project.nameAr, treasury)
         assertTreasuryForPosting(state, treasury, 'receipt', remaining)
-        const id = nextId(state.retentionReleases)
-        const entryId = nextId(state.journal)
+        const id = nextId(state.retentionReleases, state.idFloors?.retentionReleases ?? 0)
+        const entryId = nextId(state.journal, state.idFloors?.journal ?? 0)
         // المخطط يدعم مراجعة توزيع تحصيلات سابقة في الاختبارات، لكن هذا
         // المسار لا يسمح إلا بالتحصيل الكامل الأول وفق الحظر أعلاه.
         const allocations = planRetentionAllocations(extracts, [], entryId, remaining)
@@ -19494,6 +20771,389 @@ export const useRawDataStore = create<DataState>()(
           ...(terminalTransaction ? { paymentTerminalTransactions: [...state.paymentTerminalTransactions, terminalTransaction] } : {}),
         })
         return { amount: remaining }
+      },
+      /* ─── 1.0.81 — التسوية الختامية (قرار المالك المُفوَّض د3): مسودة لا تُقفل، والاعتماد يُنهي المشروع ───
+         المستند يجمع أرقام الدفتر ويصنّف الاستقطاعات بمستنداتها المرحَّلة؛ لا ينشئ قيدًا. */
+      getProjectFinalSettlement: (projectId) => {
+        const raw = get(), scoped = getBranchScopedDataState(raw)
+        const project = scoped.projects.find((p) => p.id === projectId)
+        if (!project) throw new Error('المشروع غير موجود في هذا الفرع')
+        return finalSettlementView(raw, project, () => get().getProjectProfit(projectId))
+      },
+      saveFinalSettlementDraft: (projectId, args) => {
+        const raw = get(), scoped = getBranchScopedDataState(raw)
+        const project = scoped.projects.find((p) => p.id === projectId)
+        if (!project) throw new Error('المشروع غير موجود في هذا الفرع')
+        assertProjectCustomerBranch(raw, project)
+        const existing = raw.projectFinalSettlements.find((row) => row.projectId === projectId)
+        if (existing?.status === 'approved') throw new Error('التسوية الختامية معتمدة — لا تُعدَّل')
+        assertFinalSettlementDate(args.date, raw)
+        const initial = finalSettlementView(raw, project, () => get().getProjectProfit(projectId))
+        const errors = validateFinalSettlementDeductions(args.deductions, initial.evidenceOptions)
+        if (errors.length) throw new Error(errors[0])
+        const now = new Date().toISOString(), by = activeUserName(raw)
+        const deductions: FinalSettlementDeduction[] = args.deductions.map((row, index) => ({ ...row, id: index + 1, labelAr: row.labelAr.trim() }))
+        // اللقطة تُثبَّت بالاستقطاعات المسوَّدة حتى تطابق ما سيعتمد
+        const view = finalSettlementView(raw, project, () => get().getProjectProfit(projectId), deductions)
+        const record: ProjectFinalSettlement = {
+          id: existing?.id ?? nextId(raw.projectFinalSettlements, raw.idFloors?.projectFinalSettlements ?? 0),
+          number: existing?.number ?? `FST-${String(nextId(raw.projectFinalSettlements, raw.idFloors?.projectFinalSettlements ?? 0)).padStart(4, '0')}`,
+          projectId, branchId: getEffectiveActiveBranch(raw)?.id ?? null, status: 'draft',
+          date: args.date, createdAt: existing?.createdAt ?? now, createdBy: existing?.createdBy ?? by,
+          notes: args.notes.trim(), deductions, snapshot: view.snapshot,
+        }
+        set({ projectFinalSettlements: existing ? raw.projectFinalSettlements.map((row) => row.id === existing.id ? record : row) : [...raw.projectFinalSettlements, record] } as Partial<DataState>)
+        return record
+      },
+      approveFinalSettlement: (projectId, expectedFingerprint) => {
+        const raw = get(), scoped = getBranchScopedDataState(raw)
+        const project = scoped.projects.find((p) => p.id === projectId)
+        if (!project) throw new Error('المشروع غير موجود في هذا الفرع')
+        assertProjectCustomerBranch(raw, project)
+        const settlement = raw.projectFinalSettlements.find((row) => row.projectId === projectId)
+        if (!settlement || settlement.status !== 'draft') throw new Error('لا توجد تسوية ختامية مسودة لاعتمادها — احفظ المسودة أولًا')
+        if (raw.currentUserId != null) {
+          const user = scoped.appUsers.find((row) => row.id === raw.currentUserId && row.active)
+          if (!user || !effectivePermissionsFor(user, rolesWithOverrides(scoped.roleOverrides, scoped.customRoles, appSetupForState(raw).activityId)).has('ops.activity.use')) throw new Error('لا تملك صلاحية اعتماد التسوية الختامية')
+        }
+        const view = finalSettlementView(raw, project, () => get().getProjectProfit(projectId))
+        if (view.fingerprint !== expectedFingerprint) throw new Error('تغيّرت بيانات المشروع أو مستخلصاته أو محتجزه أو مدفوعاته منذ مراجعة التسوية — أعد فتحها وراجع الأرقام')
+        const closedYear = settlementClosedYear(settlement.date, raw)
+        const blockers = finalSettlementBlockers({ snapshot: view.snapshot, settlementDate: settlement.date, closedYearName: closedYear?.nameAr ?? null, deductionErrors: validateFinalSettlementDeductions(settlement.deductions, view.evidenceOptions) })
+        if (blockers.length) throw new Error(blockers.map((row) => row.message).join(' — '))
+        const now = new Date().toISOString(), by = activeUserName(raw)
+        const wasCompleted = project.status === 'completed'
+        const approved: ProjectFinalSettlement = { ...settlement, status: 'approved', approvedAt: now, approvedBy: by, approvalSnapshot: view.snapshot, projectStatusAtApproval: wasCompleted ? 'completed' : 'active' }
+        set({
+          projectFinalSettlements: raw.projectFinalSettlements.map((row) => row.id === settlement.id ? approved : row),
+          projects: raw.projects.map((p) => p.id === projectId ? { ...p, status: 'completed' as const, completedAt: p.completedAt ?? now, finalSettlementId: approved.id } : p),
+          auditLog: appendAudit(raw.auditLog, [{ at: now, user: by, kind: 'ops', title: `اعتماد تسوية ختامية ${approved.number} لمشروع «${project.nameAr}» — العقد الفعلي ${view.snapshot.contractEffectiveMinor} · المنفَّذ ${view.snapshot.executedNetMinor} · استقطاعات موثّقة ${view.snapshot.deductionsMinor} · ${wasCompleted ? 'المشروع كان مكتملًا بتحصيل المحتجز' : 'أُقفل المشروع بهذه التسوية'}` }]),
+        } as Partial<DataState>)
+        return approved
+      },
+      deleteFinalSettlementDraft: (projectId) => {
+        const raw = get(), scoped = getBranchScopedDataState(raw)
+        const settlement = raw.projectFinalSettlements.find((row) => row.projectId === projectId)
+        if (!settlement) return
+        if (settlement.status !== 'draft') throw new Error('التسوية الختامية معتمدة — لا تُحذف')
+        // الصلاحية نفسها التي تحمي الاعتماد — حذف مسودة مراجعةٍ محاسبيّة ليس عملًا عابرًا
+        if (raw.currentUserId != null) {
+          const user = scoped.appUsers.find((row) => row.id === raw.currentUserId && row.active)
+          if (!user || !effectivePermissionsFor(user, rolesWithOverrides(scoped.roleOverrides, scoped.customRoles, appSetupForState(raw).activityId)).has('ops.activity.use')) throw new Error('لا تملك صلاحية حذف مسودة التسوية الختامية')
+        }
+        const now = new Date().toISOString(), by = activeUserName(raw)
+        const project = scoped.projects.find((row) => row.id === projectId)
+        set({
+          projectFinalSettlements: raw.projectFinalSettlements.filter((row) => row.id !== settlement.id),
+          auditLog: appendAudit(raw.auditLog, [{ at: now, user: by, kind: 'ops', title: `حذف مسودة تسوية ختامية ${settlement.number}${project ? ` لمشروع «${project.nameAr}»` : ''} — كانت بتاريخ ${settlement.date} وبـ${settlement.deductions.length} بند استقطاع` }]),
+        } as Partial<DataState>)
+      },
+
+      /* ─── 1.0.83 (د4): IFRS 15/9 — كل حركة قيد واحد موثق بالدليل الذي أنشأها؛ لا ترحيل بلا موافقة المالك ─── */
+      setEclRates: (rates) => {
+        const state = get()
+        if (!validateEclRates(rates)) throw new Error('نسب المخصص الائتماني أعداد صحيحة من 0 إلى 100 لكل شريحة')
+        assertIfrsPermission(get(), 'تعديل نسب المخصص الائتماني')
+        const now = new Date().toISOString(), by = activeUserName(state)
+        set({ eclRates: { current: rates.current, d31_60: rates.d31_60, d61_90: rates.d61_90, over90: rates.over90 }, auditLog: appendAudit(state.auditLog, [{ at: now, user: by, kind: 'ops', title: `تعديل نسب المخصص الائتماني المتوقع: ${rates.current}٪ · ${rates.d31_60}٪ · ${rates.d61_90}٪ · ${rates.over90}٪ (0–30 · 31–60 · 61–90 · +90)` }]) } as Partial<DataState>)
+      },
+      getEclProvisionPreview: (asOf) => {
+        const state = get(), scoped = getBranchScopedDataState(state)
+        const rates = state.eclRates
+        if (!rates || !validateEclRates(rates)) throw new Error('نسب المخصص الائتماني غير محددة — أدخلها أولًا؛ لا يُرحَّل مخصص بلا نسب من المالك')
+        const day = asOf ?? todayLocalIso()
+        if (!isValidExpiryDate(day) || day > todayLocalIso()) throw new Error('تاريخ المعاينة غير صالح أو في المستقبل')
+        const rows = scoped.customers.map((customer) => ({ customerId: customer.id, nameAr: customer.nameAr, buckets: agingFromStatement(get().getCustomerStatementRows(customer.id).filter((row) => row.date.slice(0, 10) <= day), day) }))
+        const buckets: AgingBuckets = rows.reduce((acc, row) => ({ currentMinor: acc.currentMinor + row.buckets.currentMinor, d31_60Minor: acc.d31_60Minor + row.buckets.d31_60Minor, d61_90Minor: acc.d61_90Minor + row.buckets.d61_90Minor, over90Minor: acc.over90Minor + row.buckets.over90Minor, totalMinor: acc.totalMinor + row.buckets.totalMinor }), { currentMinor: 0, d31_60Minor: 0, d61_90Minor: 0, over90Minor: 0, totalMinor: 0 })
+        const requiredMinor = eclRequiredMinor(buckets, rates)
+        const provisionBalanceMinor = eclProvisionBalanceMinor(scoped.journal, day)
+        return { asOf: day, rates, rows, buckets, requiredMinor, provisionBalanceMinor, adjustmentMinor: eclAdjustmentMinor(requiredMinor, provisionBalanceMinor) }
+      },
+      postEclAdjustment: (args) => {
+        const state = get()
+        assertIfrsPermission(state, 'ترحيل تعديل المخصص الائتماني')
+        const preview = get().getEclProvisionPreview(args.asOf)
+        assertIfrsDate(state, preview.asOf, 'التعديل')
+        if (preview.adjustmentMinor !== args.expectedAdjustmentMinor) throw new Error('تغيّرت أعمار الذمم أو رصيد المخصص منذ المعاينة — أعد المعاينة ثم اعتمد التعديل')
+        if (preview.adjustmentMinor === 0) throw new Error('لا تعديل — رصيد المخصص يطابق المطلوب حتى التاريخ')
+        const date = preview.asOf, note = (args.note ?? '').trim()
+        const last = state.eclAdjustments.reduce((max, row) => (row.date > max ? row.date : max), '')
+        if (last && date < last) throw new Error(`تاريخ التعديل يسبق آخر تعديل (${last}) — راجع التسلسل`)
+        const lines = buildEclAdjustmentLines(preview.adjustmentMinor)
+        const entryId = nextId(state.journal, state.idFloors?.journal ?? 0)
+        const id = nextId(state.eclAdjustments, state.idFloors?.eclAdjustments ?? 0), number = `ECL-${String(id).padStart(4, '0')}`
+        const now = localIsoTimestamp(), by = activeUserName(state)
+        const entry: JournalEntry = {
+          id: entryId, entryNumber: entryId, date, description: `تعديل المخصص الائتماني المتوقع ${number} حتى ${date} — ${preview.adjustmentMinor > 0 ? 'زيادة' : 'عكس'} ${Math.abs(preview.adjustmentMinor)}`,
+          sourceType: 'ecl_adjustment', sourceId: id, sourceCollection: 'eclAdjustments', lines,
+          createdBy: by, createdAt: now, reversedByEntryId: null, reversesEntryId: null,
+        }
+        const doc: EclAdjustment = { id, number, date, asOf: preview.asOf, rates: preview.rates, buckets: preview.buckets, requiredMinor: preview.requiredMinor, previousMinor: preview.provisionBalanceMinor, adjustmentMinor: preview.adjustmentMinor, journalEntryId: entryId, note, createdAt: now, ...approvalStamp(state) }
+        set({ eclAdjustments: [...state.eclAdjustments, doc], journal: [...state.journal, entry], auditLog: appendAudit(state.auditLog, [{ at: now, user: by, kind: 'ops', title: `تعديل مخصص ائتماني ${number} حتى ${date}: المطلوب ${preview.requiredMinor} · القائم ${preview.provisionBalanceMinor} · ${preview.adjustmentMinor > 0 ? 'زيادة' : 'عكس'} ${Math.abs(preview.adjustmentMinor)}${note ? ` — ${note}` : ''}` }]) } as Partial<DataState>)
+        return doc
+      },
+      postBadDebtWriteOff: (args) => {
+        const state = get(), scoped = getBranchScopedDataState(state)
+        assertIfrsPermission(state, 'تخفيض الديون المعدومة')
+        const rates = state.eclRates
+        if (!rates || !validateEclRates(rates)) throw new Error('نسب المخصص الائتماني غير محددة — أدخلها أولًا قبل تخفيض أي دين')
+        const customer = scoped.customers.find((row) => row.id === args.customerId)
+        if (!customer) throw new Error('العميل غير موجود في هذا الفرع')
+        const now = localIsoTimestamp(), date = args.date ?? now.slice(0, 10)
+        if (!isValidExpiryDate(date) || date > now.slice(0, 10)) throw new Error('تاريخ التخفيض غير صالح أو في المستقبل')
+        assertIfrsDate(state, date, 'التخفيض')
+        const reason = args.reason.trim(), evidenceReference = args.evidenceReference.trim()
+        if (!reason || !evidenceReference) throw new Error('سبب التخفيض ومرجع المستند (قرار/حكم/محضر) إلزاميان')
+        if (!Number.isSafeInteger(args.amountMinor) || args.amountMinor <= 0) throw new Error('مبلغ التخفيض غير صالح')
+        // بند ضريبة تخفيض الدين المعدوم (أمر المالك 2026-12-13): الإشعار الدائن الضريبي يخفّض ضريبة المخرج
+        // المسجلة على الذمة — 2102 مدينًا بضريبة الإشعار كما وردت فيه؛ المرجع إلزامي معها ولا تُفترض نسبة
+        const taxCreditNoteReference = (args.taxCreditNoteReference ?? '').trim()
+        const outputVatReversedMinor = args.outputVatReversedMinor ?? 0
+        if (taxCreditNoteReference && !(Number.isSafeInteger(outputVatReversedMinor) && outputVatReversedMinor > 0)) throw new Error('أدخل ضريبة المخرج كما في الإشعار الدائن (مبلغ موجب)')
+        if (!taxCreditNoteReference && outputVatReversedMinor !== 0) throw new Error('تخفيض ضريبة المخرج يستلزم مرجع الإشعار الدائن الضريبي')
+        if (outputVatReversedMinor >= args.amountMinor) throw new Error('ضريبة الإشعار الدائن أقل من مبلغ التخفيض كله — الخسارة لا تكون سالبة')
+        const rows = get().getCustomerStatementRows(customer.id).filter((row) => row.date.slice(0, 10) <= date)
+        const debts = openDebtsFromStatement(rows)
+        const outstanding = debts.reduce((sum, debt) => sum + debt.remaining, 0)
+        if (args.amountMinor > outstanding) throw new Error(`التخفيض يتجاوز دين العميل القائم حتى التاريخ (${outstanding})`)
+        const picked = pickOldestDebts(debts, args.amountMinor)
+        const provisionShareMinor = eclShareForDebts(picked, date, rates, eclProvisionBalanceMinor(scoped.journal, date))
+        // الفواتير المفتوحة تُسدد بالأقدم حتى يبقى دفتر التحصيل مطابقًا للكشف
+        const allocations: { docKey: string; appliedMinor: number }[] = []
+        let left = args.amountMinor
+        for (const invoice of [...calculateOpenClientInvoices(state, customer.id)].sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0))) {
+          if (left <= 0) break
+          const openMinor = invoice.dueMinor - invoice.settledMinor
+          if (openMinor <= 0) continue
+          const take = Math.min(openMinor, left)
+          allocations.push({ docKey: invoice.docKey, appliedMinor: take })
+          left -= take
+        }
+        // سطر 1104 يحمل العميل فيدخل كشفه من الدفتر (AUDIT-011) — فلا ينفصل الحساب المراقب عن مجموع الأرصدة
+        const lines = buildBadDebtWriteOffLines({ amountMinor: args.amountMinor, provisionShareMinor, outputVatReversedMinor })
+          .map((line) => line.accountCode === '1104' ? { ...line, partyKind: 'customer' as const, partyId: customer.id } : line)
+        // المُسجَّل في المستند = ما في القيد: المخصص المستعمل فعليًا (بحدود الخسارة الصافية) والمصروف بعده
+        const usedProvisionMinor = lines.find((line) => line.accountCode === IFRS_ACCOUNTS.creditLossProvision)?.debit ?? 0
+        const taxNote = taxCreditNoteReference ? ` — إشعار دائن ضريبي ${taxCreditNoteReference} يخفّض ضريبة المخرج ${outputVatReversedMinor}` : ''
+        const entryId = nextId(state.journal, state.idFloors?.journal ?? 0)
+        const id = nextId(state.badDebtWriteOffs, state.idFloors?.badDebtWriteOffs ?? 0), number = `BDW-${String(id).padStart(4, '0')}`
+        const entry: JournalEntry = {
+          id: entryId, entryNumber: entryId, date, description: `تخفيض دين معدوم ${number} — ${customer.nameAr}: ${args.amountMinor} (من المخصص ${usedProvisionMinor})${taxNote}`,
+          sourceType: 'bad_debt_writeoff', sourceId: id, sourceCollection: 'badDebtWriteOffs', lines,
+          createdBy: activeUserName(state), createdAt: now, reversedByEntryId: null, reversesEntryId: null,
+        }
+        const doc: BadDebtWriteOff = { id, number, customerId: customer.id, date, amountMinor: args.amountMinor, provisionShareMinor: usedProvisionMinor, expenseMinor: args.amountMinor - outputVatReversedMinor - usedProvisionMinor, reason, evidenceReference, ...(taxCreditNoteReference ? { taxCreditNoteReference, outputVatReversedMinor } : {}), allocations, journalEntryId: entryId, createdAt: now, ...approvalStamp(state) }
+        set({ badDebtWriteOffs: [...state.badDebtWriteOffs, doc], journal: [...state.journal, entry], auditLog: appendAudit(state.auditLog, [{ at: now, user: activeUserName(state), kind: 'ops', title: `تخفيض دين معدوم ${number} لـ«${customer.nameAr}» — ${args.amountMinor} (مخصص ${usedProvisionMinor} · مصروف ${args.amountMinor - outputVatReversedMinor - usedProvisionMinor}${taxNote}) — ${reason}` }]) } as Partial<DataState>)
+        return doc
+      },
+      getOnerousPosition: (projectId, completionCostMinor) => {
+        const raw = get(), scoped = getBranchScopedDataState(raw)
+        const project = scoped.projects.find((row) => row.id === projectId)
+        if (!project) throw new Error('المشروع غير موجود في هذا الفرع')
+        assertProjectCustomerBranch(raw, project)
+        const snapshot = finalSettlementView(raw, project, () => {}).snapshot
+        const costsIncurredMinor = projectCostsIncurredMinor(scoped, projectId)
+        const estimates = scoped.onerousEstimates.filter((row) => row.projectId === projectId)
+        const provisionMinor = estimates.reduce((sum, row) => sum + row.movementMinor, 0)
+        // IFRS 15 §65: الخسارة تُطفئ أولًا أصل تكلفة العقد غير المطفأ للمشروع، والمخصص للباقي فقط
+        const contractCostAssets = scoped.contractCostAssets.filter((row) => row.projectId === projectId && row.status === 'active')
+        const unamortizedContractCostMinor = contractCostAssets.reduce((sum, row) => sum + row.amountMinor - row.amortizedMinor - row.writtenOffMinor, 0)
+        const completion = completionCostMinor ?? estimates.at(-1)?.completionCostMinor ?? 0
+        if (!Number.isSafeInteger(completion) || completion < 0) throw new Error('تقدير تكلفة الإكمال غير صالح')
+        // عقد تكلفة + هامش: الإيراد يتبع التكلفة بهامش الفئة — يُقدَّر بهامش المتحقق حتى الآن وبحدود السقف؛
+        // العقد الآخر: الإيراد = العقد الفعلي − صافي الإشعارات الدائنة.
+        const creditsNetMinor = scoped.projectExtracts.filter((row) => row.projectId === projectId).reduce((sum, row) => sum + (row.refundedMinor ?? 0) - (row.refundedTaxMinor ?? 0), 0)
+        const expectedCostMinor = costsIncurredMinor + completion
+        let expectedRevenueMinor: number
+        if (projectContractType(project) === 'cost_plus') {
+          const cap = projectCostPlusCeilingMinor(project)
+          const marginRatio = costsIncurredMinor > 0 ? snapshot.executedNetMinor / costsIncurredMinor : null
+          expectedRevenueMinor = marginRatio == null ? snapshot.contractEffectiveMinor : Math.round(expectedCostMinor * marginRatio)
+          if (cap != null && expectedRevenueMinor > cap) expectedRevenueMinor = cap
+        } else expectedRevenueMinor = Math.max(0, snapshot.contractEffectiveMinor - creditsNetMinor)
+        const { lossMinor } = onerousPosition({ expectedRevenueMinor, expectedCostMinor, provisionMinor })
+        const writeDownMinor = Math.min(unamortizedContractCostMinor, lossMinor)
+        const provisionRequiredMinor = lossMinor - writeDownMinor
+        // حركة المخصص = المطلوب بعد تخفيض الأصول − القائم؛ والأصول المخفَّضة لا تُستعاد إن صار العقد رابحًا (§66)
+        const movementMinor = provisionRequiredMinor - provisionMinor
+        return { projectId, projectNameAr: project.nameAr, contractType: projectContractType(project), costsIncurredMinor, contractEffectiveMinor: snapshot.contractEffectiveMinor, creditsNetMinor, completionCostMinor: completion, expectedRevenueMinor, expectedCostMinor, lossMinor, unamortizedContractCostMinor, writeDownMinor, provisionRequiredMinor, provisionMinor, movementMinor, estimates }
+      },
+      postOnerousEstimate: (args) => {
+        const state = get(), scoped = getBranchScopedDataState(state)
+        assertIfrsPermission(state, 'تقدير العقد الضعيف')
+        const now = localIsoTimestamp(), date = args.date ?? now.slice(0, 10)
+        if (!isValidExpiryDate(date) || date > now.slice(0, 10)) throw new Error('تاريخ التقدير غير صالح أو في المستقبل')
+        assertIfrsDate(state, date, 'التقدير')
+        const view = get().getOnerousPosition(args.projectId, args.completionCostMinor)
+        const note = args.note.trim(), evidenceReference = (args.evidenceReference ?? '').trim()
+        if (!note) throw new Error('ملاحظة التقدير (أساس تكلفة الإكمال) إلزامية')
+        const last = view.estimates.reduce((max, row) => (row.date > max ? row.date : max), '')
+        if (last && date < last) throw new Error(`تاريخ التقدير يسبق آخر تقدير (${last}) — راجع التسلسل`)
+        const id = nextId(state.onerousEstimates, state.idFloors?.onerousEstimates ?? 0)
+        let journal = state.journal
+        let contractCostAssets = state.contractCostAssets
+        const writeOffEntryIds: number[] = []
+        // §65: تخفيض أصول تكلفة العقد أولًا (5122 مقابل 1115/1116) — بالأقدم أولًا — والمخصص للباقي
+        let toWriteDown = view.writeDownMinor
+        for (const asset of scoped.contractCostAssets.filter((row) => row.projectId === args.projectId && row.status === 'active').sort((a, b) => a.id - b.id)) {
+          if (toWriteDown <= 0) break
+          const carrying = asset.amountMinor - asset.amortizedMinor - asset.writtenOffMinor
+          const amount = Math.min(carrying, toWriteDown)
+          if (amount <= 0) continue
+          const writeOffEntryId = nextId(journal, state.idFloors?.journal ?? 0)
+          const writeOffEntry: JournalEntry = { id: writeOffEntryId, entryNumber: writeOffEntryId, date, description: `تخفيض تكلفة عقد ${asset.number} ضمن خسارة العقد الضعيف — ${amount}`, sourceType: 'contract_cost_writeoff', sourceId: asset.id, sourceCollection: 'contractCostAssets', lines: buildContractCostWriteOffLines({ kind: asset.kind, amountMinor: amount }), createdBy: activeUserName(state), createdAt: now, reversedByEntryId: null, reversesEntryId: null }
+          journal = [...journal, writeOffEntry]
+          const writtenOffMinor = asset.writtenOffMinor + amount
+          contractCostAssets = contractCostAssets.map((row) => row.id === asset.id ? { ...row, writtenOffMinor, status: writtenOffMinor + row.amortizedMinor >= row.amountMinor ? 'fully_amortized' as const : 'active' as const, writeOffs: [...row.writeOffs, { id: row.writeOffs.length + 1, date, amountMinor: amount, journalEntryId: writeOffEntryId, reason: `خسارة العقد الضعيف — التقدير #${id}` }] } : row)
+          writeOffEntryIds.push(writeOffEntryId)
+          toWriteDown -= amount
+        }
+        let entryId: number | null = null
+        if (view.movementMinor !== 0) {
+          entryId = nextId(journal, state.idFloors?.journal ?? 0)
+          journal = [...journal, { id: entryId, entryNumber: entryId, date, description: `تقدير عقد ضعيف لمشروع «${view.projectNameAr}»: خسارة ${view.lossMinor} · ${view.movementMinor > 0 ? 'زيادة' : 'تخفيض'} المخصص ${Math.abs(view.movementMinor)}`, sourceType: 'onerous_estimate', sourceId: id, sourceCollection: 'onerousEstimates', lines: buildOnerousProvisionLines(view.movementMinor, view.projectNameAr), createdBy: activeUserName(state), createdAt: now, reversedByEntryId: null, reversesEntryId: null } satisfies JournalEntry]
+        }
+        const doc: OnerousEstimate = { id, projectId: args.projectId, date, completionCostMinor: args.completionCostMinor, costsIncurredMinor: view.costsIncurredMinor, expectedRevenueMinor: view.expectedRevenueMinor, expectedCostMinor: view.expectedCostMinor, lossMinor: view.lossMinor, contractCostWrittenOffMinor: view.writeDownMinor, contractCostWriteOffEntryIds: writeOffEntryIds, previousProvisionMinor: view.provisionMinor, movementMinor: view.movementMinor, journalEntryId: entryId, note, evidenceReference, createdAt: now, ...approvalStamp(state) }
+        set({ onerousEstimates: [...state.onerousEstimates, doc], journal, contractCostAssets, auditLog: appendAudit(state.auditLog, [{ at: now, user: activeUserName(state), kind: 'ops', title: `تقدير عقد ضعيف لمشروع «${view.projectNameAr}»: التكلفة المتوقعة ${view.expectedCostMinor} · الإيراد المتوقع ${view.expectedRevenueMinor} · الخسارة ${view.lossMinor} · تخفيض أصول التكلفة ${view.writeDownMinor} · حركة المخصص ${view.movementMinor} — ${note}` }]) } as Partial<DataState>)
+        return doc
+      },
+      capitalizeContractCost: (args) => {
+        const state = get(), scoped = getBranchScopedDataState(state)
+        assertIfrsPermission(state, 'رأسمالة تكاليف العقود')
+        const project = args.projectId == null ? null : scoped.projects.find((row) => row.id === args.projectId)
+        if (args.projectId != null && !project) throw new Error('المشروع غير موجود في هذا الفرع')
+        if (project) assertProjectCustomerBranch(state, project)
+        const now = localIsoTimestamp(), date = args.date ?? now.slice(0, 10)
+        if (!isValidExpiryDate(date) || date > now.slice(0, 10)) throw new Error('تاريخ الرأسمالة غير صالح أو في المستقبل')
+        assertIfrsDate(state, date, 'الرأسمالة')
+        if (!Number.isSafeInteger(args.amountMinor) || args.amountMinor <= 0) throw new Error('مبلغ تكلفة العقد غير صالح')
+        const source = scoped.journal.find((row) => row.id === args.sourceEntryId)
+        if (!source) throw new Error('قيد المصدر غير موجود في هذا الفرع')
+        if (source.reversedByEntryId != null || source.reversesEntryId != null) throw new Error('قيد المصدر معكوس أو عاكس — لا تُرأمَل منه تكلفة')
+        if (args.amortization !== 'straight_line' && args.amortization !== 'revenue') throw new Error('طريقة الطفو غير صالحة')
+        if (date < source.date) throw new Error('تاريخ الرأسمالة يسبق قيد المصدر — راجع التسلسل')
+        // سطر المصروف القابل من القيد: المتاح = مدين − دائن على الحساب − ما رُأمِل سلفًا من السطر نفسه
+        const perAccount = new Map<string, number>()
+        for (const line of source.lines) if (CAPITALIZABLE_EXPENSE_ACCOUNTS.has(line.accountCode)) perAccount.set(line.accountCode, (perAccount.get(line.accountCode) ?? 0) + line.debit - line.credit)
+        const capitalized = new Map<string, number>()
+        for (const asset of scoped.contractCostAssets.filter((row) => row.sourceEntryId === source.id && row.status !== 'reversed')) capitalized.set(asset.expenseAccountCode, (capitalized.get(asset.expenseAccountCode) ?? 0) + asset.amountMinor)
+        const expenseAccountCode = [...perAccount.entries()].filter(([code, available]) => available - (capitalized.get(code) ?? 0) >= args.amountMinor).map(([code]) => code)[0]
+        if (!expenseAccountCode) {
+          const available = [...perAccount.entries()].map(([code, value]) => `${code}: ${value - (capitalized.get(code) ?? 0)}`).join('، ') || 'لا سطر مصروف قابل للرأسمالة في القيد'
+          throw new Error(`المبلغ يتجاوز المتاح للرأسمالة من قيد المصدر (${available})`)
+        }
+        if (args.amortization === 'straight_line') {
+          if (!args.endDate || !isValidExpiryDate(args.startDate) || !isValidExpiryDate(args.endDate) || args.endDate < args.startDate) throw new Error('الطفو خطًا مستقيمًا يشترط بداية ونهاية صحيحتين للمدة')
+          if (args.startDate < source.date) throw new Error('بداية مدة الطفو تسبق قيد المصدر')
+        } else if (!project) throw new Error('الطفو بنسبة الإيراد يشترط مشروعًا للعقد')
+        const lines = buildContractCostCapitalizationLines({ kind: args.kind, amountMinor: args.amountMinor, expenseAccountCode })
+        const entryId = nextId(state.journal, state.idFloors?.journal ?? 0)
+        const id = nextId(state.contractCostAssets, state.idFloors?.contractCostAssets ?? 0), number = `CCA-${String(id).padStart(4, '0')}`
+        const entry: JournalEntry = { id: entryId, entryNumber: entryId, date, description: `رأسمالة ${args.kind === 'obtain' ? 'تكلفة الحصول على عقد' : 'تكلفة الوفاء بعقد'} ${number}${project ? ` — ${project.nameAr}` : ''}`, sourceType: 'contract_cost', sourceId: id, sourceCollection: 'contractCostAssets', lines, createdBy: activeUserName(state), createdAt: now, reversedByEntryId: null, reversesEntryId: null }
+        const doc: ContractCostAsset = { id, number, kind: args.kind, projectId: args.projectId, date, sourceEntryId: source.id, expenseAccountCode, amountMinor: args.amountMinor, amortization: args.amortization, startDate: args.startDate, endDate: args.endDate ?? null, amortizedMinor: 0, writtenOffMinor: 0, journalEntryId: entryId, status: 'active', notes: (args.notes ?? '').trim(), amortizations: [], writeOffs: [], createdAt: now, ...approvalStamp(state) }
+        set({ contractCostAssets: [...state.contractCostAssets, doc], journal: [...state.journal, entry], auditLog: appendAudit(state.auditLog, [{ at: now, user: activeUserName(state), kind: 'ops', title: `رأسمالة تكلفة عقد ${number} (${args.kind === 'obtain' ? 'حصول' : 'وفاء'}) — ${args.amountMinor} من ${expenseAccountCode} · طفو ${args.amortization === 'straight_line' ? 'خط مستقيم' : 'بنسبة الإيراد'}` }]) } as Partial<DataState>)
+        return doc
+      },
+      amortizeContractCost: (args) => {
+        const state = get(), scoped = getBranchScopedDataState(state)
+        assertIfrsPermission(state, 'طفو تكاليف العقود')
+        const asset = scoped.contractCostAssets.find((row) => row.id === args.assetId)
+        if (!asset) throw new Error('أصل تكلفة العقد غير موجود في هذا الفرع')
+        if (asset.status !== 'active') throw new Error('أصل تكلفة العقد غير نشط (مطفأ بالكامل أو مُعدَم)')
+        const now = localIsoTimestamp(), date = args.date ?? now.slice(0, 10)
+        if (!isValidExpiryDate(date) || date > now.slice(0, 10)) throw new Error('تاريخ الطفو غير صالح أو في المستقبل')
+        assertIfrsDate(state, date, 'الطفو')
+        if (date < asset.date) throw new Error('تاريخ الطفو يسبق رأسمالة الأصل')
+        const last = asset.amortizations.reduce((max, row) => (row.date > max ? row.date : max), '')
+        if (last && date < last) throw new Error(`تاريخ الطفو يسبق آخر طفو (${last}) — راجع التسلسل`)
+        let cumulative: number, basis: string
+        if (asset.amortization === 'straight_line') {
+          cumulative = straightLineDueMinor({ amountMinor: asset.amountMinor, startDate: asset.startDate, endDate: asset.endDate!, asOf: date })
+          basis = `خط مستقيم ${asset.startDate} ← ${asset.endDate}`
+        } else {
+          const project = scoped.projects.find((row) => row.id === asset.projectId)
+          if (!project) throw new Error('مشروع العقد غير موجود في هذا الفرع')
+          assertProjectCustomerBranch(state, project)
+          const snapshot = finalSettlementView(get(), project, () => {}).snapshot
+          cumulative = revenueBasedDueMinor({ amountMinor: asset.amountMinor, recognizedRevenueMinor: snapshot.executedNetMinor, contractRevenueMinor: snapshot.contractEffectiveMinor })
+          basis = `بنسبة الإيراد المعترف به ${snapshot.executedNetMinor} ÷ ${snapshot.contractEffectiveMinor}`
+        }
+        const amount = amortizationDueMinor(cumulative, asset)
+        if (amount <= 0) throw new Error('لا طفو مستحق حتى هذا التاريخ — المستحق التراكمي طُفئ سلفًا')
+        const lines = buildContractCostAmortizationLines({ kind: asset.kind, amountMinor: amount, expenseAccountCode: asset.expenseAccountCode })
+        const entryId = nextId(state.journal, state.idFloors?.journal ?? 0)
+        const entry: JournalEntry = { id: entryId, entryNumber: entryId, date, description: `طفو تكلفة عقد ${asset.number} — ${amount} إلى ${asset.expenseAccountCode}`, sourceType: 'contract_cost_amortization', sourceId: asset.id, sourceCollection: 'contractCostAssets', lines, createdBy: activeUserName(state), createdAt: now, reversedByEntryId: null, reversesEntryId: null }
+        const amortizedMinor = asset.amortizedMinor + amount
+        const status = amortizedMinor + asset.writtenOffMinor >= asset.amountMinor ? 'fully_amortized' : 'active'
+        const updated: ContractCostAsset = { ...asset, amortizedMinor, status, amortizations: [...asset.amortizations, { id: nextId(asset.amortizations), date, amountMinor: amount, journalEntryId: entryId, basis }] }
+        set({ contractCostAssets: state.contractCostAssets.map((row) => (row.id === asset.id ? updated : row)), journal: [...state.journal, entry], auditLog: appendAudit(state.auditLog, [{ at: now, user: activeUserName(state), kind: 'ops', title: `طفو تكلفة عقد ${asset.number}: ${amount} (${basis})` }]) } as Partial<DataState>)
+        return updated
+      },
+      writeOffContractCost: (args) => {
+        const state = get(), scoped = getBranchScopedDataState(state)
+        assertIfrsPermission(state, 'إعدام تكاليف العقود')
+        const asset = scoped.contractCostAssets.find((row) => row.id === args.assetId)
+        if (!asset) throw new Error('أصل تكلفة العقد غير موجود في هذا الفرع')
+        if (asset.status === 'reversed') throw new Error('أصل تكلفة العقد أُلغيت رأسمالته — لا يُعدَم')
+        if (asset.status === 'written_off') throw new Error('أصل تكلفة العقد مُعدَم بالفعل')
+        // أصول المشروع تُخفَّض ضمن تقدير العقد الضعيف (§65) لا يدويًا — وإلا ازدحم المصروف
+        if (asset.projectId != null) throw new Error('أصل تكلفة العقد مرتبط بمشروع — يُخفَّض تلقائيًا ضمن تقدير العقد الضعيف، لا يُعدَم يدويًا')
+        const reason = args.reason.trim()
+        if (!reason) throw new Error('سبب الإعدام إلزامي')
+        const remaining = asset.amountMinor - asset.amortizedMinor - asset.writtenOffMinor
+        const amount = args.amountMinor ?? remaining
+        if (!Number.isSafeInteger(amount) || amount <= 0 || amount > remaining) throw new Error(`مبلغ الإعدام غير صالح — المتبقي ${remaining}`)
+        const now = localIsoTimestamp(), date = args.date ?? now.slice(0, 10)
+        if (!isValidExpiryDate(date) || date > now.slice(0, 10)) throw new Error('تاريخ الإعدام غير صالح أو في المستقبل')
+        assertIfrsDate(state, date, 'الإعدام')
+        if (date < asset.date) throw new Error('تاريخ الإعدام يسبق رأسمالة الأصل')
+        const lines = buildContractCostWriteOffLines({ kind: asset.kind, amountMinor: amount })
+        const entryId = nextId(state.journal, state.idFloors?.journal ?? 0)
+        const entry: JournalEntry = { id: entryId, entryNumber: entryId, date, description: `إعدام تكلفة عقد ${asset.number} — ${amount} — ${reason}`, sourceType: 'contract_cost_writeoff', sourceId: asset.id, sourceCollection: 'contractCostAssets', lines, createdBy: activeUserName(state), createdAt: now, reversedByEntryId: null, reversesEntryId: null }
+        const writtenOffMinor = asset.writtenOffMinor + amount
+        const updated: ContractCostAsset = { ...asset, writtenOffMinor, status: 'written_off', writeOffs: [...asset.writeOffs, { id: asset.writeOffs.length + 1, date, amountMinor: amount, journalEntryId: entryId, reason }] }
+        set({ contractCostAssets: state.contractCostAssets.map((row) => (row.id === asset.id ? updated : row)), journal: [...state.journal, entry], auditLog: appendAudit(state.auditLog, [{ at: now, user: activeUserName(state), kind: 'ops', title: `إعدام تكلفة عقد ${asset.number}: ${amount} إلى 5122 — ${reason}` }]) } as Partial<DataState>)
+        return updated
+      },
+      /* ─── 1.0.85 (د5): إعادة فتح الختامي — الأصل لا يُمسّ؛ المستند الإداري يفتح البنود وأوامر التغيير والمستخلصات ─── */
+      getFinalExtractLock: (projectId) => {
+        const scoped = getBranchScopedDataState(get())
+        return finalExtractLock(projectId, scoped.projectExtracts, scoped.finalExtractReopens)
+      },
+      getFinalReopenPreview: (projectId) => {
+        const state = get(), scoped = getBranchScopedDataState(state)
+        const project = scoped.projects.find((row) => row.id === projectId)
+        if (!project) throw new Error('المشروع غير موجود في هذا الفرع')
+        return finalReopenPreviewFor(state, scoped, project)
+      },
+      setFinalExtractReopenEnabled: (enabled) => {
+        const state = get()
+        const activeUser = state.appUsers.find((user) => user.id === state.currentUserId)
+        if (activeUser && activeUser.roleId !== 'owner') throw new Error('تفعيل ميزة إعادة فتح الختامي متاح للمالك فقط')
+        if (typeof enabled !== 'boolean') throw new Error('قيمة علم إعادة فتح الختامي غير صالحة')
+        if (state.finalExtractReopenEnabled === enabled) return
+        const now = new Date().toISOString()
+        set({ finalExtractReopenEnabled: enabled, auditLog: appendAudit(state.auditLog, [{ at: now, user: activeUserName(state), kind: 'ops', title: `${enabled ? 'تفعيل' : 'تعطيل'} الميزة التجريبية «إعادة فتح الختامي» (د5 — تُختبر على جهازين قبل النشر)` }]) } as Partial<DataState>)
+      },
+      reopenFinalExtract: (args) => {
+        const state = get(), scoped = getBranchScopedDataState(state)
+        if (state.currentUserId != null) {
+          const user = scoped.appUsers.find((row) => row.id === state.currentUserId && row.active)
+          if (!user || !effectivePermissionsFor(user, rolesWithOverrides(scoped.roleOverrides, scoped.customRoles, appSetupForState(state).activityId)).has('ops.activity.use')) throw new Error('لا تملك صلاحية إعادة فتح الختامي')
+        }
+        const project = scoped.projects.find((row) => row.id === args.projectId)
+        if (!project) throw new Error('المشروع غير موجود في هذا الفرع')
+        const date = args.date ?? todayLocalIso()
+        const preview = finalReopenPreviewFor(state, scoped, project, date)
+        if (preview.blockers.length) throw new Error(preview.blockers.join(' | '))
+        const reason = args.reason.trim(), evidenceReference = args.evidenceReference.trim()
+        if (!reason || !evidenceReference) throw new Error('سبب إعادة الفتح ومرجع المستند المبرِّر (أمر تغيير/محضر/خطاب الجهة) إلزاميان')
+        if (args.confirmed !== true) throw new Error('أقرّ الأثر قبل إعادة الفتح: الختامي الأصلي وقيده لا يتغيران، وبعد الفتح تُقبل أوامر التغيير والبنود والمستخلصات حتى ختامي جديد بتاريخه الفعلي')
+        const now = new Date().toISOString()
+        const id = nextId(state.finalExtractReopens, state.idFloors?.finalExtractReopens ?? 0), number = finalReopenNumber(id)
+        const doc: FinalExtractReopen = { id, number, projectId: project.id, branchId: getEffectiveActiveBranch(state)?.id ?? null, finalExtractId: preview.lock.finalExtract!.id, date, reason, evidenceReference, ...approvalStamp(state), createdAt: now }
+        set({ finalExtractReopens: [...state.finalExtractReopens, doc], auditLog: appendAudit(state.auditLog, [{ at: now, user: activeUserName(state), kind: 'ops', title: `إعادة فتح الختامي ${number} للمشروع «${project.nameAr}» — الختامي ${preview.lock.finalExtract!.extractNumber} يبقى كما هو — ${reason} (${evidenceReference})` }]) } as Partial<DataState>)
+        return doc
       },
       assertProjectExtractOriginals: (projectId) => {
         const raw = get()
@@ -19555,9 +21215,13 @@ export const useRawDataStore = create<DataState>()(
         /* تصنيف بنود projectCosts بوسم المصدر — لا جمع فوقها (التدفقات الآلية
            تُنشئ بندها هنا مباشرة منذ نشأتها) */
         const rows = state.projectCosts.filter((c) => c.projectId === projectId)
+        // بند عاكس سالب مقبول فقط إذا كان مسجلاً بتسوية مصروف شراء (قيد 5110 دائن بمستند PER)؛
+        // غير ذلك يبقى المبلغ السالب بند تكلفة غير صالح.
+        const reversalEntryIds = new Set(raw.journal.filter(entry => entry.sourceType === 'purchase_expense_reversal').map(entry => entry.id))
         try {
           for (const cost of rows) {
-            if (!Number.isSafeInteger(cost.amountMinor) || cost.amountMinor < 0 || (cost.source && !['manual', 'sub_certificate', 'daily_work', 'purchase', 'material_issue'].includes(cost.source))) throw new Error('تكلفة غير صالحة')
+            const provenReversalRow = cost.source === 'purchase' && cost.amountMinor < 0 && reversalEntryIds.has(cost.journalEntryId)
+            if (!Number.isSafeInteger(cost.amountMinor) || (cost.amountMinor < 0 && !provenReversalRow) || (cost.source && !['manual', 'sub_certificate', 'daily_work', 'purchase', 'material_issue'].includes(cost.source))) throw new Error('تكلفة غير صالحة')
             if (cost.lines != null) {
               if (!Array.isArray(cost.lines)) throw new Error('بنود تكلفة غير صالحة')
               if (cost.lines.length && cost.lines.reduce((sum, line) => {
@@ -19607,15 +21271,21 @@ export const useRawDataStore = create<DataState>()(
           saleReturns: state.saleReturns.filter((r) => invoiceIds.has(r.saleId)),
         })
       },
+      getProjectAdditionalSales: (projectId) => {
+        const state = getBranchScopedDataState(get())
+        if (!state.projects.find((p) => p.id === projectId)) throw new Error('المشروع غير موجود')
+        return projectAdditionalSales(projectId, state.sales, state.saleReturns, customerReviewJournal(get()))
+      },
       getProjectProfit: (projectId) => {
         const raw = get(), state = getBranchScopedDataState(raw)
         const project = state.projects.find((p) => p.id === projectId)
         if (!project) throw new Error('المشروع غير موجود')
-        // البطاقة تحسب صافي المستخلصات لا إيراد/تكلفة فواتير البيع الإضافية؛
-        // لا تعرض رقماً ناقصاً كربح المشروع ولا تستنتج من الفاتورة وحدها.
-        if (raw.sales.some(sale => sale.projectId === projectId && sale.projectBilling !== 'documentation')) throw new FinancialDataReviewError('ربح المشروع', 'فواتير المشروع الإضافية وتكاليفها لا تدخل حساب الربحية الحالي؛ يلزم مطابقة قيودها ومرتجعاتها قبل عرض الربح')
+        // البطاقة تحسب صافي المستخلصات **وصافي الفواتير البيع الإضافية ومرتجعاتها من الدفتر** بعد مطابقة كل
+        // مستند بقیده (`projectAdditionalSales`)؛ ما لا يطابق قيده يوقف البطاقة برسالة محددة — لا رقم ناقص.
+        // (البند 2: كانت أي فاتورة إضافية تحجب الربح كلياً مع أن حارس السقف يحسبها ضمن العقد.)
         const projectExtracts = state.projectExtracts.filter(e => e.projectId === projectId)
         const journal = customerReviewJournal(get())
+        const additional = get().getProjectAdditionalSales(projectId)
         for (const extract of projectExtracts) assertProjectExtractOriginalIntegrity(extract, journal)
         assertProjectExtractRefundIntegrity(projectExtracts, journal)
         const { released } = checkedProjectRetention(get(), projectId)
@@ -19641,6 +21311,7 @@ export const useRawDataStore = create<DataState>()(
           state.projectExtracts.filter((e) => e.projectId === projectId).map((e) => ({ grossMinor: netProjectExtractTotals(e).grossMinor, retentionMinor: e.totals.retentionMinor - creditedProjectRetention(e) })),
           costs,
           released,
+          additional,
         )
       },
 
@@ -19650,13 +21321,13 @@ export const useRawDataStore = create<DataState>()(
         const project = state.projects.find((p) => p.id === args.projectId)
         if (!project) throw new Error('المشروع غير موجود')
         assertProjectOperationalRunning(project)
-        if (state.projectExtracts.some(row => row.projectId === project.id && row.isFinal)) throw new Error('صدر مستخلص ختامي — لا تُضاف بنود عقد قبل مراجعة إعادة الفتح')
+        if (projectFinalLocked(state.projectExtracts, state.finalExtractReopens, project.id)) throw new Error('صدر مستخلص ختامي — لا تُضاف بنود عقد قبل مراجعة إعادة الفتح')
         if (args.sectionId != null && !project.boqSections?.some(section => section.id === args.sectionId)) throw new Error('قسم بند المشروع غير موجود')
         const errors = validateBoqItem(args)
         const estCost = args.estCostMinor ?? 0
         if (!Number.isInteger(estCost) || estCost < 0) errors.push('التكلفة التقديرية غير صحيحة')
         if (errors.length) throw new Error(errors.join(' — '))
-        const item: BoqItem = { ...args, estCostMinor: estCost, id: nextId(state.boqItems), progressPercent: 0 }
+        const item: BoqItem = { ...args, estCostMinor: estCost, id: nextId(state.boqItems, state.idFloors?.boqItems ?? 0), progressPercent: 0 }
         set({ boqItems: [...state.boqItems, item] })
         return item
       },
@@ -19671,7 +21342,7 @@ export const useRawDataStore = create<DataState>()(
         if (boq.quantityChange || state.boqItems.some(item => item.quantityChange?.originalBoqItemId === boq.id)) throw new Error('البند مرتبط بأمر تغيير كميات معتمد — لا يعدّل مباشرة')
         const priceQtyChange = (changes.qty !== undefined && changes.qty !== boq.qty) || (changes.unitPriceMinor !== undefined && changes.unitPriceMinor !== boq.unitPriceMinor)
         if (priceQtyChange || (changes.unit !== undefined && changes.unit !== boq.unit)) { const project = state.projects.find(row => row.id === boq.projectId); if (!project) throw new Error('المشروع غير موجود'); assertProjectOperationalRunning(project) }
-        if ((priceQtyChange || (changes.unit !== undefined && changes.unit !== boq.unit)) && state.projectExtracts.some(row => row.projectId === boq.projectId && row.isFinal)) throw new Error('صدر مستخلص ختامي — لا يتغير أساس الكمية والسعر قبل مراجعة إعادة الفتح')
+        if ((priceQtyChange || (changes.unit !== undefined && changes.unit !== boq.unit)) && projectFinalLocked(state.projectExtracts, state.finalExtractReopens, boq.projectId)) throw new Error('صدر مستخلص ختامي — لا يتغير أساس الكمية والسعر قبل مراجعة إعادة الفتح')
         if ((priceQtyChange || (changes.unit !== undefined && changes.unit !== boq.unit)) && state.projectSurveys.some(survey => survey.projectId === boq.projectId && survey.lines.some(line => line.boqItemId === id))) throw new Error('البند مرتبط بحصر محفوظ — لا تغير الكمية أو السعر أو الوحدة')
         if (priceQtyChange && (boq.progressPercent > 0 || state.projectExtracts.some(ex => ex.projectId === boq.projectId && ex.lines?.some(line => line.boqItemId === id)))) throw new Error(`البند منفَّذ بنسبة ${boq.progressPercent}٪ — قيمته في مستخلصات مرحّلة؛ لا تُعدَّل الكمية ولا السعر (بند جديد أو أمر تغيير)`)
         if (changes.unit !== undefined && changes.unit !== boq.unit && state.projectExtracts.some(ex => ex.projectId === boq.projectId && ex.lines?.some(line => line.boqItemId === id))) throw new Error('البند عليه حصر سابق — لا تغير وحدة القياس؛ أنشئ بنداً جديداً')
@@ -19693,7 +21364,7 @@ export const useRawDataStore = create<DataState>()(
         const state = get()
         const boq = state.boqItems.find((b) => b.id === id)
         if (!boq) throw new Error('بند الكميات غير موجود')
-        if (state.projectExtracts.some(row => row.projectId === boq.projectId && row.isFinal)) throw new Error('صدر مستخلص ختامي — لا يُحذف بند قبل مراجعة إعادة الفتح')
+        if (projectFinalLocked(state.projectExtracts, state.finalExtractReopens, boq.projectId)) throw new Error('صدر مستخلص ختامي — لا يُحذف بند قبل مراجعة إعادة الفتح')
         if (boq.quantityChange || state.boqItems.some(item => item.quantityChange?.originalBoqItemId === boq.id)) throw new Error('البند مرتبط بأمر تغيير كميات معتمد — لا يحذف مباشرة')
         if (state.projectSurveys.some(survey => survey.projectId === boq.projectId && survey.lines.some(line => line.boqItemId === id))) throw new Error('البند مرتبط بحصر محفوظ — لا يُحذف')
         // حارس الفئة (الحذف الآمن): بند بتقدم مرحَّل عليه مستخلصات — حذفه يشوه
@@ -19709,15 +21380,25 @@ export const useRawDataStore = create<DataState>()(
         if (!project) throw new Error('المشروع غير موجود')
         if (project.status === 'completed') throw new Error('المشروع مقفل — لا أوامر تغيير')
         assertProjectOperationalRunning(project)
-        if (state.projectExtracts.some(row => row.projectId === project.id && row.isFinal)) throw new Error('صدر مستخلص ختامي — راجع إقفال المشروع قبل إضافة أمر تغيير')
+        if (projectFinalLocked(state.projectExtracts, state.finalExtractReopens, project.id)) throw new Error('صدر مستخلص ختامي — راجع إقفال المشروع قبل إضافة أمر تغيير')
         if (!args.titleAr.trim()) throw new Error('عنوان أمر التغيير مطلوب')
-        if (!Number.isSafeInteger(args.amountMinor) || args.amountMinor === 0) throw new Error('قيمة أمر التغيير لا تكون صفراً')
+        const ceilingOrder = args.ceilingChangeToMinor != null
+        if (!Number.isSafeInteger(args.amountMinor) || (args.amountMinor === 0 && !ceilingOrder)) throw new Error('قيمة أمر التغيير لا تكون صفراً')
+        if (ceilingOrder && args.amountMinor !== 0) throw new Error('أمر السقف لا يغيّر قيمة العقد — يكون مبلغه صفراً ويُطبَّق السقف الجديد عند الاعتماد')
+        if (ceilingOrder && args.quantityChange) throw new Error('أمر السقف لا يحمل زيادة كمية — أنشئ أمرين منفصلين')
+        let ceilingChange: ChangeOrder['ceilingChange']
+        if (ceilingOrder) {
+          const errors = validateCostPlusCeilingChange(project, args.ceilingChangeToMinor!)
+          if (errors.length) throw new Error(errors.join(' — '))
+          ceilingChange = { fromMinor: projectCostPlusCeilingMinor(project), toMinor: args.ceilingChangeToMinor! }
+        }
         let quantityChange: ChangeOrder['quantityChange']
+        if (args.quantityChange && project.contractType === 'lump_sum') throw new Error('العقد المقطوعي لا تُغيَّر كمياته — سجّل أمر التغيير بالقيمة لنطاق جديد')
         if (args.quantityChange) {
           const scoped = getBranchScopedDataState(state)
           if (!scoped.projects.some(p => p.id === project.id) || state.projects.filter(p => p.id === project.id).length !== 1) throw new Error('المشروع غير موجود أو غير فريد في الفرع الحالي')
           assertProjectCustomerBranch(state, project)
-          if (state.projectExtracts.some(row => row.projectId === project.id && row.isFinal)) throw new Error('صدر مستخلص ختامي — لا تُضاف كميات دون مراجعة الإقفال')
+          if (projectFinalLocked(state.projectExtracts, state.finalExtractReopens, project.id)) throw new Error('صدر مستخلص ختامي — لا تُضاف كميات دون مراجعة الإقفال')
           const candidates = state.boqItems.filter(row => row.id === args.quantityChange!.originalBoqItemId && row.projectId === project.id)
           if (candidates.length !== 1 || !scoped.boqItems.some(row => row.id === candidates[0].id) || candidates[0].quantityChange) throw new Error('بند العقد الأصلي غير موجود أو غير فريد في الفرع')
           const item = candidates[0], qty = normalizeMovementQty(args.quantityChange.qty)
@@ -19727,10 +21408,10 @@ export const useRawDataStore = create<DataState>()(
         const date = args.date ?? todayLocalIso()
         const parsed = /^\d{4}-\d{2}-\d{2}$/.test(date) ? new Date(`${date}T00:00:00.000Z`) : new Date(Number.NaN)
         if (!Number.isFinite(parsed.getTime()) || calendarDateIso(parsed) !== date) throw new Error('تاريخ أمر التغيير غير صالح')
-        const id = nextId(state.changeOrders)
+        const id = nextId(state.changeOrders, state.idFloors?.changeOrders ?? 0)
         const order: ChangeOrder = {
           id, projectId: args.projectId, number: `CO-${String(id).padStart(4, '0')}`,
-          titleAr: args.titleAr.trim(), amountMinor: args.amountMinor, ...(quantityChange ? { quantityChange } : {}),
+          titleAr: args.titleAr.trim(), amountMinor: args.amountMinor, ...(quantityChange ? { quantityChange } : {}), ...(ceilingChange ? { ceilingChange } : {}),
           status: 'draft', date, createdAt: localIsoTimestamp(), approvedAt: null,
         }
         set({ changeOrders: [...state.changeOrders, order] })
@@ -19742,10 +21423,36 @@ export const useRawDataStore = create<DataState>()(
         if (!order) throw new Error('أمر التغيير غير موجود')
         if (status === 'approved' || status === 'invoiced') { const project = state.projects.find(p => p.id === order.projectId); if (!project) throw new Error('المشروع غير موجود'); assertProjectOperationalRunning(project) }
         // المسارات: draft→approved|rejected ثم approved→invoiced (فُوتر ضمن مستخلص)
+        if (status === 'invoiced' && order.ceilingChange) throw new Error('أمر السقف لا يُستخلَص — يُطبَّق على المشروع عند الاعتماد ولا يدخل مستخلصاً')
         if (status === 'invoiced') {
           if (order.status !== 'approved') throw new Error('لا يُستخلَص إلا أمر تغيير معتمد')
         } else if (order.status !== 'draft') throw new Error('أمر التغيير محسوم بالفعل')
-        if (status === 'approved' && state.projectExtracts.some(row => row.projectId === order.projectId && row.isFinal)) throw new Error('صدر مستخلص ختامي — راجع إقفال المشروع قبل اعتماد أمر تغيير')
+        /* 1.0.79 — أمر السقف (cost_plus): يُطبَّق السقف الجديد على المشروع عند الاعتماد فقط، بعد إثبات
+           أن السقف لم يتغير منذ إنشاء الأمر (وإلا فهو متقادم) وأنه لا يهبط تحت ما فُوتر تراكمياً
+           (المستخلصات + فواتير المشروع الإضافية الصافية). لا قيد — السقف حد فوترة لا قيمة عقد. */
+        let ceilingProjectId: number | undefined
+        let ceilingToMinor = 0
+        if (status === 'approved' && order.ceilingChange) {
+          const scoped = getBranchScopedDataState(state)
+          const projects = state.projects.filter(p => p.id === order.projectId)
+          if (projects.length !== 1 || projects[0].status !== 'active' || !scoped.projects.some(p => p.id === order.projectId)) throw new Error('المشروع غير متاح في الفرع الحالي')
+          const ceilingProject = projects[0]
+          assertProjectCustomerBranch(state, ceilingProject)
+          if (projectFinalLocked(state.projectExtracts, state.finalExtractReopens, order.projectId)) throw new Error('صدر مستخلص ختامي — لا يُعدَّل السقف بعد الإقفال')
+          const errors = validateCostPlusCeilingChange(ceilingProject, order.ceilingChange.toMinor)
+          if (errors.length) throw new Error(`أمر السقف متقادم أو غير صالح: ${errors.join(' — ')} — أعد إنشاءه`)
+          if (projectCostPlusCeilingMinor(ceilingProject) !== order.ceilingChange.fromMinor) throw new Error('تغيّر السقف منذ إنشاء أمر السقف — أعد إنشاءه على السقف الحالي')
+          const projectInvoices = state.sales.filter(invoice => invoice.projectId === order.projectId)
+          const invoiceIds = new Set(projectInvoices.map(invoice => invoice.id))
+          assertQuantityCreditBillingBasis(state, order.projectId)
+          const billing = computeProjectBillingGuard({ contractValueMinor: ceilingProject.contractValueMinor, changeOrders: state.changeOrders.filter(row => row.projectId === order.projectId), extracts: state.projectExtracts.filter(row => row.projectId === order.projectId), saleInvoices: projectInvoices, saleReturns: state.saleReturns.filter(row => invoiceIds.has(row.saleId)) })
+          const claimed = state.projectExtracts.filter(row => row.projectId === order.projectId).reduce((a, e) => a + e.totals.grossMinor, 0)
+          if (!Number.isSafeInteger(claimed) || !Number.isSafeInteger(billing.extraInvoicedNetMinor)) throw new Error('قيمة المستخلصات أو الفواتير الإضافية غير آمنة — راجع البيانات')
+          if (order.ceilingChange.toMinor < claimed + billing.extraInvoicedNetMinor) throw new Error(`السقف الجديد (${fmtMinorPlain(order.ceilingChange.toMinor)}) أقل من المستخلصات والفواتير التراكمية (${fmtMinorPlain(claimed + billing.extraInvoicedNetMinor)}) — لا يهبط السقف تحت ما فُوتر`)
+          ceilingProjectId = order.projectId
+          ceilingToMinor = order.ceilingChange.toMinor
+        }
+        if (status === 'approved' && projectFinalLocked(state.projectExtracts, state.finalExtractReopens, order.projectId)) throw new Error('صدر مستخلص ختامي — راجع إقفال المشروع قبل اعتماد أمر تغيير')
         // لا يُعتمد تخفيض يهبط بقيمة العقد تحت الأعمال التي فُوترت بالفعل.
         if (status === 'approved' && order.amountMinor < 0) {
           const project = state.projects.find((p) => p.id === order.projectId)
@@ -19771,7 +21478,7 @@ export const useRawDataStore = create<DataState>()(
           if (matches.length !== 1 || !scoped.boqItems.some(row => row.id === item.id) || item.quantityChange || item.qty !== quantityChange.originalQty || item.unitPriceMinor !== quantityChange.unitPriceMinor || item.unit !== quantityChange.unit) throw new Error('تغير بند العقد منذ إنشاء الأمر — راجعه وأعد إنشاء الأمر')
           if (quantityChange.generatedBoqItemId != null || state.boqItems.some(row => row.quantityChange?.orderId === order.id)) throw new Error('شريحة أمر التغيير موجودة بالفعل — راجع البيانات')
           if (quantityChangeValue(quantityChange.qty, item.unitPriceMinor) !== order.amountMinor) throw new Error('قيمة أمر التغيير لا تطابق الكمية والسعر')
-          const newId = nextId(state.boqItems)
+          const newId = nextId(state.boqItems, state.idFloors?.boqItems ?? 0)
           addedItem = { ...item, id: newId, code: `${item.code} / ${order.number}`, qty: quantityChange.qty, progressPercent: 0, quantityChange: { orderId: order.id, originalBoqItemId: item.id } }
           quantityChange = { ...quantityChange, generatedBoqItemId: newId }
         }
@@ -19779,7 +21486,10 @@ export const useRawDataStore = create<DataState>()(
           o.id === id ? { ...o, status, ...(quantityChange ? { quantityChange } : {}), approvedAt: status === 'approved' ? new Date().toISOString() : o.approvedAt } : o)
         const nextBoq = addedItem ? [...state.boqItems, addedItem] : state.boqItems
         assertQuantityChangeLinks(nextBoq.filter(item => item.projectId === order.projectId), nextOrders.filter(row => row.projectId === order.projectId))
-        set({ changeOrders: nextOrders, ...(addedItem ? { boqItems: nextBoq } : {}) })
+        set({
+          changeOrders: nextOrders, ...(addedItem ? { boqItems: nextBoq } : {}),
+          ...(ceilingProjectId != null ? { projects: state.projects.map(p => p.id === ceilingProjectId ? { ...p, costPlusCeilingMinor: ceilingToMinor } : p) } : {}),
+        })
       },
 
       receiveClientAdvance: (args) => {
@@ -19790,30 +21500,37 @@ export const useRawDataStore = create<DataState>()(
         assertProjectCustomerBranch(state, project)
         if (project.status === 'completed') throw new Error('المشروع مقفل')
         assertProjectOperationalRunning(project)
-        // مسار الدفعات الحالي يثبت التزاماً فقط ولا يحدد طبيعة التوريد أو الضريبة
-        // المستحقة عند القبض؛ منعه في السعودية أفضل من إسقاط ضريبة أو تكرارها
-        // عند الاسترداد. السجلات السابقة لا تُعدّل تلقائياً.
-        if (useAppStore.getState().setup.countryCode === 'SA') throw new Error('استلام دفعة مشروع في السعودية متوقف مؤقتاً: المسار الحالي لا يثبت استحقاق الضريبة أو مستندها وتسوية المستخلص. راجع المحاسب قبل التسجيل')
+        // الدفعة تحتاج واقعة ضريبية موثقة: هل استحقت ضريبة مخرجات عند القبض (بفاتورة/إشعار للدفعة
+        // وتاريخ الاستحقاق هو الأسبق من الإصدار والقبض) أم لا (بأساس مكتوب)؟ بدونها في السعودية يُرفض
+        // التسجيل بدل إسقاط ضريبة أو تكرارها عند الاسترداد. السجلات السابقة لا تُعدَّل تلقائياً.
+        if (args.taxFact) {
+          if (args.confirmed !== true) throw new Error('أكد قراءة الواقعة الضريبية للدفعة وتاريخ استحقاقها قبل التسجيل')
+        } else if (useAppStore.getState().setup.countryCode === 'SA') {
+          throw new Error('استلام دفعة مشروع في السعودية يتطلب واقعة ضريبية موثقة: نسبة الضريبة عند القبض ومستندها وتاريخه، أو أساساً مكتوباً لعدم الاستحقاق — راجع المحاسب. السجلات السابقة لا تُعدَّل تلقائياً')
+        }
         if (state.currentUserId != null) {
           const user = scoped.appUsers.find(row => row.id === state.currentUserId && row.active)
           if (!user || !effectivePermissionsFor(user, rolesWithOverrides(scoped.roleOverrides, scoped.customRoles, appSetupForState(state).activityId)).has('ops.activity.use')) throw new Error('لا تملك صلاحية تسجيل دفعة المشروع')
         }
         if (!Number.isSafeInteger(args.amountMinor) || args.amountMinor <= 0) throw new Error('قيمة الدفعة المقدمة غير صالحة')
-        assertTreasuryForPosting(state, args.treasury, 'receipt', args.amountMinor)
         const now = localIsoTimestamp()
         const date = args.date ?? now.slice(0, 10)
         if (!isValidExpiryDate(date) || date > now.slice(0, 10)) throw new Error('تاريخ الدفعة غير صالح أو في المستقبل')
+        // المقبوض بالإجمالي = الصافي + الضريبة المستحقة عند القبض (حين تُضاف على المبلغ المُدخل).
+        const taxPlan = args.taxFact ? planProjectAdvanceTax({ enteredMinor: args.amountMinor, fact: args.taxFact, receiptDate: date }) : null
+        const receivedMinor = taxPlan?.receivedMinor ?? args.amountMinor
+        assertTreasuryForPosting(state, args.treasury, 'receipt', receivedMinor)
         const branch = getEffectiveActiveBranch(state)
         const closed = dateInClosedYear(date, fiscalYearsForBranch(useAppStore.getState().fiscalYears, branch?.id ?? null, Boolean(branch?.isMain)))
         if (closed) throw new Error(`تاريخ الدفعة داخل السنة المالية المقفلة «${closed.nameAr}»`)
         if (args.terminalPayment && date !== now.slice(0, 10)) throw new Error('تاريخ عملية الماكينة لا يُعدّل إلى يوم سابق — راجع إثبات التحصيل')
         // لا نعكس ترتيب FIFO ولا نُدرج دفعة قبل مستخلص مسجل دون إعادة بناء تاريخ التخصيص.
         if (state.clientAdvances.some(row => row.projectId === project.id && (!isValidExpiryDate(row.date) || row.date > date)) || state.projectExtracts.some(row => row.projectId === project.id && (!isValidExpiryDate(row.date?.slice(0, 10)) || row.date.slice(0, 10) > date))) throw new Error('تاريخ الدفعة يسبق دفعة أو مستخلصاً مسجلاً للمشروع — راجع تسلسل الاسترداد')
-        const lines = buildClientAdvanceEntry(args.amountMinor, args.treasury, project.nameAr)
-        const entryId = nextId(state.journal)
+        const lines = buildClientAdvanceTaxEntry({ receivedMinor, evidence: taxPlan?.evidence ?? null, treasury: args.treasury, projectLabel: project.nameAr })
+        const entryId = nextId(state.journal, state.idFloors?.journal ?? 0)
         const entry: JournalEntry = {
           id: entryId, entryNumber: entryId, date,
-          description: `دفعة مقدمة من عميل ${project.nameAr}`,
+          description: `دفعة مقدمة من عميل ${project.nameAr}${taxPlan?.evidence.vatMinor ? ` — ضريبة عند القبض ${taxPlan.evidence.vatMinor}` : ''}`,
           sourceType: 'client_advance', sourceId: project.id, lines,
           createdBy: activeUserName(get()), createdAt: now, reversedByEntryId: null, reversesEntryId: null,
         }
@@ -19823,16 +21540,70 @@ export const useRawDataStore = create<DataState>()(
           if (!terminal || terminal.status !== 'active' || terminal.settlementAccountCode !== args.treasury || (branch && terminal.branchId !== String(branch.id))) throw new Error('ماكينة الدفع أو حسابها غير صالح للتحصيل أو لا يتبع الفرع')
           if (state.paymentTerminalTransactions.some((row) => row.terminalId === terminal.id && row.providerReference === args.terminalPayment!.providerReference.trim() && row.kind === 'charge')) throw new Error('مرجع مزود الدفع مستخدم مسبقاً')
           const activeUser = state.appUsers.find((user) => user.id === state.currentUserId); if (activeUser && activeUser.roleId !== 'owner' && activeUser.paymentTerminalAccess) assertTerminalOperation(activeUser.paymentTerminalAccess, terminal.id, 'charge', args.amountMinor)
-          terminalTransaction = buildTerminalCharge({ terminal, documentType: 'project_extract', documentId: `advance:${project.id}:${entryId}`, amountMinor: args.amountMinor, providerReference: args.terminalPayment.providerReference, occurredAt: now, userId: state.currentUserId ?? 0, cardLast4: args.terminalPayment.cardLast4 })
+          terminalTransaction = buildTerminalCharge({ terminal, documentType: 'project_extract', documentId: `advance:${project.id}:${entryId}`, amountMinor: receivedMinor, providerReference: args.terminalPayment.providerReference, occurredAt: now, userId: state.currentUserId ?? 0, cardLast4: args.terminalPayment.cardLast4 })
         }
         set({
-          clientAdvances: [...state.clientAdvances, { id: nextId(state.clientAdvances), projectId: project.id, date, createdAt: now, amountMinor: args.amountMinor, recoveredMinor: 0, journalEntryId: entryId, paymentEvidence: { version: 1 as const, treasuryCode: args.treasury, ...(terminalTransaction ? { terminalCharge: { ...terminalTransaction } } : {}) } }],
+          clientAdvances: [...state.clientAdvances, { id: nextId(state.clientAdvances, state.idFloors?.clientAdvances ?? 0), projectId: project.id, date, createdAt: now, amountMinor: receivedMinor, recoveredMinor: 0, journalEntryId: entryId, paymentEvidence: { version: 1 as const, treasuryCode: args.treasury, ...(terminalTransaction ? { terminalCharge: { ...terminalTransaction } } : {}) }, ...(taxPlan ? { tax: taxPlan.evidence, recoveredVatMinor: 0 } : {}) }],
           journal: [...state.journal, entry],
           ...(terminalTransaction ? { paymentTerminalTransactions: [...state.paymentTerminalTransactions, terminalTransaction] } : {}),
         })
       },
+      /** رد دفعة مقدمة (كلي/جزئي) من رصيدها غير المسترد: 2109 بالصافي + 2102 بحصة الضريبة مقابل الخزينة بالإجمالي. */
+      refundClientAdvance: (args) => {
+        const state = get()
+        const scoped = getBranchScopedDataState(state)
+        const advance = scoped.clientAdvances.find((row) => row.id === args.advanceId)
+        if (!advance || state.clientAdvances.filter((row) => row.id === args.advanceId).length !== 1) throw new Error('الدفعة المقدمة غير موجودة أو غير فريدة في الفرع الحالي')
+        const project = scoped.projects.find((row) => row.id === advance.projectId)
+        if (!project) throw new Error('مشروع الدفعة المقدمة غير موجود')
+        assertProjectCustomerBranch(state, project)
+        if (state.currentUserId != null) {
+          const user = scoped.appUsers.find(row => row.id === state.currentUserId && row.active)
+          if (!user || !effectivePermissionsFor(user, rolesWithOverrides(scoped.roleOverrides, scoped.customRoles, appSetupForState(state).activityId)).has('ops.activity.use')) throw new Error('لا تملك صلاحية رد دفعة المشروع')
+        }
+        if (args.confirmed !== true) throw new Error('أكد وقوع رد الدفعة فعلاً وأن مرجع المستند يثبته')
+        const evidenceReference = (args.evidenceReference ?? '').trim(), reason = (args.reason ?? '').trim()
+        if (!evidenceReference || !reason) throw new Error('مرجع مستند الرد وسببه إلزاميان')
+        if (!Number.isSafeInteger(args.amountMinor) || args.amountMinor <= 0) throw new Error('قيمة رد الدفعة غير صالحة')
+        const available = advance.amountMinor - advance.recoveredMinor - (advance.refundedMinor ?? 0)
+        if (args.amountMinor > available) throw new Error(`الرد أكبر من المتاح من الدفعة (${available}) بعد استبعاد المسترد من المستخلصات والمردود سابقاً`)
+        const now = localIsoTimestamp()
+        const date = args.date ?? now.slice(0, 10)
+        if (!isValidExpiryDate(date) || date > now.slice(0, 10)) throw new Error('تاريخ الرد غير صالح أو في المستقبل')
+        if (date < advance.date) throw new Error('تاريخ الرد يسبق تاريخ قبض الدفعة — راجع التسلسل')
+        // لا يُرد بتاريخ سابق لحدث لاحق للمشروع حتى يبقى ترتيب الاسترداد/الرد قابلاً لإعادة التشغيل.
+        if (state.clientAdvances.some(row => row.projectId === project.id && row.id !== advance.id && row.date > date) || state.projectExtracts.some(row => row.projectId === project.id && (!isValidExpiryDate(row.date?.slice(0, 10)) || row.date.slice(0, 10) > date)) || (state.clientAdvanceRefunds ?? []).some(row => row.projectId === project.id && row.date > date)) throw new Error('تاريخ الرد يسبق دفعة أو مستخلصاً أو رداً مسجلاً للمشروع — راجع تسلسل الاسترداد')
+        assertTreasuryForPosting(state, args.treasury, 'payment', args.amountMinor)
+        const branch = getEffectiveActiveBranch(state)
+        const closed = dateInClosedYear(date, fiscalYearsForBranch(useAppStore.getState().fiscalYears, branch?.id ?? null, Boolean(branch?.isMain)))
+        if (closed) throw new Error(`تاريخ الرد داخل السنة المالية المقفلة «${closed.nameAr}»`)
+        const tax = advance.tax ?? null
+        if (tax != null && !isValidAdvanceTaxEvidence(tax)) throw new Error('واقعة الضريبة المحفوظة للدفعة غير سليمة — يلزم مراجعة قبل الرد')
+        const vatMinor = advanceTaxPortion(tax, { recoveredMinor: advance.recoveredMinor, recoveredVatMinor: advance.recoveredVatMinor ?? 0, refundedMinor: advance.refundedMinor ?? 0, refundedVatMinor: advance.refundedVatMinor ?? 0 }, 'refund', args.amountMinor)
+        const netMinor = args.amountMinor - vatMinor
+        const taxNoticeReference = args.taxNoticeReference?.trim() || null
+        if (vatMinor > 0 && !taxNoticeReference) throw new Error('رد دفعة حملت ضريبة مخرجات عند القبض يشترط مرجع الإشعار الدائن الضريبي')
+        if (vatMinor === 0 && taxNoticeReference) throw new Error('مرجع إشعار ضريبي لردٍّ لا يحمل ضريبة — راجع الواقعة')
+        const lines = buildAdvanceRefundEntry({ grossMinor: args.amountMinor, netMinor, vatMinor, treasury: args.treasury, projectLabel: project.nameAr })
+        const entryId = nextId(state.journal, state.idFloors?.journal ?? 0)
+        const refundId = nextId(state.clientAdvanceRefunds ?? [])
+        const number = `CAR-${String(refundId).padStart(4, '0')}`
+        const entry: JournalEntry = {
+          id: entryId, entryNumber: entryId, date,
+          description: `رد دفعة مقدمة ${number} — ${project.nameAr}`,
+          sourceType: 'client_advance_refund', sourceId: refundId, sourceCollection: 'clientAdvanceRefunds', lines,
+          createdBy: activeUserName(get()), createdAt: now, reversedByEntryId: null, reversesEntryId: null,
+        }
+        const doc = { id: refundId, number, advanceId: advance.id, projectId: project.id, date, amountMinor: args.amountMinor, netMinor, vatMinor, treasury: args.treasury, evidenceReference, taxNoticeReference, reason, journalEntryId: entryId, originEntryId: advance.journalEntryId, taxEvidenceSnapshot: tax, confirmed: true, createdBy: activeUserName(get()), createdAt: now }
+        set({
+          clientAdvanceRefunds: [...(state.clientAdvanceRefunds ?? []), doc],
+          clientAdvances: state.clientAdvances.map(row => row.id === advance.id ? { ...row, refundedMinor: (row.refundedMinor ?? 0) + args.amountMinor, refundedVatMinor: (row.refundedVatMinor ?? 0) + vatMinor } : row),
+          journal: [...state.journal, entry],
+        })
+        return { id: refundId, number, journalEntryId: entryId, amountMinor: args.amountMinor, netMinor, vatMinor }
+      },
       getAdvanceBalance: (projectId) => {
-        return getBranchScopedDataState(get()).clientAdvances.filter((a) => a.projectId === projectId).reduce((s, a) => s + a.amountMinor - a.recoveredMinor, 0)
+        return getBranchScopedDataState(get()).clientAdvances.filter((a) => a.projectId === projectId).reduce((s, a) => s + a.amountMinor - a.recoveredMinor - (a.refundedMinor ?? 0), 0)
       },
 
       addSubContract: (args) => {
@@ -19841,6 +21612,8 @@ export const useRawDataStore = create<DataState>()(
         if (!project) throw new Error('المشروع غير موجود')
         assertProjectOperationalRunning(project)
         const errors = validateSubContract(args)
+        // عقد الباطن التزام من اعتماده (قرار المالك 2026-12-07): يُحرس على موازنة فئة «مقاولون»
+        assertCommitmentWithinBudget(state, project.id, 'subcontract', args.contractValueMinor, args.confirmCommitmentOverBudget, 'عقد مقاول الباطن')
         const withhold = args.taxWithholdPercent ?? 0
         if (withhold < 0 || withhold > 20) errors.push('نسبة ضريبة الاستقطاع بين 0 و20٪')
         const advPct = args.advanceRecoveryPercent ?? 0
@@ -19853,7 +21626,7 @@ export const useRawDataStore = create<DataState>()(
           if (!b || b.projectId !== args.projectId) errors.push(`بند BOQ رقم ${bid} ليس من بنود هذا المشروع`)
         }
         if (errors.length) throw new Error(errors.join(' — '))
-        const id = nextId(state.subContracts)
+        const id = nextId(state.subContracts, state.idFloors?.subContracts ?? 0)
         const contract: SubContract = {
           ...args, supplierId: args.supplierId ?? null, taxWithholdPercent: withhold, boqItemIds: boqIds,
           advanceRecoveryPercent: advPct, progressPercent: 0,
@@ -19863,11 +21636,14 @@ export const useRawDataStore = create<DataState>()(
         return contract
       },
       /* ─── §94-مراجعة-2: تعديل عقد باطن (استكمال مراجعة «راجع كل شئ») ─── */
-      updateSubContract: (id, changes) => {
+      updateSubContract: (id, changes, options) => {
         const state = get()
         const c = state.subContracts.find((x) => x.id === id)
         if (!c) throw new Error('عقد الباطن غير موجود')
         if (c.status !== 'active') throw new Error('العقد مقفل — لا يُعدَّل')
+        // رفع قيمة عقد نشط بلا شهادات = التزام إضافي ⇒ نفس حارس الاعتماد (قرار المالك 2026-12-07)
+        const valueIncrease = changes.contractValueMinor !== undefined ? changes.contractValueMinor - c.contractValueMinor : 0
+        if (valueIncrease > 0) assertCommitmentWithinBudget(state, c.projectId, 'subcontract', valueIncrease, options?.confirmCommitmentOverBudget, `تعديل عقد الباطن ${c.contractNumber}`)
         const changesContractBasis = (changes.contractValueMinor !== undefined && changes.contractValueMinor !== c.contractValueMinor) || (changes.retentionPercent !== undefined && changes.retentionPercent !== c.retentionPercent) || (changes.taxWithholdPercent !== undefined && changes.taxWithholdPercent !== c.taxWithholdPercent) || (changes.advanceRecoveryPercent !== undefined && changes.advanceRecoveryPercent !== c.advanceRecoveryPercent) || (changes.boqItemIds !== undefined && JSON.stringify(changes.boqItemIds) !== JSON.stringify(c.boqItemIds))
         if (changesContractBasis) { const project = state.projects.find(row => row.id === c.projectId); if (!project) throw new Error('المشروع غير موجود'); assertProjectOperationalRunning(project) }
         const hasCerts = state.subCertificates.some((x) => x.contractId === id)
@@ -19932,8 +21708,8 @@ export const useRawDataStore = create<DataState>()(
         const label = `${contract.contractNumber} — ${contract.contractorName}`
         const lines = buildSubCertificateEntry(amountMinor, retention, withhold, recovery, label)
         const now = localIsoTimestamp()
-        const id = nextId(state.subCertificates)
-        const entryId = nextId(state.journal)
+        const id = nextId(state.subCertificates, state.idFloors?.subCertificates ?? 0)
+        const entryId = nextId(state.journal, state.idFloors?.journal ?? 0)
         const number = state.subCertificates.filter((c) => c.contractId === contract.id).length + 1
         const entry: JournalEntry = {
           id: entryId, entryNumber: entryId, date: now.slice(0, 10),
@@ -19958,7 +21734,7 @@ export const useRawDataStore = create<DataState>()(
         })
         // شهادة الباطن تكلفة مشروع أيضاً — تدخل ربحية المشروع تلقائياً
         const cost = {
-          id: nextId(state.projectCosts), projectId: contract.projectId, date: now.slice(0, 10),
+          id: nextId(state.projectCosts, state.idFloors?.projectCosts ?? 0), projectId: contract.projectId, date: now.slice(0, 10),
           kind: 'subcontract' as CostKind, description: `شهادة ${label}: ${args.description}`,
           amountMinor, payment: 'credit' as const, journalEntryId: entryId, source: 'sub_certificate' as const,
         }
@@ -19979,8 +21755,8 @@ export const useRawDataStore = create<DataState>()(
         const label = `${contract.contractNumber} — ${contract.contractorName}`
         const lines = buildSubPaymentEntry(args.amountMinor, args.treasury, label)
         const now = localIsoTimestamp()
-        const id = nextId(state.subPayments)
-        const entryId = nextId(state.journal)
+        const id = nextId(state.subPayments, state.idFloors?.subPayments ?? 0)
+        const entryId = nextId(state.journal, state.idFloors?.journal ?? 0)
         const entry: JournalEntry = {
           id: entryId, entryNumber: entryId, date: now.slice(0, 10),
           description: `دفعة لمقاول باطن ${label}`,
@@ -19999,8 +21775,8 @@ export const useRawDataStore = create<DataState>()(
         const label = `${contract.contractNumber} — ${contract.contractorName}`
         const lines = buildSubRetentionReleaseEntry(remaining, treasury, label)
         const now = localIsoTimestamp()
-        const id = nextId(state.subPayments)
-        const entryId = nextId(state.journal)
+        const id = nextId(state.subPayments, state.idFloors?.subPayments ?? 0)
+        const entryId = nextId(state.journal, state.idFloors?.journal ?? 0)
         const entry: JournalEntry = {
           id: entryId, entryNumber: entryId, date: now.slice(0, 10),
           description: `إفراج محتجزات باطن ${label} وإقفال عقده`,
@@ -20017,58 +21793,78 @@ export const useRawDataStore = create<DataState>()(
 
       issueBond: (args) => {
         const state = get()
+        assertBondAccess(state)
         const errors = validateBond(args)
         if (errors.length) throw new Error(errors.join(' — '))
         if (args.projectId != null) { const project = state.projects.find(p => p.id === args.projectId); if (!project) throw new Error('المشروع غير موجود'); assertProjectOperationalRunning(project) }
         const label = `${args.bondNumber} — ${args.beneficiary}`
         const lines = buildBondIssueEntry(args.marginMinor, args.feesMinor, args.bank, label)
         const now = localIsoTimestamp()
-        const id = nextId(state.bonds)
-        const entryId = nextId(state.journal)
+        // حارس الفترة المقفلة: قيد الإصدار يقع اليوم — ولا قيود في سنة مالية مقفلة
+        const closedIssue = settlementClosedYear(now.slice(0, 10), state)
+        if (closedIssue) throw new Error(`تاريخ الإصدار داخل السنة المالية المقفلة «${closedIssue.nameAr}» — لا قيود في فترة مقفلة`)
+        const id = nextId(state.bonds, state.idFloors?.bonds ?? 0)
+        const entryId = nextId(state.journal, state.idFloors?.journal ?? 0)
         const entry: JournalEntry = {
           id: entryId, entryNumber: entryId, date: now.slice(0, 10),
           description: `إصدار خطاب ضمان ${label}`,
           sourceType: 'bond_issue', sourceId: id, lines,
           createdBy: activeUserName(get()), createdAt: now, reversedByEntryId: null, reversesEntryId: null,
         }
-        const bond: Bond = { ...args, id, status: 'active', issueEntryId: entryId, settleEntryId: null }
+        // تُحفظ البيانات النصية مقصوصة الطرفين كما تُدخل من الشاشة (والترقيم يطابق ما يُطبع)
+        const bond: Bond = { ...args, bondNumber: args.bondNumber.trim(), beneficiary: args.beneficiary.trim(), id, status: 'active', issueEntryId: entryId, settleEntryId: null }
         set({ bonds: [...state.bonds, bond], journal: [...state.journal, entry] })
         return bond
       },
       /* ─── §94-مراجعة-2: تعديل بيانات خطاب ضمان نشط — القيم المقيدة لا تُمس ─── */
       updateBond: (id, changes) => {
         const state = get()
+        assertBondAccess(state)
         const bond = state.bonds.find((b) => b.id === id)
         if (!bond) throw new Error('الخطاب غير موجود')
         if (bond.status !== 'active') throw new Error('الخطاب مُسوَّى — لا يُعدَّل')
-        const merged: Bond = { ...bond, ...changes }
+        /* القيمة والهامش والمصاريف والبنك والحالة والإقفال لا تتغير — قيود 1109/البنك صدرت بها.
+           يُتحقق من الصف المُخزَّن نفسه ويُعاد، لا من دمجٍ يحمل قيمًا لن تُحفظ (مراجعة 2026-12-12) */
+        const merged: Bond = {
+          ...bond, ...changes, amountMinor: bond.amountMinor, marginMinor: bond.marginMinor, feesMinor: bond.feesMinor, bank: bond.bank,
+          status: bond.status, issueEntryId: bond.issueEntryId, settleEntryId: bond.settleEntryId,
+          bondNumber: mergedText(changes.bondNumber, bond.bondNumber), beneficiary: mergedText(changes.beneficiary, bond.beneficiary),
+        }
         const errors = validateBond(merged)
         if (errors.length) throw new Error(errors.join(' — '))
-        if (merged.projectId != null && !state.projects.find((p) => p.id === merged.projectId)) throw new Error('المشروع غير موجود')
-        /* القيمة والهامش والمصاريف والبنك والحالة والإقفال لا تتغير — قيود 1109/البنك صدرت بها */
-        set({ bonds: state.bonds.map((b) => (b.id === id ? { ...merged, amountMinor: bond.amountMinor, marginMinor: bond.marginMinor, feesMinor: bond.feesMinor, bank: bond.bank, status: bond.status, issueEntryId: bond.issueEntryId, settleEntryId: bond.settleEntryId } : b)) })
+        // ربط الخطاب بمشروع عند التعديل يخضع للشرط نفسه عند الإصدار: المشروع جارٍ
+        const linkedProject = merged.projectId != null ? state.projects.find((p) => p.id === merged.projectId) : null
+        if (merged.projectId != null && !linkedProject) throw new Error('المشروع غير موجود')
+        if (linkedProject) assertProjectOperationalRunning(linkedProject)
+        set({ bonds: state.bonds.map((b) => (b.id === id ? merged : b)) })
         return merged
       },
 
       settleBond: (bondId, outcome) => {
         const state = get()
+        assertBondAccess(state)
         const bond = state.bonds.find((b) => b.id === bondId)
         if (!bond) throw new Error('الخطاب غير موجود')
         if (bond.status !== 'active') throw new Error('الخطاب مُسوَّى بالفعل')
         const label = `${bond.bondNumber} — ${bond.beneficiary}`
-        const lines = outcome === 'released'
-          ? buildBondReleaseEntry(bond.marginMinor, bond.bank, label)
-          : buildBondForfeitEntry(bond.marginMinor, label)
         const now = localIsoTimestamp()
-        const entryId = nextId(state.journal)
-        const entry: JournalEntry = {
+        // حارس الفترة المقفلة: تسوية بها قيد لا تقع في سنة مالية مقفلة
+        const closedSettle = bond.marginMinor > 0 ? settlementClosedYear(now.slice(0, 10), state) : null
+        if (closedSettle) throw new Error(`تاريخ التسوية داخل السنة المالية المقفلة «${closedSettle.nameAr}» — لا قيود في فترة مقفلة`)
+        // خطاب بمصاريف فقط (بلا هامش) صدر بقيد مصروف ولا هامش له يُرد أو يُصادَر:
+        // تُسوَّى حالته إداريًا بلا قيد — وإلا لبقي «نشطًا» إلى الأبد (كل تسوية له ترمي «لا هامش»)
+        const lines = bond.marginMinor > 0
+          ? (outcome === 'released' ? buildBondReleaseEntry(bond.marginMinor, bond.bank, label) : buildBondForfeitEntry(bond.marginMinor, label))
+          : null
+        const entryId = lines ? nextId(state.journal, state.idFloors?.journal ?? 0) : null
+        const entry: JournalEntry | null = lines && entryId != null ? {
           id: entryId, entryNumber: entryId, date: now.slice(0, 10),
           description: outcome === 'released' ? `رد خطاب ضمان ${label}` : `مصادرة خطاب ضمان ${label}`,
           sourceType: 'bond_settle', sourceId: bond.id, lines,
           createdBy: activeUserName(get()), createdAt: now, reversedByEntryId: null, reversesEntryId: null,
-        }
+        } : null
         const updated: Bond = { ...bond, status: outcome, settleEntryId: entryId }
-        set({ bonds: state.bonds.map((b) => (b.id === bondId ? updated : b)), journal: [...state.journal, entry] })
+        set({ bonds: state.bonds.map((b) => (b.id === bondId ? updated : b)), journal: entry ? [...state.journal, entry] : state.journal })
         return updated
       },
 
@@ -20088,7 +21884,7 @@ export const useRawDataStore = create<DataState>()(
         const state = get()
         if (!args.nameAr.trim()) throw new Error('اسم العامل مطلوب')
         if (!Number.isInteger(args.dailyWageMinor) || args.dailyWageMinor <= 0) throw new Error('اليومية يجب أن تكون موجبة')
-        const worker: DailyWorker = { id: nextId(state.dailyWorkers), nameAr: args.nameAr.trim(), phone: args.phone, dailyWageMinor: args.dailyWageMinor, active: true }
+        const worker: DailyWorker = { id: nextId(state.dailyWorkers, state.idFloors?.dailyWorkers ?? 0), nameAr: args.nameAr.trim(), phone: args.phone, dailyWageMinor: args.dailyWageMinor, active: true }
         set({ dailyWorkers: [...state.dailyWorkers, worker] })
         return worker
       },
@@ -20106,42 +21902,79 @@ export const useRawDataStore = create<DataState>()(
         if (!(args.days > 0) || args.days > 31) throw new Error('عدد الأيام بين نصف يوم و31')
         const wage = args.wageMinor ?? Math.round(worker.dailyWageMinor * args.days)
         if (!Number.isInteger(wage) || wage <= 0) throw new Error('الأجر يجب أن يكون موجباً')
-        const rec: DailyWorkRecord = { id: nextId(state.dailyWorkRecords), workerId: worker.id, projectId: args.projectId ?? null, date: args.date, days: args.days, wageMinor: wage, settled: false, settlementId: null }
+        const rec: DailyWorkRecord = { id: nextId(state.dailyWorkRecords, state.idFloors?.dailyWorkRecords ?? 0), workerId: worker.id, projectId: args.projectId ?? null, date: args.date, days: args.days, wageMinor: wage, notes: sanitizeText(args.notes ?? '', 500), settled: false, settlementId: null }
         set({ dailyWorkRecords: [...state.dailyWorkRecords, rec] })
         return rec
       },
-      settleDailyWorker: (workerId, treasury) => {
+      updateDailyWorkRecord: (id, changes) => {
         const state = get()
-        const worker = state.dailyWorkers.find((w) => w.id === workerId)
-        if (!worker) throw new Error('العامل غير مسجل')
-        const unsettled = state.dailyWorkRecords.filter((r) => r.workerId === workerId && !r.settled)
-        const total = unsettled.reduce((s, r) => s + r.wageMinor, 0)
-        // فرز تلقائي (أمر التعديل): سجل بمشروع → 5110 تكاليف مشاريع؛ بلا مشروع → 5108 تشغيل عام
-        const projectTotal = unsettled.filter((r) => r.projectId != null).reduce((s, r) => s + r.wageMinor, 0)
-        const overheadTotal = total - projectTotal
-        const lines = buildDailyWorkSettlementEntry(projectTotal, overheadTotal, treasury, worker.nameAr) // يرمي لو صفر
-        const now = localIsoTimestamp()
-        const entryId = nextId(state.journal)
+        const rec = getBranchScopedDataState(state).dailyWorkRecords.find(r => r.id === id)
+        if (state.dailyWorkRecords.filter(r => r.id === id).length !== 1 || !rec) throw new Error('سجل العمل غير موجود')
+        if (rec.settled || rec.settlementId != null || (rec.payments?.length ?? 0) > 0) throw new Error('لا يُعدّل سجل صُرفت له دفعة — يلزم تصحيح محاسبي منسق')
+        if (!isValidExpiryDate(changes.date)) throw new Error('تاريخ العمل غير صحيح')
+        if (!Number.isFinite(changes.days) || changes.days <= 0 || changes.days > 31) throw new Error('عدد الأيام غير صحيح')
+        if (!Number.isSafeInteger(changes.wageMinor) || changes.wageMinor <= 0) throw new Error('الأجر يجب أن يكون مبلغاً موجباً صحيحاً')
+        const updated = { ...rec, date: changes.date, days: changes.days, wageMinor: changes.wageMinor, notes: sanitizeText(changes.notes ?? rec.notes ?? '', 500) }
+        set({ dailyWorkRecords: state.dailyWorkRecords.map(r => r.id === id ? updated : r) })
+        return updated
+      },
+      settleDailyWorker: (workerId, treasury, amountMinor) => {
+        const state = get()
+        const scoped = getBranchScopedDataState(state)
+        const worker = scoped.dailyWorkers.find(w => w.id === workerId)
+        if (!worker || state.dailyWorkers.filter(w => w.id === workerId).length !== 1) throw new Error('العامل غير مسجل في الفرع أو غير فريد')
+        if (state.branches.length > 1 && !getEffectiveActiveBranch(state)) throw new Error('حدد الفرع قبل صرف الأجور')
+        const records = scoped.dailyWorkRecords.filter(r => r.workerId === workerId && !r.settled).sort((a, b) => a.date.localeCompare(b.date) || a.id - b.id)
+        const paidOf = (r: DailyWorkRecord) => {
+          if (!Number.isSafeInteger(r.wageMinor) || r.wageMinor <= 0 || (r.settlementId != null && !r.payments?.length)) throw new Error('بيانات سجل اليومية غير متسقة؛ راجع السجل قبل الصرف')
+          const paid = (r.payments ?? []).reduce((sum, p) => {
+            if (!Number.isSafeInteger(p.amountMinor) || p.amountMinor <= 0 || !state.journal.some(j => j.id === p.entryId && j.sourceType === 'daily_wages' && j.sourceId === workerId && !j.reversedByEntryId)) throw new Error('تخصيص دفعة غير صالح؛ راجع القيود قبل الصرف')
+            return sum + p.amountMinor
+          }, 0)
+          if (!Number.isSafeInteger(paid) || paid >= r.wageMinor) throw new Error('رصيد سجل اليومية غير متسق')
+          return paid
+        }
+        const balances = records.map(r => ({ r, paid: paidOf(r) }))
+        const due = balances.reduce((sum, row) => sum + row.r.wageMinor - row.paid, 0)
+        if (!Number.isSafeInteger(due)) throw new Error('الرصيد خارج الحدود الآمنة')
+        if (due === 0) throw new Error('لا أجور غير مسددة')
+        const total = amountMinor ?? due
+        if (!Number.isSafeInteger(total) || total <= 0 || total > due) throw new Error('مبلغ السداد يجب أن يكون موجباً ولا يتجاوز المتبقي')
+        assertTreasuryForPosting(state, treasury, 'payment', total)
+        if (records.some(r => state.dailyWorkRecords.filter(x => x.id === r.id).length !== 1)) throw new Error('سجل عمل غير فريد')
+        let remaining = total
+        const allocations = balances.flatMap(({ r, paid }) => {
+          const amount = Math.min(remaining, r.wageMinor - paid)
+          remaining -= amount
+          return amount > 0 ? [{ r, paid, amount }] : []
+        })
+        const projectTotal = allocations.reduce((sum, x) => sum + (x.r.projectId != null ? x.amount : 0), 0)
+        const lines = buildDailyWorkSettlementEntry(projectTotal, total - projectTotal, treasury, worker.nameAr)
+        const now = localIsoTimestamp(), entryId = nextId(state.journal, state.idFloors?.journal ?? 0)
         const entry: JournalEntry = {
           id: entryId, entryNumber: entryId, date: now.slice(0, 10),
-          description: `تسوية أجور يومية ${worker.nameAr} (${unsettled.length} سجل)`,
+          description: `تسوية أجور يومية ${worker.nameAr} (${allocations.length} سجل)`,
           sourceType: 'daily_wages', sourceId: workerId, lines,
-          createdBy: activeUserName(get()), createdAt: now, reversedByEntryId: null, reversesEntryId: null,
+          createdBy: activeUserName(state), createdAt: now, reversedByEntryId: null, reversesEntryId: null,
         }
-        // السجلات المشروعية فقط تدخل تكاليف مشاريعها (لدقة الربحية) — التشغيل العام مصروف عمومي
-        let costId = nextId(state.projectCosts)
+        let costId = nextId(state.projectCosts, state.idFloors?.projectCosts ?? 0)
         const byProject = new Map<number, number>()
-        for (const r of unsettled) if (r.projectId != null) byProject.set(r.projectId, (byProject.get(r.projectId) ?? 0) + r.wageMinor)
+        for (const { r, amount } of allocations) if (r.projectId != null) byProject.set(r.projectId, (byProject.get(r.projectId) ?? 0) + amount)
         const newCosts = [...byProject].map(([projectId, amountMinor]) => ({
           id: costId++, projectId, date: now.slice(0, 10), kind: 'labor' as CostKind,
           description: `أجور يومية ${worker.nameAr}`, amountMinor, payment: 'cash' as const, journalEntryId: entryId, source: 'daily_work' as const,
         }))
+        const allocated = new Map(allocations.map(x => [x.r.id, x]))
         set({
-          dailyWorkRecords: state.dailyWorkRecords.map((r) => (r.workerId === workerId && !r.settled ? { ...r, settled: true, settlementId: entryId } : r)),
-          projectCosts: [...state.projectCosts, ...newCosts],
-          journal: [...state.journal, entry],
+          dailyWorkRecords: state.dailyWorkRecords.map(r => {
+            const part = allocated.get(r.id)
+            if (!part) return r
+            const settled = part.paid + part.amount === r.wageMinor
+            return { ...r, payments: [...(r.payments ?? []), { entryId, amountMinor: part.amount }], settled, settlementId: settled ? entryId : null }
+          }),
+          projectCosts: [...state.projectCosts, ...newCosts], journal: [...state.journal, entry],
         })
-        return { total, recordCount: unsettled.length }
+        return { total, recordCount: allocations.length }
       },
 
       /* ─── أوامر التعديل: أذون صرف مواد + تحصيلات FIFO + دفعات باطن + EVM + موافقات ─── */
@@ -20187,9 +22020,9 @@ export const useRawDataStore = create<DataState>()(
         const totalCost = lines.reduce((sum, line) => sum + line.costMinor, 0)
         if (!Number.isSafeInteger(totalCost)) throw new Error('تكلفة إذن الصرف خارج الحدود الآمنة')
         const approvalRequests = planApprovalConsumption(state, 'material_requisition', project.id, `إذن صرف مواد — ${project.nameAr}`, totalCost)
-        const id = nextId(state.materialRequisitions), reqNumber = `MRQ-${String(id).padStart(4, '0')}`
+        const id = nextId(state.materialRequisitions, state.idFloors?.materialRequisitions ?? 0), reqNumber = `MRQ-${String(id).padStart(4, '0')}`
         const entryLines = buildMaterialIssueEntry(totalCost, `${reqNumber} — ${project.nameAr}`)
-        const entryId = nextId(state.journal)
+        const entryId = nextId(state.journal, state.idFloors?.journal ?? 0)
         const entry: JournalEntry = {
           id: entryId, entryNumber: entryId, date: now.slice(0, 10),
           description: `إذن صرف مواد ${reqNumber} — ${project.nameAr}`,
@@ -20208,7 +22041,7 @@ export const useRawDataStore = create<DataState>()(
           if (!withdrawal) return it
           return withExactStockValue({ ...it, stockQty: withdrawal.remainingQty, stockValueMinor: withdrawal.remainingValueMinor, costMinor: withdrawal.remainingQty > 0 ? Math.round(withdrawal.remainingValueMinor / withdrawal.remainingQty) : it.costMinor })
         })
-        let moveId = nextId(state.stockMoves)
+        let moveId = nextId(state.stockMoves, state.idFloors?.stockMoves ?? 0)
         const balances = new Map(state.items.map(item => [item.id, item.stockQty]))
         const moves: StockMove[] = lines.map(line => {
           const balanceAfter = Math.round(((balances.get(line.itemId) ?? 0) - line.baseQty) * 1000) / 1000
@@ -20217,7 +22050,7 @@ export const useRawDataStore = create<DataState>()(
             reason: `إذن صرف ${reqNumber} — ${project.nameAr}`, docType: 'material_issue', docId: id, byUser: issuer.nameAr }
         })
         const cost = {
-          id: nextId(state.projectCosts), projectId: project.id, date: now.slice(0, 10),
+          id: nextId(state.projectCosts, state.idFloors?.projectCosts ?? 0), projectId: project.id, date: now.slice(0, 10),
           kind: 'materials' as CostKind, description: `مواد منصرفة ${reqNumber}`,
           amountMinor: totalCost, payment: 'cash' as const, journalEntryId: entryId, source: 'material_issue' as const,
         }
@@ -20291,10 +22124,10 @@ export const useRawDataStore = create<DataState>()(
         const { allocations, unallocatedMinor } = allocateClientPayment(args.amountMinor, openInvoices, args.specificDocKey ?? null)
         const allocated = new Set(allocations.map(row => row.docKey))
         if (openInvoices.some(row => allocated.has(row.docKey) && row.date !== '0000-00-00' && (!isValidExpiryDate(row.date.slice(0, 10)) || row.date.slice(0, 10) > day))) throw new Error('تاريخ المستند المخصص غير صالح أو لاحق للتحصيل — راجع التسلسل')
-        const id = nextId(state.clientSettlements)
+        const id = nextId(state.clientSettlements, state.idFloors?.clientSettlements ?? 0)
         const settlementNumber = `CLR-${String(id).padStart(4, '0')}`
         const entryLines = buildClientReceiptEntry(args.amountMinor, args.treasury, `${settlementNumber} — ${customer.nameAr}`)
-        const entryId = nextId(state.journal)
+        const entryId = nextId(state.journal, state.idFloors?.journal ?? 0)
         const entry: JournalEntry = {
           id: entryId, entryNumber: entryId, date: now.slice(0, 10),
           description: `تحصيل ${settlementNumber} من ${customer.nameAr}${unallocatedMinor > 0 ? ' (يشمل دفعة تحت الحساب)' : ''}`,
@@ -20333,8 +22166,8 @@ export const useRawDataStore = create<DataState>()(
         if (contract.status !== 'active') throw new Error('العقد غير نشط')
         const lines = buildSubAdvanceEntry(args.amountMinor, args.treasury, `${contract.contractNumber} — ${contract.contractorName}`)
         const now = localIsoTimestamp()
-        const id = nextId(state.subAdvances)
-        const entryId = nextId(state.journal)
+        const id = nextId(state.subAdvances, state.idFloors?.subAdvances ?? 0)
+        const entryId = nextId(state.journal, state.idFloors?.journal ?? 0)
         const entry: JournalEntry = {
           id: entryId, entryNumber: entryId, date: now.slice(0, 10),
           description: `دفعة مقدمة لمقاول باطن ${contract.contractorName} (${contract.contractNumber})`,
@@ -20364,10 +22197,10 @@ export const useRawDataStore = create<DataState>()(
           { accountCode: treasury, debit: 0, credit: balance, note: 'المسدد للمصلحة' },
         ]
         const now = localIsoTimestamp()
-        const voucherId = nextId(state.vouchers)
+        const voucherId = nextId(state.vouchers, state.idFloors?.vouchers ?? 0)
         const voucherNumber = `PV-${String(voucherId).padStart(4, '0')}`
         const description = 'توريد ضريبة استقطاع مقاولي الباطن'
-        const entryId = nextId(state.journal)
+        const entryId = nextId(state.journal, state.idFloors?.journal ?? 0)
         const entry: JournalEntry = {
           id: entryId, entryNumber: entryId, date: now.slice(0, 10),
           description: `${description} (${voucherNumber})`,
@@ -20399,7 +22232,7 @@ export const useRawDataStore = create<DataState>()(
         }
         catch { throw new FinancialDataReviewError('التكلفة الفعلية للمشروع', 'المجموع خارج النطاق الآمن') }
         if (evmLines.some(line => !Number.isFinite(line.qty) || line.qty < 0 || !Number.isSafeInteger(line.unitPriceMinor) || line.unitPriceMinor < 0 || !Number.isSafeInteger(line.estCostMinor) || line.estCostMinor < 0 || !Number.isFinite(line.progressPercent) || line.progressPercent < 0 || line.progressPercent > 100)) throw new FinancialDataReviewError('جدول كميات المشروع', 'بيانات القيمة المكتسبة غير صالحة')
-        const result = computeProjectEvm(evmLines, actual)
+        const result = computeProjectEvm(evmLines, actual, get().getProjectCommitments(projectId).totalMinor)
         if ([result.budgetAtCompletionMinor, result.contractLinesTotalMinor, result.earnedValueMinor, result.earnedBudgetMinor, result.overrunMinor, ...result.lines.flatMap(line => [line.budgetCostMinor, line.earnedValueMinor, line.earnedBudgetMinor])].some(value => !Number.isSafeInteger(value)) || !Number.isFinite(result.progressPercent) || (result.cpi != null && !Number.isFinite(result.cpi))) throw new FinancialDataReviewError('جدول كميات المشروع', 'مجاميع القيمة المكتسبة خارج النطاق الآمن')
         return result
       },
@@ -20419,7 +22252,7 @@ export const useRawDataStore = create<DataState>()(
         const existing = existingFlows[0]
         const flow: ApprovalFlow = {
           ...existing,
-          id: existing?.id ?? nextId(state.approvalFlows),
+          id: existing?.id ?? nextId(state.approvalFlows, state.idFloors?.approvalFlows ?? 0),
           action,
           steps: steps.map((st, i) => ({ order: i + 1, roleAr: st.roleAr.trim(), employeeId: st.employeeId })),
           active,
@@ -20439,7 +22272,7 @@ export const useRawDataStore = create<DataState>()(
         const duplicate = scoped.approvalRequests.find((r) => r.action === action && r.refId === refId && r.status === 'pending')
         if (duplicate) throw new Error('يوجد طلب اعتماد معلق لنفس المستند')
         const req: ApprovalRequest = {
-          id: nextId(state.approvalRequests), action, subject, refId,
+          id: nextId(state.approvalRequests, state.idFloors?.approvalRequests ?? 0), action, subject, refId,
           createdAt: new Date().toISOString(), status: 'pending', currentStep: 0, consumedAt: null, decisions: [],
         }
         set({ approvalRequests: [...state.approvalRequests, req] })
@@ -20455,7 +22288,22 @@ export const useRawDataStore = create<DataState>()(
         const flows = scoped.approvalFlows.filter(f => f.action === req.action)
         if (flows.length !== 1) throw new Error('مسار الموافقات غير معرف أو غير فريد في الفرع الحالي')
         const flow = flows[0]
-        const updated = applyApprovalDecision(req, flow, decision, decidedBy, note ?? '')
+        const step = flow.steps[req.currentStep]
+        if (!step) throw new Error('مستوى الموافقة غير موجود في المسار')
+        /* D-3: هوية المعتمِد من الجلسة لا من المستدعي — كان «المالك» يُمرَّر نصًّا من الواجهة بلا أي حارس،
+           فكان أي مستخدم يعتمد طلبات سير العمل باسم المالك. القرار لصاحب الدور/الموظف المحدد في المستوى،
+           أو لمن يملك docs.approve، أو للمالك. */
+        let actor = decidedBy
+        if (state.currentUserId != null) {
+          const user = scoped.appUsers.find((u) => u.id === state.currentUserId && u.active)
+          const roles = rolesWithOverrides(scoped.roleOverrides, scoped.customRoles, appSetupForState(state).activityId)
+          const perms = user ? effectivePermissionsFor(user, roles) : new Set<string>()
+          const roleDef = roles.find((r) => r.id === user?.roleId)
+          const allowed = !!user && (user.roleId === 'owner' || perms.has('docs.approve') || step.employeeId === user.id || roleDef?.nameAr === step.roleAr)
+          if (!allowed) throw new Error('لا تملك صلاحية اعتماد هذا المستوى — القرار لصاحب الدور المحدد في المسار أو لمن يملك اعتماد المستندات أو للمالك')
+          actor = user.nameAr
+        }
+        const updated = applyApprovalDecision(req, flow, decision, actor, note ?? '')
         set({ approvalRequests: state.approvalRequests.map((r) => (r.id === requestId ? updated : r)) })
         return updated
       },
@@ -20470,7 +22318,7 @@ export const useRawDataStore = create<DataState>()(
           (id) => state.recipes.some((r) => r.productItemId === id && r.mode === 'made_to_order'),
         )
         if (errors.length) throw new Error(errors.join('، '))
-        const recipe: Recipe = { ...input, id: nextId(state.recipes) }
+        const recipe: Recipe = { ...input, id: nextId(state.recipes, state.idFloors?.recipes ?? 0) }
         set({ recipes: [...state.recipes, recipe] })
         return recipe
       },
@@ -20550,8 +22398,10 @@ export const useRawDataStore = create<DataState>()(
         const now = localIsoTimestamp()
         const productionDate = args.date || now.slice(0, 10)
         if (!/^\d{4}-\d{2}-\d{2}$/.test(productionDate)) throw new Error('تاريخ التصنيع غير صالح')
-        const entryId = nextId(state.journal)
-        const orderId = nextId(state.productionOrders)
+        // البند 7 (متابعة 2): التصنيع يُرحَّل بتاريخ الوقوع — لا مستقبل (القيد وتاريخ التشغيلة)
+        assertDocumentPostingDate(state, productionDate, 'التصنيع')
+        const entryId = nextId(state.journal, state.idFloors?.journal ?? 0)
+        const orderId = nextId(state.productionOrders, state.idFloors?.productionOrders ?? 0)
         const orderNumber = `PRD-${String(orderId).padStart(4, '0')}`
         const outputLotNumber = args.outputLotNumber?.trim() || orderNumber
         if (outputLotNumber.length > 80) throw new Error('رقم تشغيلة الناتج طويل جداً')
@@ -20655,8 +22505,8 @@ export const useRawDataStore = create<DataState>()(
         const priceOf = (id: number) => state.items.find((it) => it.id === id)?.priceMinor ?? 0
         const outputs = allocateProcessingCost(args.outputs, totalCost, priceOf)
         const lines = buildProcessingEntry(sourceCost, args.overheadMinor, treasury)
-        const entryId = nextId(state.journal)
-        const orderId = nextId(state.processingOrders)
+        const entryId = nextId(state.journal, state.idFloors?.journal ?? 0)
+        const orderId = nextId(state.processingOrders, state.idFloors?.processingOrders ?? 0)
         const prefix = PROCESSING_KIND_LABELS[args.kind].orderPrefix
         const orderNumber = `${prefix}-${String(orderId).padStart(4, '0')}`
         const lotNumber = args.lotNumber?.trim() || orderNumber
@@ -20776,8 +22626,8 @@ export const useRawDataStore = create<DataState>()(
         const treasury = args.treasury ?? '1101'
         const lines = buildScrapPurchaseEntry(totalMinor, treasury, KARAT_LABELS[args.karat])
         const now = localIsoTimestamp()
-        const entryId = nextId(state.journal)
-        const lotId = nextId(state.scrapLots)
+        const entryId = nextId(state.journal, state.idFloors?.journal ?? 0)
+        const lotId = nextId(state.scrapLots, state.idFloors?.scrapLots ?? 0)
         const entry: JournalEntry = {
           id: entryId, entryNumber: entryId, date: now.slice(0, 10),
           description: `شراء كسر ${KARAT_LABELS[args.karat]} — ${args.weightGrams} جم${args.sellerName ? ` من ${args.sellerName}` : ''}`,
@@ -20801,8 +22651,8 @@ export const useRawDataStore = create<DataState>()(
         const treasury = args.treasury ?? '1101'
         const lines = buildScrapSaleEntry(saleMinor, costMinor, treasury, KARAT_LABELS[args.karat])
         const now = localIsoTimestamp()
-        const entryId = nextId(state.journal)
-        const saleId = nextId(state.scrapSales)
+        const entryId = nextId(state.journal, state.idFloors?.journal ?? 0)
+        const saleId = nextId(state.scrapSales, state.idFloors?.scrapSales ?? 0)
         const entry: JournalEntry = {
           id: entryId, entryNumber: entryId, date: now.slice(0, 10),
           description: `بيع كسر ${KARAT_LABELS[args.karat]} — ${args.weightGrams} جم${args.buyerName ? ` إلى ${args.buyerName}` : ''}`,
@@ -20880,7 +22730,7 @@ export const useRawDataStore = create<DataState>()(
         const scoped = getBranchScopedDataState(state)
         const errors = validatePriceList(nameAr, defaultDiscountPercent, scoped.priceLists)
         if (errors.length) throw new Error(errors.join('، '))
-        const list: PriceList = { id: nextId(state.priceLists), nameAr: nameAr.trim(), defaultDiscountPercent, isActive: true }
+        const list: PriceList = { id: nextId(state.priceLists, state.idFloors?.priceLists ?? 0), nameAr: nameAr.trim(), defaultDiscountPercent, isActive: true }
         set({ priceLists: [...state.priceLists, list] })
         return list
       },
@@ -20951,7 +22801,7 @@ export const useRawDataStore = create<DataState>()(
         const scoped = getBranchScopedDataState(state)
         const errors = validatePromotion(input, scoped.promotions, scoped.items, (iid) => hasVariantStock(scoped.variantStocks, iid), undefined, { allowPendingApproval: true })
         if (errors.length) throw new Error(errors.join('، '))
-        const promo: Promotion = { ...input, nameAr: input.nameAr.trim(), id: nextId(state.promotions) }
+        const promo: Promotion = { ...input, nameAr: input.nameAr.trim(), id: nextId(state.promotions, state.idFloors?.promotions ?? 0) }
         set({ promotions: [...state.promotions, promo] })
         return promo
       },
@@ -21015,12 +22865,14 @@ export const useRawDataStore = create<DataState>()(
         const project = state.projects.find((p) => p.id === projectId)
         if (!project) throw new Error('المشروع غير موجود')
         const contractMinor = effectiveContractValue(project.contractValueMinor, state.changeOrders.filter((o) => o.projectId === projectId))
-        // الربحية المتحقَّق منها تشمل صافي إشعارات المستخلص وتوزيعات الرواتب
-        // المثبتة، وتتوقف للمراجعة عند وجود فواتير إضافية غير مشمولة في الربح.
+        // الربحية المتحقَّق منها تشمل صافي إشعارات المستخلص وتوزيعات الرواتب المثبتة
+        // **وصافي الفواتير الإضافية ومرتجعاتها** (من الربح نفسه بعد مطابقتها بالدفتر — لا تُضاف مرة ثانية من
+        // حارس السقف)، وتتوقف للمراجعة عند فاتورة إضافية لا تطابق قيدها.
         const profit = get().getProjectProfit(projectId)
-        const billing = get().getProjectBillingGuard(projectId)
-        const billedMinor = addMinor(profit.extractedMinor, billing.extraInvoicedNetMinor)
-        const costsMinor = profit.costsMinor
+        // حارس أساس فوترة الكميات كان يُفحص ضمن getProjectBillingGuard (الذي لم يعد يُقرأ هنا) — يبقى فحصه.
+        assertQuantityCreditBillingBasis(get(), projectId)
+        const billedMinor = addMinor(profit.extractedMinor, profit.additionalRevenueMinor)
+        const costsMinor = addMinor(profit.costsMinor, profit.additionalCostMinor)
         const explicitBudget = state.projectBudgets.filter((b) => b.projectId === projectId).reduce((s, b) => addMinor(s, b.amountMinor), 0)
         const projBoq = state.boqItems.filter((b) => b.projectId === projectId)
         const estCostBudget = projBoq.reduce((s, b) => addMinor(s, Math.round(b.qty * b.estCostMinor)), 0)
@@ -21038,7 +22890,7 @@ export const useRawDataStore = create<DataState>()(
         if (p.linkedCustomerId != null && !state.customers.some((c) => c.id === p.linkedCustomerId)) {
           throw new Error('حساب العميل المرتبط غير موجود')
         }
-        const patient: ClinicPatient = { ...p, id: nextId(state.clinicPatients) }
+        const patient: ClinicPatient = { ...p, id: nextId(state.clinicPatients, state.idFloors?.clinicPatients ?? 0) }
         set({ clinicPatients: [...state.clinicPatients, patient] })
         return patient
       },
@@ -21057,7 +22909,7 @@ export const useRawDataStore = create<DataState>()(
         if (!state.clinicPatients.some((p) => p.id === a.patientId)) throw new Error('المريض غير مسجل')
         const errors = validateAttachment({ name: a.name, mime: a.mime, dataUrl: a.dataUrl })
         if (errors.length) throw new Error(errors.join(' — '))
-        const att: PatientAttachment = { ...a, name: sanitizeText(a.name, 120), id: nextId(state.patientAttachments), addedAt: new Date().toISOString() }
+        const att: PatientAttachment = { ...a, name: sanitizeText(a.name, 120), id: nextId(state.patientAttachments, state.idFloors?.patientAttachments ?? 0), addedAt: new Date().toISOString() }
         set({ patientAttachments: [...state.patientAttachments, att] })
         return att
       },
@@ -21069,7 +22921,7 @@ export const useRawDataStore = create<DataState>()(
         const errors = validateAttachment({ name: file.name, mime: file.mime, dataUrl: file.dataUrl })
         if (errors.length) throw new Error(errors.join(' — '))
         if (!Number.isInteger(file.documentId) || file.documentId <= 0) throw new Error('المرفق بلا مستند — رحّل الفاتورة أولاً')
-        const saved: DocumentFile = { ...file, name: sanitizeText(file.name, 120), id: nextId(state.documentFiles), addedAt: new Date().toISOString() }
+        const saved: DocumentFile = { ...file, name: sanitizeText(file.name, 120), id: nextId(state.documentFiles, state.idFloors?.documentFiles ?? 0), addedAt: new Date().toISOString() }
         set({ documentFiles: [...state.documentFiles, saved] })
         return saved
       },
@@ -21097,11 +22949,11 @@ export const useRawDataStore = create<DataState>()(
         const debtor = totals.dueMinor > 0 ? ensurePatientDebtor(state, 'clinic', patient) : null
         // حد الائتمان: متبقي الزيارة دين على العميل المالي المربوط بالمريض
         guardCreditLimit(get(), debtor?.customerId ?? patient.linkedCustomerId ?? null, totals.dueMinor, args.creditLimitOverrideBy)
-        const id = nextId(state.clinicVisits)
+        const id = nextId(state.clinicVisits, state.idFloors?.clinicVisits ?? 0)
         const visitNumber = `VIS-${String(id).padStart(4, '0')}`
         const lines = buildVisitEntry(totals, `${visitNumber} — ${patient.nameAr}`, args.treasury ?? '1101')
         const now = localIsoTimestamp()
-        const entryId = nextId(state.journal)
+        const entryId = nextId(state.journal, state.idFloors?.journal ?? 0)
         const entry: JournalEntry = {
           id: entryId, entryNumber: entryId, date: now.slice(0, 10),
           description: `زيارة ${visitNumber} — ${patient.nameAr}`,
@@ -21145,7 +22997,7 @@ export const useRawDataStore = create<DataState>()(
         const { providerShareMinor, patientShareMinor } = splitCoverage(insured.totalMinor, provider.coveragePercent)
         assertTreasuryForPosting(state, args.treasury ?? '1101', 'receipt', patientShareMinor)
         const shift = insuredShiftStamp(state, args.treasury ?? '1101')
-        const id = nextId(state.clinicVisits)
+        const id = nextId(state.clinicVisits, state.idFloors?.clinicVisits ?? 0)
         const visitNumber = `VIS-${String(id).padStart(4, '0')}`
         const lines = buildInsuredEntry({
           patientShareMinor, providerShareMinor, revenueMinor: insured.netMinor,
@@ -21153,7 +23005,7 @@ export const useRawDataStore = create<DataState>()(
           treasury: args.treasury ?? '1101', providerName: provider.nameAr,
         })
         const now = localIsoTimestamp()
-        const entryId = nextId(state.journal)
+        const entryId = nextId(state.journal, state.idFloors?.journal ?? 0)
         const entry: JournalEntry = {
           id: entryId, entryNumber: entryId, date: now.slice(0, 10),
           description: `زيارة ${visitNumber} — ${patient.nameAr} بتغطية ${provider.nameAr}`,
@@ -21171,7 +23023,7 @@ export const useRawDataStore = create<DataState>()(
           totals, planId: args.planId ?? null, insuranceProviderId: provider.id, journalEntryId: entryId,
         }
         const claim: InsuranceClaim = {
-          id: nextId(state.insuranceClaims), providerId: provider.id, source: 'clinic_visit', sourceId: id,
+          id: nextId(state.insuranceClaims, state.idFloors?.insuranceClaims ?? 0), providerId: provider.id, source: 'clinic_visit', sourceId: id,
           date: now.slice(0, 10), totalMinor: insured.totalMinor, claimMinor: providerShareMinor, serviceShift: shift,
           settled: false, settlementEntryId: null,
         }
@@ -21201,7 +23053,7 @@ export const useRawDataStore = create<DataState>()(
         const errors = validateTreatmentPlan({ totalSessions: args.totalSessions, totalFeeMinor: args.totalFeeMinor })
         if (errors.length) throw new Error(errors.join(' — '))
         const plan: TreatmentPlan = {
-          id: nextId(state.treatmentPlans), patientId: args.patientId, title: args.title.trim() || 'خطة علاج',
+          id: nextId(state.treatmentPlans, state.idFloors?.treatmentPlans ?? 0), patientId: args.patientId, title: args.title.trim() || 'خطة علاج',
           totalSessions: args.totalSessions, totalFeeMinor: args.totalFeeMinor,
           sessionFeesMinor: sessionFees(args.totalFeeMinor, args.totalSessions),
           doneSessions: 0, createdAt: new Date().toISOString(),
@@ -21217,8 +23069,8 @@ export const useRawDataStore = create<DataState>()(
         if (amountMinor > balance) throw new Error(`المبلغ أكبر من رصيد المريض المستحق`)
         const lines = buildPatientCollectionEntry(amountMinor, patient.nameAr, treasury)
         const now = localIsoTimestamp()
-        const id = nextId(state.clinicCollections)
-        const entryId = nextId(state.journal)
+        const id = nextId(state.clinicCollections, state.idFloors?.clinicCollections ?? 0)
+        const entryId = nextId(state.journal, state.idFloors?.journal ?? 0)
         const entry: JournalEntry = {
           id: entryId, entryNumber: entryId, date: now.slice(0, 10),
           description: `تحصيل متأخرات من ${patient.nameAr}`,
@@ -21261,7 +23113,7 @@ export const useRawDataStore = create<DataState>()(
         if (conflicts.length && !b.allowConflict) {
           return { booking: { ...b, id: -1, status: 'scheduled', createdAt: '' }, conflicts }
         }
-        const booking: Booking = { ...b, id: nextId(state.bookings), status: 'scheduled', createdAt: new Date().toISOString() }
+        const booking: Booking = { ...b, id: nextId(state.bookings, state.idFloors?.bookings ?? 0), status: 'scheduled', createdAt: new Date().toISOString() }
         set({ bookings: [...state.bookings, booking] })
         return { booking, conflicts }
       },
@@ -21288,7 +23140,7 @@ export const useRawDataStore = create<DataState>()(
       addAppointment: (a) => {
         const state = get()
         if (!state.clinicPatients.some((p) => p.id === a.patientId)) throw new Error('المريض غير مسجل')
-        const appt: ClinicAppointment = { ...a, id: nextId(state.clinicAppointments), status: 'scheduled' }
+        const appt: ClinicAppointment = { ...a, id: nextId(state.clinicAppointments, state.idFloors?.clinicAppointments ?? 0), status: 'scheduled' }
         set({ clinicAppointments: [...state.clinicAppointments, appt] })
         return appt
       },
@@ -21310,8 +23162,8 @@ export const useRawDataStore = create<DataState>()(
         const supplier = args.supplierId != null ? state.suppliers.find((row) => row.id === args.supplierId) : null
         const lines = buildCarPurchaseEntry(args.purchaseCostMinor, args.payment, label, args.treasury ?? '1101', paidMinor)
         const now = localIsoTimestamp()
-        const id = nextId(state.cars)
-        const entryId = nextId(state.journal)
+        const id = nextId(state.cars, state.idFloors?.cars ?? 0)
+        const entryId = nextId(state.journal, state.idFloors?.journal ?? 0)
         const entry: JournalEntry = {
           id: entryId, entryNumber: entryId, date: now.slice(0, 10),
           description: `شراء سيارة ${label}${supplier ? ` — المورد: ${supplier.nameAr}` : ''}`,
@@ -21347,7 +23199,7 @@ export const useRawDataStore = create<DataState>()(
         const beneficiary = (supplier?.nameAr ?? payableBeneficiary).trim()
         const lines = buildCarPrepEntry(amountMinor, payment, `${label}: ${description || 'تجهيز'}${beneficiary ? ` — جهة الاستحقاق: ${beneficiary}` : ''}`, treasury, paid)
         const now = localIsoTimestamp()
-        const entryId = nextId(state.journal)
+        const entryId = nextId(state.journal, state.idFloors?.journal ?? 0)
         const entry: JournalEntry = {
           id: entryId, entryNumber: entryId, date: now.slice(0, 10),
           description: `تجهيز ${label}: ${description || '—'}${beneficiary ? ` — جهة الاستحقاق: ${beneficiary}` : ''}`,
@@ -21355,7 +23207,7 @@ export const useRawDataStore = create<DataState>()(
           createdBy: activeUserName(get()), createdAt: now, reversedByEntryId: null, reversesEntryId: null,
         }
         const prep: CarPrepCost = {
-          id: nextId(state.carPrepCosts), carId, date: now.slice(0, 10),
+          id: nextId(state.carPrepCosts, state.idFloors?.carPrepCosts ?? 0), carId, date: now.slice(0, 10),
           description: description.trim() || 'تجهيز',
           amountMinor, paidMinor: paid, dueMinor: remaining,
           supplierId: remaining > 0 ? supplierId : supplierId ?? null,
@@ -21394,11 +23246,14 @@ export const useRawDataStore = create<DataState>()(
         if (args.supplierId != null && !supplier) throw new Error('المورد غير موجود في سجل الموردين')
         const now = localIsoTimestamp()
         const date = args.date ?? now.slice(0, 10)
+        assertDocumentPostingDate(state, date, 'فاتورة شراء السيارات')
         const treasury = args.treasury ?? '1101'
         const labels = lines.map((line) => `${line.make} ${line.model} ${line.year} (${line.plateOrVin})`)
-        const invoiceId = nextId(state.carPurchaseInvoices)
+        const invoiceId = nextId(state.carPurchaseInvoices, state.idFloors?.carPurchaseInvoices ?? 0)
         const invoiceNumber = `CPI-${String(invoiceId).padStart(4, '0')}`
-        const entryId = nextId(state.journal)
+        // البند 6 (الفجوة 7): الجزء «القابل للخصم» لا يُقيَّد على 2102 لمنشأة غير مؤهلة — يُرسمل كله (taxRecoverable=false) أو يُرفض
+        assertInputTaxRecoverable({ ...useAppStore.getState().setup, taxNumber: useAppStore.getState().einvoice.taxNumber }, totals.recoverableTaxMinor, `فاتورة شراء السيارات ${invoiceNumber}`)
+        const entryId = nextId(state.journal, state.idFloors?.journal ?? 0)
         const entryLines = buildCarPurchaseInvoiceEntry({ totals, labels, paidMinor, treasury, supplierLabel: supplier?.nameAr })
         const entry: JournalEntry = {
           id: entryId, entryNumber: entryId, date,
@@ -21408,7 +23263,7 @@ export const useRawDataStore = create<DataState>()(
         }
         // توزيع المدفوع والمتبقي على السيارات بالقيمة — حتى تُقرأ ذمة كل سيارة منفردة
         const paidShares = allocateByValue(totals.perVehicleCostMinor, paidMinor)
-        let baseCarId = nextId(state.cars)
+        let baseCarId = nextId(state.cars, state.idFloors?.cars ?? 0)
         const newCars: Car[] = lines.map((line, index) => {
           const id = baseCarId++
           const costMinor = totals.perVehicleCostMinor[index]
@@ -21477,7 +23332,7 @@ export const useRawDataStore = create<DataState>()(
         const label = `${car.make} ${car.model} ${car.year} (${car.plateOrVin})`
         const lines = buildCarSaleEntry(totals, args.payment, label, args.treasury ?? '1101', paidMinor, tradeInMinor)
         const now = localIsoTimestamp()
-        const entryId = nextId(state.journal)
+        const entryId = nextId(state.journal, state.idFloors?.journal ?? 0)
         const entry: JournalEntry = {
           id: entryId, entryNumber: entryId, date: now.slice(0, 10),
           description: `بيع سيارة ${label}${args.buyerName ? ` — ${args.buyerName}` : ''}${tradeInInput ? ` — مقايضة: ${tradeInInput.make} ${tradeInInput.model} ${tradeInInput.year}` : ''}`,
@@ -21527,7 +23382,7 @@ export const useRawDataStore = create<DataState>()(
         if (car.status === 'sold') throw new Error('السيارة مباعة')
         if (car.rentalEquipmentId != null) throw new Error('السيارة مضافة لوحدة الإيجار بالفعل')
         if (dailyRateMinor <= 0 && monthlyRateMinor <= 0) throw new Error('حدد سعر إيجار يومياً أو شهرياً')
-        const eqId = nextId(state.equipment)
+        const eqId = nextId(state.equipment, state.idFloors?.equipment ?? 0)
         const eq: Equipment = {
           id: eqId, nameAr: `${car.make} ${car.model} ${car.year}`, code: car.plateOrVin,
           dailyRateMinor, hourlyRateMinor: 0, monthlyRateMinor,
@@ -21565,7 +23420,7 @@ export const useRawDataStore = create<DataState>()(
         if (!(args.ownerNetMinor > 0)) throw new Error('صافي المالك يجب أن يكون موجباً')
         if (!(args.askingPriceMinor >= args.ownerNetMinor)) throw new Error('سعر العرض لا يقل عن صافي المالك — وإلا فلا عمولة')
         const car: ConsignmentCar = {
-          id: nextId(state.consignmentCars), make: args.make.trim(), model: args.model.trim(), year: args.year,
+          id: nextId(state.consignmentCars, state.idFloors?.consignmentCars ?? 0), make: args.make.trim(), model: args.model.trim(), year: args.year,
           plateOrVin: args.plateOrVin.trim(), ownerName: args.ownerName.trim(), ownerPhone: args.ownerPhone ?? '',
           ownerNetMinor: args.ownerNetMinor, askingPriceMinor: args.askingPriceMinor, status: 'available',
           receivedAt: new Date().toISOString(), salePriceMinor: null, commissionMinor: null, vatOnCommissionMinor: 0,
@@ -21597,7 +23452,7 @@ export const useRawDataStore = create<DataState>()(
         const vatOnCommission = vatPct > 0 ? Math.round(grossCommission - grossCommission / (1 + vatPct / 100)) : 0
         const lines = buildConsignmentSaleEntry(args.salePriceMinor, car.ownerNetMinor, vatOnCommission, args.payment, label, args.treasury ?? '1101')
         const now = localIsoTimestamp()
-        const entryId = nextId(state.journal)
+        const entryId = nextId(state.journal, state.idFloors?.journal ?? 0)
         const entry: JournalEntry = {
           id: entryId, entryNumber: entryId, date: now.slice(0, 10),
           description: `بيع أمانة ${label} — عمولة المعرض`,
@@ -21633,7 +23488,7 @@ export const useRawDataStore = create<DataState>()(
         const label = `${car.make} ${car.model} (${car.plateOrVin})`
         const lines = buildConsignmentPayoutEntry(car.ownerNetMinor, label, treasury)
         const now = localIsoTimestamp()
-        const entryId = nextId(state.journal)
+        const entryId = nextId(state.journal, state.idFloors?.journal ?? 0)
         const entry: JournalEntry = {
           id: entryId, entryNumber: entryId, date: now.slice(0, 10),
           description: `سداد مالك الأمانة ${car.ownerName} — ${label}`,
@@ -21661,13 +23516,13 @@ export const useRawDataStore = create<DataState>()(
 
         const prepaid = args.prepaidMinor ?? 0
         if (!Number.isInteger(prepaid) || prepaid < 0) throw new Error('العربون لا يكون سالباً')
-        const id = nextId(state.tickets)
+        const id = nextId(state.tickets, state.idFloors?.tickets ?? 0)
         const now = localIsoTimestamp()
         // عربون الاستلام (نمط RepairShopr): خزينة ← 2109 دفعات مقدمة — التزام لا إيراد
         let prepaidEntryId: number | null = null
         let journal = state.journal
         if (prepaid > 0) {
-          prepaidEntryId = nextId(state.journal)
+          prepaidEntryId = nextId(state.journal, state.idFloors?.journal ?? 0)
           const pLines: JournalLine[] = [
             { accountCode: args.treasury ?? '1101', debit: prepaid, credit: 0, note: `عربون صيانة MT-${String(id).padStart(4, '0')}` },
             { accountCode: '2109', debit: 0, credit: prepaid, note: 'دفعة مقدمة من عميل (عربون صيانة)' },
@@ -21696,6 +23551,7 @@ export const useRawDataStore = create<DataState>()(
           technicianId: args.technicianId ?? null,
           prepaidMinor: prepaid > 0 ? prepaid : undefined,
           prepaidEntryId,
+          prepaidTreasury: prepaid > 0 ? (args.treasury ?? '1101') : undefined,
           promisedAt: args.promisedAt || undefined,
           status: 'received',
           statusHistory: [{ status: 'received', at: now }],
@@ -21719,16 +23575,17 @@ export const useRawDataStore = create<DataState>()(
         }
         const now = localIsoTimestamp()
         let journal = state.journal
-        // إلغاء تذكرة عليها عربون: رده تلقائياً من الخزينة (2109 مدين / 1101 دائن)
+        // إلغاء تذكرة عليها عربون: رده تلقائياً من خزينة القبض نفسها (2109 مدين / الخزينة دائن) — لا تجعل رصيدها سالباً
         if (status === 'cancelled' && (ticket.prepaidMinor ?? 0) > 0) {
-          const entryId = nextId(journal)
+          const entryId = nextId(journal, state.idFloors?.journal ?? 0)
           journal = [...journal, {
             id: entryId, entryNumber: entryId, date: now.slice(0, 10),
             description: `إلغاء تذكرة صيانة ${ticket.ticketNumber} — رد العربون`,
             sourceType: 'maintenance_ticket', sourceId: ticket.id,
-            lines: buildTicketCancelEntry(ticket.prepaidMinor ?? 0, ticket.ticketNumber),
+            lines: buildTicketCancelEntry(ticket.prepaidMinor ?? 0, ticket.ticketNumber, prepaidTreasuryOf(state.journal, ticket.prepaidTreasury, ticket.prepaidEntryId)),
             createdBy: activeUserName(get()), createdAt: now, reversedByEntryId: null, reversesEntryId: null,
           }]
+          assertTreasuryNotNegative(state.journal, journal, state.treasuries, state)
         }
         const updated: MaintenanceTicket = {
           ...ticket,
@@ -21788,14 +23645,14 @@ export const useRawDataStore = create<DataState>()(
         if (!Number.isInteger(args.valuationMinor) || args.valuationMinor <= 0) throw new Error('سعر التقييم يجب أن يكون موجباً')
         if (!args.customerName.trim() && args.customerId == null) throw new Error('حدد العميل أو اكتب اسمه')
         const now = localIsoTimestamp()
-        const serialId = nextId(state.serials)
+        const serialId = nextId(state.serials, state.idFloors?.serials ?? 0)
         const unit: SerialUnit = {
           id: serialId, itemId: args.itemId, serial, status: 'in_stock',
           purchaseId: null, saleId: null, soldAt: null, warrantyMonths: 0, receivedAt: now,
         }
-        const id = nextId(state.tradeIns)
+        const id = nextId(state.tradeIns, state.idFloors?.tradeIns ?? 0)
         const tradeInNumber = `TI-${String(id).padStart(4, '0')}`
-        const entryId = nextId(state.journal)
+        const entryId = nextId(state.journal, state.idFloors?.journal ?? 0)
         const lines: JournalLine[] = [
           { accountCode: '1103', debit: args.valuationMinor, credit: 0, note: `استلام جهاز استبدال ${tradeInNumber} (${serial})` },
           { accountCode: '2109', debit: 0, credit: args.valuationMinor, note: `رصيد دائن للعميل — استبدال جهاز قديم ${tradeInNumber}` },
@@ -21820,7 +23677,7 @@ export const useRawDataStore = create<DataState>()(
         const state = get()
         const ticket = state.tickets.find((t) => t.id === ticketId)
         if (!ticket) throw new Error('التذكرة غير موجودة')
-        if (!dataUrl) throw new Error('التوقيع فارغ')
+        assertSignatureDataUrl(dataUrl)
         const updated: MaintenanceTicket = phase === 'received'
           ? { ...ticket, receivedSignatureDataUrl: dataUrl }
           : { ...ticket, deliveredSignatureDataUrl: dataUrl }
@@ -21907,7 +23764,7 @@ export const useRawDataStore = create<DataState>()(
         }
         // حد الائتمان يسري على الخدمات أيضاً — الآجل هنا دين 1104 كالبيع تماماً
         guardCreditLimit(get(), ticket.customerId, realCredit, input.creditLimitOverrideBy)
-        const entryId = nextId(state.journal)
+        const entryId = nextId(state.journal, state.idFloors?.journal ?? 0)
         const now = localIsoTimestamp()
         // تصفية عربون الاستلام إن وُجد (2109 مدين) — التحصيل النقدي الآن = المدفوع − العربون
         const entryLines = buildTicketDeliveryEntry(totals, input.payment, ticket.ticketNumber, input.treasury ?? '1101', ticket.prepaidMinor ?? 0)
@@ -21986,7 +23843,7 @@ export const useRawDataStore = create<DataState>()(
         const errors = validateService(input)
         if (errors.length) throw new Error(errors.join(' — '))
         const state = get()
-        const svc: MaintenanceService = { id: nextId(state.maintenanceServices), nameAr: input.nameAr.trim(), costMinor: input.costMinor, priceMinor: input.priceMinor, isActive: true }
+        const svc: MaintenanceService = { id: nextId(state.maintenanceServices, state.idFloors?.maintenanceServices ?? 0), nameAr: input.nameAr.trim(), costMinor: input.costMinor, priceMinor: input.priceMinor, isActive: true }
         set({ maintenanceServices: [...state.maintenanceServices, svc] })
         return svc
       },
@@ -22026,9 +23883,9 @@ export const useRawDataStore = create<DataState>()(
         // حد الائتمان: المتبقي غير المحصَّل دين 1104 على العميل
         const overrideBy = typeof input.creditLimitOverrideBy === 'string' ? input.creditLimitOverrideBy.trim() : ''
         guardCreditLimit(get(), input.customerId, totals.remainingMinor, overrideBy || null)
-        const opId = nextId(state.walletOps)
+        const opId = nextId(state.walletOps, state.idFloors?.walletOps ?? 0)
         const opNumber = `WS-${String(opId).padStart(4, '0')}`
-        const entryId = nextId(state.journal)
+        const entryId = nextId(state.journal, state.idFloors?.journal ?? 0)
         const entry: JournalEntry = {
           id: entryId, entryNumber: entryId, date,
           description: `خدمة محافظ ${opNumber} — ${input.provider}`,
@@ -22072,7 +23929,7 @@ export const useRawDataStore = create<DataState>()(
         if (op.status === 'returned') throw new Error('العملية مرتجعة بالفعل')
         const orig = state.journal.find((e) => e.id === op.journalEntryId)
         if (!orig) throw new Error('قيد العملية الأصلي غير موجود')
-        const entryId = nextId(state.journal)
+        const entryId = nextId(state.journal, state.idFloors?.journal ?? 0)
         const now = localIsoTimestamp()
         const entry: JournalEntry = {
           id: entryId, entryNumber: entryId, date: now.slice(0, 10),
@@ -22163,7 +24020,7 @@ export const useRawDataStore = create<DataState>()(
         // 2) تخصيص الدفعات: تقليل كمّ المصدر وإنشاء دفعة مطابقة في مخزن الوجهة
         //    (دفعة المصدر تُقسَّم عند النقل الجزئي، فلا تنفصل الدفعات عن الرصيد).
         let batches = state.batches
-        let nextBatchId = nextId(state.batches)
+        let nextBatchId = nextId(state.batches, state.idFloors?.batches ?? 0)
         const allocationsByItem = new Map<number, { batchId: number; qty: number }[]>()
         for (const l of args.lines) {
           const item = state.items.find(row => row.id === l.itemId)!
@@ -22190,7 +24047,7 @@ export const useRawDataStore = create<DataState>()(
         }
 
         // 3) مستند مرقّم — بلا قيد (حركة داخلية لا تغيّر قيمة 1103)
-        const id = nextId(state.transfers)
+        const id = nextId(state.transfers, state.idFloors?.transfers ?? 0)
         const transfer: StockTransfer = {
           id,
           transferNumber: `TRF-${String(id).padStart(4, '0')}`,
@@ -22240,8 +24097,8 @@ export const useRawDataStore = create<DataState>()(
           )
         }
 
-        const id = nextId(state.assets)
-        const entryId = nextId(state.journal)
+        const id = nextId(state.assets, state.idFloors?.assets ?? 0)
+        const entryId = nextId(state.journal, state.idFloors?.journal ?? 0)
         const now = localIsoTimestamp()
         const assetNumber = `FA-${String(id).padStart(4, '0')}`
         const entryLines = buildAssetPurchaseEntry(args.costMinor, paid, assetNumber, args.treasury ?? '1101', funding)
@@ -22290,7 +24147,7 @@ export const useRawDataStore = create<DataState>()(
         if (due.remainingMinor <= 0) throw new Error('الأصل مسدد بالكامل — لا دين عليه')
         if (!Number.isInteger(args.amountMinor) || args.amountMinor <= 0) throw new Error('مبلغ السداد يجب أن يكون موجباً')
         if (args.amountMinor > due.remainingMinor) throw new Error(`المبلغ أكبر من متبقي دين الأصل (${due.remainingMinor})`)
-        const entryId = nextId(state.journal)
+        const entryId = nextId(state.journal, state.idFloors?.journal ?? 0)
         const now = localIsoTimestamp()
         const supName = state.suppliers.find((x) => x.id === asset.supplierId)?.nameAr ?? ''
         const entry: JournalEntry = {
@@ -22352,7 +24209,9 @@ export const useRawDataStore = create<DataState>()(
         const preview = assetDisposalPreview(asset, proceeds)
         const now = localIsoTimestamp()
         const date = args.date ?? now.slice(0, 10)
-        const entryId = nextId(state.journal)
+        // البند 7 (متابعة 2): الاستبعاد يُرحَّل بتاريخ الوقوع — لا مستقبل (يحدد أيضاً تاريخ آخر إهلاك)
+        assertDocumentPostingDate(state, date, 'الاستبعاد')
+        const entryId = nextId(state.journal, state.idFloors?.journal ?? 0)
         const entry: JournalEntry = {
           id: entryId,
           entryNumber: entryId,
@@ -22390,7 +24249,7 @@ export const useRawDataStore = create<DataState>()(
         const state = get()
         const errors = validateCommissionParty(args, state.commissionParties)
         if (errors.length) throw new Error(errors.join('، '))
-        const id = nextId(state.commissionParties)
+        const id = nextId(state.commissionParties, state.idFloors?.commissionParties ?? 0)
         const party: CommissionParty = {
           id, code: `CMP-${String(id).padStart(4, '0')}`,
           nameAr: args.nameAr.trim(), phone: args.phone.trim(), kind: args.kind.trim(), notes: args.notes.trim(),
@@ -22425,9 +24284,9 @@ export const useRawDataStore = create<DataState>()(
         const party = state.commissionParties.find((p) => p.id === args.partyId)
         if (!party) throw new Error('سجّل الشخص/الجهة أولاً في تبويب «الأشخاص المتعامل معهم»')
         if (!Number.isInteger(args.amountMinor) || args.amountMinor <= 0) throw new Error('مبلغ العمولة يجب أن يكون موجباً')
-        const id = nextId(state.externalCommissions)
+        const id = nextId(state.externalCommissions, state.idFloors?.externalCommissions ?? 0)
         const commissionNumber = `${args.direction === 'earned' ? 'EXC' : 'CMO'}-${String(id).padStart(4, '0')}`
-        const entryId = nextId(state.journal)
+        const entryId = nextId(state.journal, state.idFloors?.journal ?? 0)
         const now = localIsoTimestamp()
         const entry: JournalEntry = {
           id: entryId, entryNumber: entryId, date: now.slice(0, 10),
@@ -22456,7 +24315,7 @@ export const useRawDataStore = create<DataState>()(
         const remaining = com.amountMinor - com.collectedMinor
         if (!Number.isInteger(args.amountMinor) || args.amountMinor <= 0) throw new Error('المبلغ يجب أن يكون موجباً')
         if (args.amountMinor > remaining) throw new Error(`المبلغ أكبر من المتبقي (${remaining})`)
-        const entryId = nextId(state.journal)
+        const entryId = nextId(state.journal, state.idFloors?.journal ?? 0)
         const now = localIsoTimestamp()
         const earned = (com.direction ?? 'earned') === 'earned'
         const entry: JournalEntry = {
@@ -22529,8 +24388,8 @@ export const useRawDataStore = create<DataState>()(
           if (date < now.slice(0, 10) && state.staffCommissions.some(c => !isValidExpiryDate(c.date) || c.date > date)) throw new Error('تاريخ العمولة يسبق عمولة مسجلة أو تاريخها غير واضح — راجع التسلسل')
           if (date < now.slice(0, 10) && state.journal.some(e => e.lines.some(l => l.accountCode === '2116') && (!isValidExpiryDate(e.date?.slice(0, 10)) || e.date.slice(0, 10) > date))) throw new Error('تاريخ العمولة يسبق حركة عمولات مسجلة — راجع التسلسل')
         }
-        const id = nextId(state.staffCommissions)
-        const entryId = nextId(state.journal)
+        const id = nextId(state.staffCommissions, state.idFloors?.staffCommissions ?? 0)
+        const entryId = nextId(state.journal, state.idFloors?.journal ?? 0)
         const code = `SCM-${String(id).padStart(4, '0')}`
         const entry: JournalEntry = {
           id: entryId, entryNumber: entryId, date,
@@ -22558,7 +24417,7 @@ export const useRawDataStore = create<DataState>()(
         if (com.status === 'cancelled') throw new Error('العمولة ملغاة — لا تُصرف')
         if (!state.treasuries.some((t) => t.code === args.treasury)) throw new Error('الخزينة/البنك غير موجود')
         const emp = state.employees.find((e) => e.id === com.employeeId)
-        const entryId = nextId(state.journal)
+        const entryId = nextId(state.journal, state.idFloors?.journal ?? 0)
         const now = localIsoTimestamp()
         const date = args.date ?? now.slice(0, 10)
         if (args.date !== undefined) {
@@ -22617,7 +24476,7 @@ export const useRawDataStore = create<DataState>()(
         if (com.status === 'cancelled') throw new Error('العمولة ملغاة بالفعل')
         if (!args.reason.trim()) throw new Error('سبب الإلغاء مطلوب — يبقى في سجل التدقيق')
         const emp = state.employees.find((e) => e.id === com.employeeId)
-        const entryId = nextId(state.journal)
+        const entryId = nextId(state.journal, state.idFloors?.journal ?? 0)
         const now = localIsoTimestamp()
         const date = args.date ?? now.slice(0, 10)
         if (args.date !== undefined) {
@@ -22692,8 +24551,8 @@ export const useRawDataStore = create<DataState>()(
           if (!evidence || entries.some(e => !scoped.journal.includes(e)) || evidence.some(row => row.date > date)) throw new Error('قيد الاستحقاق أو تسوياته غير مثبت قبل تاريخ التعديل — راجع العمولة')
           if (state.journal.some(e => e.lines.some(line => line.accountCode === '2116') && (!isValidExpiryDate(e.date?.slice(0, 10)) || e.date.slice(0, 10) > date))) throw new Error('تاريخ التعديل يسبق حركة عمولات مسجلة أو تاريخها غير واضح — راجع التسلسل')
         }
-        const cancelId = nextId(state.journal), accrueId = cancelId + 1
-        const newId = nextId(state.staffCommissions), code = `SCM-${String(newId).padStart(4, '0')}`
+        const cancelId = nextId(state.journal, state.idFloors?.journal ?? 0), accrueId = cancelId + 1
+        const newId = nextId(state.staffCommissions, state.idFloors?.staffCommissions ?? 0), code = `SCM-${String(newId).padStart(4, '0')}`
         const reason = `تعديل المبلغ: ${args.reason.trim()}`
         const cancelEntry: JournalEntry = {
           id: cancelId, entryNumber: cancelId, date,
@@ -22745,9 +24604,9 @@ export const useRawDataStore = create<DataState>()(
       addMarketPrice: (args) => {
         const state = get()
         if (!args.commodityName.trim()) throw new Error('اكتب اسم السلعة')
-        if (!/^\d{4}-\d{2}-\d{2}$/.test(args.date)) throw new Error('تاريخ غير صالح')
+        if (!isValidFiscalDate(args.date)) throw new Error('تاريخ غير صالح')
         if (!Number.isFinite(args.pricePerUnitMinor) || args.pricePerUnitMinor < 0) throw new Error('السعر غير صالح')
-        const entry: MarketPriceEntry = { id: nextId(state.marketPrices), date: args.date, commodityName: args.commodityName.trim(), unit: args.unit.trim() || 'كجم', pricePerUnitMinor: args.pricePerUnitMinor, note: args.note?.trim() || undefined }
+        const entry: MarketPriceEntry = { id: nextId(state.marketPrices, state.idFloors?.marketPrices ?? 0), date: args.date, commodityName: args.commodityName.trim(), unit: args.unit.trim() || 'كجم', pricePerUnitMinor: args.pricePerUnitMinor, note: args.note?.trim() || undefined }
         set({ marketPrices: [...state.marketPrices, entry] })
         return entry
       },
@@ -22763,7 +24622,7 @@ export const useRawDataStore = create<DataState>()(
         if (!args.prescriberName.trim()) throw new Error('اسم الطبيب الواصف مطلوب')
         if (!Number.isFinite(args.qty) || args.qty <= 0) throw new Error('الكمية غير صالحة')
         const entry: ControlledDispense = {
-          id: nextId(state.controlledDispenses),
+          id: nextId(state.controlledDispenses, state.idFloors?.controlledDispenses ?? 0),
           date: localIsoTimestamp(),
           itemId: args.itemId,
           qty: args.qty,
@@ -22786,7 +24645,7 @@ export const useRawDataStore = create<DataState>()(
         if (!args.storageUnitName.trim()) throw new Error('اكتب اسم وحدة التبريد')
         if (!Number.isFinite(args.tempC)) throw new Error('درجة الحرارة غير صالحة')
         const entry: ColdChainReading = {
-          id: nextId(state.coldChainReadings),
+          id: nextId(state.coldChainReadings, state.idFloors?.coldChainReadings ?? 0),
           date: localIsoTimestamp(),
           storageUnitName: args.storageUnitName.trim(),
           tempC: args.tempC,
@@ -22814,7 +24673,7 @@ export const useRawDataStore = create<DataState>()(
           return updated
         }
         const job: DeliveryJob = {
-          id: nextId(state.deliveryJobs),
+          id: nextId(state.deliveryJobs, state.idFloors?.deliveryJobs ?? 0),
           saleId: args.saleId,
           scheduledAt: args.scheduledAt,
           status: 'scheduled',
@@ -22830,10 +24689,18 @@ export const useRawDataStore = create<DataState>()(
         const state = get()
         const job = state.deliveryJobs.find((j) => j.id === id)
         if (!job) throw new Error('طلب التوصيل غير موجود')
-        set({ deliveryJobs: state.deliveryJobs.map((j) => (j.id === id ? { ...j, status, completedAt: status === 'done' ? new Date().toISOString() : j.completedAt } : j)) })
+        // إصلاح (مراجعة ممنهجة): «تم التسليم» كان يُضبط من صفحة التقارير بلا توقيع العميل، فيتجاوز
+        // قاعدة «التوقيع مطلوب لتأكيد التسليم» التي تفرضها شاشة مهام التوصيل. التأكيد من مسار التوقيع فقط.
+        if (status === 'done') throw new Error('تأكيد التسليم يتطلب توقيع العميل — من شاشة «مهام التوصيل»')
+        if (job.status === 'done') throw new Error('طلب التوصيل مُسلَّم بالفعل — لا يُعدَّل')
+        set({ deliveryJobs: state.deliveryJobs.map((j) => (j.id === id ? { ...j, status } : j)) })
       },
 
       deleteDeliveryJob: (id) => {
+        const job = get().deliveryJobs.find((j) => j.id === id)
+        if (!job) return
+        // إصلاح (مراجعة ممنهجة): الحظر كان في الواجهة فقط («لا يُحذف طلب بدأ تنفيذه ولا مسلَّم») — يُنفَّذ في المخزن
+        if (job.status !== 'scheduled') throw new Error('لا يُحذف طلب توصيل بدأ تنفيذه أو سُلَّم — التسليم دليل تم ولا يُلغى من هنا')
         set({ deliveryJobs: get().deliveryJobs.filter((j) => j.id !== id) })
       },
 
@@ -22841,7 +24708,8 @@ export const useRawDataStore = create<DataState>()(
         const state = get()
         const job = state.deliveryJobs.find((j) => j.id === id)
         if (!job) throw new Error('طلب التوصيل غير موجود')
-        if (!signatureDataUrl.trim()) throw new Error('التوقيع مطلوب لتأكيد التسليم')
+        if (job.status === 'done') throw new Error('طلب التوصيل مُسلَّم بالفعل — لا يُوقَّع مرتين')
+        assertSignatureDataUrl(signatureDataUrl, 'توقيع العميل')
         set({
           deliveryJobs: state.deliveryJobs.map((j) =>
             j.id === id ? { ...j, status: 'done' as const, completedAt: new Date().toISOString(), deliverySignatureDataUrl: signatureDataUrl } : j,
@@ -22867,13 +24735,13 @@ export const useRawDataStore = create<DataState>()(
         const errors = validateLaundryOrder({ lines, prepaidMinor: args.prepaidMinor })
         if (errors.length) throw new Error(errors.join('، '))
         if (args.customerId != null && !state.customers.some((c) => c.id === args.customerId)) throw new Error('العميل غير موجود')
-        const id = nextId(state.laundryOrders)
+        const id = nextId(state.laundryOrders, state.idFloors?.laundryOrders ?? 0)
         const orderNumber = `LN-${String(id).padStart(4, '0')}`
         const now = localIsoTimestamp()
         let prepaidEntryId: number | null = null
         let journal = state.journal
         if (args.prepaidMinor > 0) {
-          const entryId = nextId(journal)
+          const entryId = nextId(journal, state.idFloors?.journal ?? 0)
           prepaidEntryId = entryId
           journal = [...journal, {
             id: entryId, entryNumber: entryId, date: now.slice(0, 10),
@@ -22889,7 +24757,7 @@ export const useRawDataStore = create<DataState>()(
           receivedAt: now, promisedAt: args.promisedAt, status: 'received',
           rackNumber: args.rackNumber?.trim() || undefined,
           lines, prepaidMinor: args.prepaidMinor,
-          prepaidEntryId, deliverEntryId: null, cancelEntryId: null,
+          prepaidEntryId, prepaidTreasury: args.prepaidMinor > 0 ? (args.treasury ?? '1101') : undefined, deliverEntryId: null, cancelEntryId: null,
           totalMinor: laundryTotal(lines), grandMinor: 0, taxMinor: 0,
           notes: args.notes.trim(),
           statusHistory: [{ status: 'received', at: now }],
@@ -22940,7 +24808,7 @@ export const useRawDataStore = create<DataState>()(
           taxPercent: vatPercent, taxInclusive,
           note: `إيراد ${order.orderNumber}`, treasury: args.treasury ?? '1101',
         })
-        const entryId = nextId(state.journal)
+        const entryId = nextId(state.journal, state.idFloors?.journal ?? 0)
         const entry: JournalEntry = {
           id: entryId, entryNumber: entryId, date: now.slice(0, 10),
           description: `تسليم أمر غسيل ${order.orderNumber} — ${order.customerName}`,
@@ -22978,15 +24846,17 @@ export const useRawDataStore = create<DataState>()(
         let journal = state.journal
         let cancelEntryId: number | null = null
         if (order.prepaidMinor > 0) {
-          const entryId = nextId(journal)
+          const entryId = nextId(journal, state.idFloors?.journal ?? 0)
           cancelEntryId = entryId
+          // الردّ من خزينة القبض نفسها (لا من 1101 افتراضاً) — ويُمنع أن يجعل رصيدها سالباً
           journal = [...journal, {
             id: entryId, entryNumber: entryId, date: now.slice(0, 10),
             description: `إلغاء أمر غسيل ${order.orderNumber} — رد العربون`,
             sourceType: 'laundry', sourceId: order.id,
-            lines: buildLaundryCancelEntry(order.prepaidMinor, `رد عربون ${order.orderNumber}`),
+            lines: buildLaundryCancelEntry(order.prepaidMinor, `رد عربون ${order.orderNumber}`, prepaidTreasuryOf(state.journal, order.prepaidTreasury, order.prepaidEntryId)),
             createdBy: activeUserName(get()), createdAt: now, reversedByEntryId: null, reversesEntryId: null,
           }]
+          assertTreasuryNotNegative(state.journal, journal, state.treasuries, state)
         }
         const updated: LaundryOrder = { ...order, status: 'cancelled', cancelEntryId, statusHistory: [...order.statusHistory, { status: 'cancelled', at: now }] }
         set({ laundryOrders: state.laundryOrders.map((o) => (o.id === orderId ? updated : o)), journal })
@@ -23011,7 +24881,7 @@ export const useRawDataStore = create<DataState>()(
           note: `مرتجع خدمة ${order.orderNumber}`,
         })
         const now = localIsoTimestamp()
-        const entryId = nextId(state.journal)
+        const entryId = nextId(state.journal, state.idFloors?.journal ?? 0)
         const entry: JournalEntry = {
           id: entryId, entryNumber: entryId, date: now.slice(0, 10),
           description: `مرتجع خدمة ${order.orderNumber} — ${order.customerName}${args.reason ? ` (${args.reason})` : ''}`,
@@ -23220,7 +25090,7 @@ export const useRawDataStore = create<DataState>()(
           note: `مرتجع خدمة صيانة ${ticket.ticketNumber}`,
         })
         const now = localIsoTimestamp()
-        const entryId = nextId(state.journal)
+        const entryId = nextId(state.journal, state.idFloors?.journal ?? 0)
         const entry: JournalEntry = {
           id: entryId, entryNumber: entryId, date: now.slice(0, 10),
           description: `مرتجع خدمة صيانة ${ticket.ticketNumber} — ${ticket.deviceName}${args.reason ? ` (${args.reason})` : ''}`,
@@ -23292,7 +25162,7 @@ export const useRawDataStore = create<DataState>()(
           note: `مرتجع نقلة ${trip.tripNumber}`,
         })
         const now = localIsoTimestamp()
-        const entryId = nextId(state.journal)
+        const entryId = nextId(state.journal, state.idFloors?.journal ?? 0)
         const entry: JournalEntry = {
           id: entryId, entryNumber: entryId, date: now.slice(0, 10),
           description: `مرتجع نقلة ${trip.tripNumber} — ${trip.fromLoc} ← ${trip.toLoc}${args.reason ? ` (${args.reason})` : ''}`,
@@ -23363,7 +25233,7 @@ export const useRawDataStore = create<DataState>()(
           }
         }
         const now = localIsoTimestamp()
-        const entryId = nextId(state.journal)
+        const entryId = nextId(state.journal, state.idFloors?.journal ?? 0)
         const shift = claim && args.mode === 'cash' ? insuredShiftStamp(state, args.treasury ?? '1101') : undefined
         const entry: JournalEntry = {
           id: entryId, entryNumber: entryId, date: now.slice(0, 10),
@@ -23439,7 +25309,7 @@ export const useRawDataStore = create<DataState>()(
         })
         const patient = state.clinicPatients.find((pt) => pt.id === visit.patientId)
         const now = localIsoTimestamp()
-        const entryId = nextId(state.journal)
+        const entryId = nextId(state.journal, state.idFloors?.journal ?? 0)
         const shift = claim && args.mode === 'cash' ? insuredShiftStamp(state, args.treasury ?? '1101') : undefined
         const entry: JournalEntry = {
           id: entryId, entryNumber: entryId, date: now.slice(0, 10),
@@ -23488,7 +25358,7 @@ export const useRawDataStore = create<DataState>()(
           note: `مرتجع إيجار ${contract.contractNumber}`,
         })
         const now = localIsoTimestamp()
-        const entryId = nextId(state.journal)
+        const entryId = nextId(state.journal, state.idFloors?.journal ?? 0)
         const entry: JournalEntry = {
           id: entryId, entryNumber: entryId, date: now.slice(0, 10),
           description: `مرتجع إيجار ${contract.contractNumber} — ${contract.equipmentName}${args.reason ? ` (${args.reason})` : ''}`,
@@ -23523,6 +25393,8 @@ export const useRawDataStore = create<DataState>()(
         if (!extract) throw new Error('المستخلص غير موجود في هذا الفرع')
         const project = scoped.projects.find((pr) => pr.id === extract.projectId)
         if (!project) throw new Error('المشروع غير موجود في هذا الفرع')
+        // 1.0.85 (د5): الختامي المُعاد فتحه لا يقبل إشعارًا — الأصل لا يُمسّ، والأعمال اللاحقة في مستخلصات بتاريخها الفعلي
+        if (scoped.finalExtractReopens.some((row) => row.finalExtractId === extract.id)) throw new Error('هذا الختامي أُعيد فتحه بمستند معتمد — لا إشعار عليه؛ سجّل الأعمال اللاحقة في مستخلص جديد بتاريخه الفعلي')
         assertProjectCustomerBranch(state, project, extract)
         assertProjectExtractRefundIntegrity(scoped.projectExtracts.filter(e => e.projectId === extract.projectId), customerReviewJournal(state))
         assertProjectExtractOriginalIntegrity(extract, customerReviewJournal(state))
@@ -23535,12 +25407,21 @@ export const useRawDataStore = create<DataState>()(
         if (args.mode === 'cash') assertTreasuryForPosting(state, args.treasury ?? '1101', 'refund', args.amountMinor)
         if (!Array.isArray(args.quantities) || args.quantities.length === 0) throw new Error('اختر البنود والكميات للرد على المستخلص')
         const recovery = extract.advanceRecoveryMinor ?? 0
+        // 1.0.82 (د2): المقدمة المعادة تُحدَّد بطلب صريح داخل الإشعار (صفر أو مبلغ موجب) ضمن حدود
+        // محسوبة، وتُوزَّع عكسيًا على تخصيص المستخلص المثبت — والقيد والتسلسل يُدققان قبل الكتابة.
+        let advanceCredit: ReturnType<typeof planAdvanceCredit> | null = null
         if (recovery > 0) {
-          // المسار المحدود لا يعيد أي جزء من المقدمة؛ يلزم اختيار الصفر
-          // صراحة وتدقيق التوزيع الأصلي قبل الاعتماد على صافي المستحق.
-          if (args.restoredAdvanceMinor !== 0) throw new Error('حالياً لا يدعم الإشعار إلا اختيار صفر للمقدمة المعادة؛ تسوية رد المقدمة نفسها غير متاحة — راجع المحاسب')
           if (!extract.advanceAllocations?.length) throw new Error('توزيع استرداد المقدمة غير مثبت — راجع التاريخ')
           checkedProjectAdvanceBasis(state, project)
+          const requested = args.restoredAdvanceMinor
+          if (typeof requested !== 'number' || !Number.isSafeInteger(requested) || requested < 0) throw new Error('حدد مبلغ المقدمة المعاد صراحةً (صفر أو مبلغ موجب) قبل الإشعار')
+          // بلا مقدمة معادة يلزم أن يبقى من المستخلص ما يغطي الاسترداد؛ مع إعادة موجبة يقرر الحد الأدنى نموذج التوزيع أدناه
+          if (requested === 0 && (extract.refundedMinor ?? 0) + args.amountMinor > extract.totals.dueMinor - recovery) throw new Error('المتبقي من المستخلص لا يغطي المقدمة المستردة — يلزم تسوية المقدمة قبل الإشعار')
+          advanceCredit = planAdvanceCredit({
+            dueMinor: extract.totals.dueMinor, recoveryMinor: recovery, allocations: extract.advanceAllocations,
+            previous: (extract.refunds ?? []).map((row) => ({ amountMinor: row.amountMinor, restoredAdvanceMinor: row.restoredAdvanceMinor ?? 0, allocations: row.restoredAdvanceAllocations ?? [] })),
+            amountMinor: args.amountMinor, restoredAdvanceMinor: requested,
+          })
         } else if (args.restoredAdvanceMinor != null && args.restoredAdvanceMinor !== 0) throw new Error('لا توجد مقدمة مستردة يمكن إعادتها')
         // لا يمكن إسناد تحصيل محتجز أو فاتورة توثيق مشتركة سابقة إلى كل شريحة بدقة.
         if (extract.totals.retentionMinor > 0 && state.retentionReleases.some(row => row.projectId === project.id)) throw new Error('سبق تحصيل محتجز المشروع بلا توزيع مثبت على المستخلصات — راجع تسوية المحتجز')
@@ -23559,7 +25440,9 @@ export const useRawDataStore = create<DataState>()(
         }
         const quantityCredit = planProjectCreditAmounts({ lines: extract.lines, totals: extract.totals, refunds: projectCreditEvidence(extract.refunds ?? []), refundedMinor: extract.refundedMinor ?? 0, refundedTaxMinor: extract.refundedTaxMinor ?? 0, selected: args.quantities })
         if (quantityCredit.amountMinor !== args.amountMinor) throw new Error('تغيرت قيمة الإشعار منذ اختيار الكميات — أعد المعاينة')
-        if (recovery > 0 && (extract.refundedMinor ?? 0) + args.amountMinor > extract.totals.dueMinor - recovery) throw new Error('المتبقي من المستخلص لا يغطي المقدمة المستردة — يلزم تسوية المقدمة قبل الإشعار')
+        // دليل الإشعار الدائن: السعودية تشترط مرجع الإشعار الضريبي عند عكس ضريبة المخرجات ودليل التسوية عند الرد النقدي؛
+        // مرجع رد الماكينة دليل تسوية إن لم يُذكر غيره. السجلات القديمة بلا دليل لا تُعدَّل ولا تُختلق لها قيم.
+        const creditEvidence = planProjectExtractCreditEvidence({ taxShareMinor: quantityCredit.taxShareMinor, mode: args.mode, evidence: args.evidence ?? null, terminalProviderReference: args.terminalRefund?.providerReference ?? null, required: useAppStore.getState().setup.countryCode === 'SA' })
         const built = {
           taxShareMinor: quantityCredit.taxShareMinor,
           lines: [
@@ -23569,11 +25452,21 @@ export const useRawDataStore = create<DataState>()(
             { accountCode: args.mode === 'cash' ? args.treasury ?? '1101' : '1104', debit: 0, credit: quantityCredit.amountMinor, note: 'رد مستخلص بالكميات' },
           ],
         }
+        const restoredMinor = recovery > 0 ? args.restoredAdvanceMinor! : 0
+        // توزيع المعاد على الدفعات (عكسيًا من آخر تخصيص) مع حصة كل جزء الضريبية بنفس تقريب الاسترداد
+        const restoredAllocations = (advanceCredit?.allocations ?? []).map((part) => {
+          const advance = state.clientAdvances.find((row) => row.id === part.advanceId)
+          if (!advance) throw new Error('دفعة المقدمة المرتبطة بالتوزيع غير موجودة — راجع التاريخ')
+          return advance.tax ? { ...part, vatMinor: restoredAdvanceVatShare(advance, part.amountMinor) } : part
+        })
+        // الجزء المعاد إلى المقدمة يُعاد بتكوينه عند القبض: 2109 دائنًا بالصافي و2102 دائنًا بحصته الضريبية (دفعة خاضعة)،
+        // بدل الذمة/الخزينة — لا دفعة جديدة ولا حركة ماكينة؛ فلا ينقص تقرير الضريبة بمقدار الحصة المعادة.
+        if (restoredMinor > 0) built.lines = planProjectAdvanceCreditEntry({ grossMinor: quantityCredit.grossMinor, taxMinor: quantityCredit.taxShareMinor, retentionMinor: quantityCredit.retentionMinor, amountMinor: args.amountMinor, restoredAdvanceMinor: restoredMinor, restoredVatMinor: restoredAllocations.reduce((sum, part) => sum + (part.vatMinor ?? 0), 0), mode: args.mode, treasury: args.treasury, treasuryCodes: new Set(scoped.treasuries.map((row) => row.code)) }).lines.map((line) => ({ ...line, note: `${line.note} — مستخلص ${extract.extractNumber}` }))
         assertBalanced(built.lines)
-        const entryId = nextId(state.journal)
+        const entryId = nextId(state.journal, state.idFloors?.journal ?? 0)
         const entry: JournalEntry = {
           id: entryId, entryNumber: entryId, date: now.slice(0, 10),
-          description: `إشعار دائن على مستخلص ${extract.extractNumber}${args.reason ? ` (${args.reason})` : ''}`,
+          description: `إشعار دائن على مستخلص ${extract.extractNumber}${creditEvidence.taxNoticeReference ? ` — إشعار ${creditEvidence.taxNoticeReference}` : ''}${args.reason ? ` (${args.reason})` : ''}`,
           sourceType: 'project_extract', sourceId: extract.id, lines: built.lines,
           createdBy: activeUserName(get()), createdAt: now, reversedByEntryId: null, reversesEntryId: null,
         }
@@ -23581,8 +25474,8 @@ export const useRawDataStore = create<DataState>()(
           ...extract,
           refundedMinor: (extract.refundedMinor ?? 0) + args.amountMinor,
           refundedTaxMinor: (extract.refundedTaxMinor ?? 0) + built.taxShareMinor,
-          quantityCreditVersion: extract.totals.retentionMinor > 0 ? 2 : 1,
-          refunds: [...(extract.refunds ?? []), { date: now.slice(0, 10), amountMinor: args.amountMinor, taxShareMinor: built.taxShareMinor, mode: args.mode, reason: args.reason, journalEntryId: entryId, quantities: args.quantities.map(row => ({ ...row })), grossMinor: quantityCredit.grossMinor, retentionMinor: quantityCredit.retentionMinor, ...(recovery > 0 ? { restoredAdvanceMinor: 0 } : {}), ...approvalStamp(get(), args.approvedBy) }],
+          quantityCreditVersion: restoredMinor > 0 ? 3 : extract.totals.retentionMinor > 0 ? 2 : 1,
+          refunds: [...(extract.refunds ?? []), { date: now.slice(0, 10), amountMinor: args.amountMinor, taxShareMinor: built.taxShareMinor, mode: args.mode, reason: args.reason, journalEntryId: entryId, quantities: args.quantities.map(row => ({ ...row })), grossMinor: quantityCredit.grossMinor, retentionMinor: quantityCredit.retentionMinor, ...(recovery > 0 ? { restoredAdvanceMinor: restoredMinor, ...(restoredMinor > 0 ? { restoredAdvanceAllocations: restoredAllocations } : {}) } : {}), evidence: creditEvidence, ...approvalStamp(get(), args.approvedBy) }],
         }
         let terminalRefund: PaymentTerminalTransaction | null = null
         if (args.terminalRefund) {
@@ -23599,7 +25492,22 @@ export const useRawDataStore = create<DataState>()(
           const activeUser = state.appUsers.find((user) => user.id === state.currentUserId); if (activeUser && activeUser.roleId !== 'owner' && activeUser.paymentTerminalAccess) assertTerminalOperation(activeUser.paymentTerminalAccess, original.terminalId, 'refund', args.amountMinor)
           terminalRefund = buildTerminalRefund(original, state.paymentTerminalTransactions, { documentId: `${extract.id}:refund:${entryId}`, amountMinor: args.amountMinor, providerReference: args.terminalRefund.providerReference, occurredAt: now, userId: state.currentUserId ?? 0 })
         }
-        set({ projectExtracts: state.projectExtracts.map((e) => (e.id === extract.id ? updated : e)), journal: [...state.journal, entry], ...(terminalRefund ? { paymentTerminalTransactions: [...state.paymentTerminalTransactions, terminalRefund] } : {}) })
+        // 1.0.82 (د2): خفّض المسترد من كل دفعة بمقدار ما أُعيد إليها (وحصته الضريبية) ثم دقّق السلسلة كلها قبل الكتابة
+        let clientAdvances = state.clientAdvances
+        if (restoredMinor > 0) {
+          clientAdvances = state.clientAdvances.map((advance) => {
+            const parts = restoredAllocations.filter((part) => part.advanceId === advance.id)
+            if (!parts.length) return advance
+            const amount = parts.reduce((sum, part) => sum + part.amountMinor, 0), vat = parts.reduce((sum, part) => sum + (part.vatMinor ?? 0), 0)
+            if (amount > advance.recoveredMinor) throw new Error('المعاد إلى الدفعة يتجاوز ما استُرد منها — راجع التاريخ')
+            return advance.recoveredVatMinor != null || advance.tax ? { ...advance, recoveredMinor: advance.recoveredMinor - amount, recoveredVatMinor: (advance.recoveredVatMinor ?? 0) - vat } : { ...advance, recoveredMinor: advance.recoveredMinor - amount }
+          })
+          const journalNext = customerReviewJournal({ ...state, journal: [...state.journal, entry] })
+          const extractsNext = state.projectExtracts.map((row) => (row.id === extract.id ? updated : row))
+          assertAdvanceRecoveryBasis(project.id, clientAdvances.filter((row) => row.projectId === project.id), extractsNext.filter((row) => row.projectId === project.id), journalNext, new Set(scoped.treasuries.map((row) => row.code)))
+          assertProjectExtractRefundIntegrity(extractsNext.filter((row) => row.projectId === project.id), journalNext)
+        }
+        set({ projectExtracts: state.projectExtracts.map((e) => (e.id === extract.id ? updated : e)), journal: [...state.journal, entry], clientAdvances, ...(terminalRefund ? { paymentTerminalTransactions: [...state.paymentTerminalTransactions, terminalRefund] } : {}) })
         return updated
       },
 
@@ -23614,7 +25522,7 @@ export const useRawDataStore = create<DataState>()(
 
         let totalMinor = 0
         for (const a of due) totalMinor += monthlyDepreciation(a.costMinor, a.salvageMinor, a.lifeMonths, a.monthsDepreciated)
-        const entryId = nextId(state.journal)
+        const entryId = nextId(state.journal, state.idFloors?.journal ?? 0)
         const now = localIsoTimestamp()
         // تسمية الشهر المرحّل: شهر أقدم استحقاق (كلها تتقدم شهراً واحداً)
         const monthLabel = due.map((a) => nextDepreciationMonth(a.purchaseMonth, a.monthsDepreciated)).sort()[0]
@@ -23669,11 +25577,11 @@ export const useRawDataStore = create<DataState>()(
         if (state.cheques.some((c) => c.direction === 'incoming' && c.chequeNumber === args.chequeNumber.trim() && c.bankName === args.bankName.trim())) {
           throw new Error('شيك بنفس الرقم والبنك مسجل من قبل')
         }
-        const id = nextId(state.cheques)
+        const id = nextId(state.cheques, state.idFloors?.cheques ?? 0)
         const now = localIsoTimestamp()
         const note = `شيك وارد ${args.chequeNumber} — ${partyName}`
         const lines = buildChequeReceiveEntry(args.amountMinor, note, counterAccount)
-        const entryId = nextId(state.journal)
+        const entryId = nextId(state.journal, state.idFloors?.journal ?? 0)
         const entry: JournalEntry = {
           id: entryId, entryNumber: entryId, date: now.slice(0, 10),
           description: `استلام ${note} (استحقاق ${args.dueDate})`,
@@ -23702,11 +25610,11 @@ export const useRawDataStore = create<DataState>()(
         if (state.cheques.some((c) => c.direction === 'outgoing' && c.chequeNumber === args.chequeNumber.trim())) {
           throw new Error('رقم شيك صادر مكرر — كل ورقة من دفترك برقم فريد')
         }
-        const id = nextId(state.cheques)
+        const id = nextId(state.cheques, state.idFloors?.cheques ?? 0)
         const now = localIsoTimestamp()
         const note = `شيك صادر ${args.chequeNumber} — ${partyName}`
         const lines = buildChequeIssueEntry(args.amountMinor, note, counterAccount)
-        const entryId = nextId(state.journal)
+        const entryId = nextId(state.journal, state.idFloors?.journal ?? 0)
         const entry: JournalEntry = {
           id: entryId, entryNumber: entryId, date: now.slice(0, 10),
           description: `تحرير ${note} (استحقاق ${args.dueDate})`,
@@ -23748,7 +25656,7 @@ export const useRawDataStore = create<DataState>()(
           : status === 'bounced' ? { lines: buildChequeBounceEntry(cheque.amountMinor, note, counter), src: 'cheque_bounce' as const, desc: `ارتداد ${note} — عاد الالتزام كما كان`, reversal: true }
           : status === 'cleared' ? { lines: buildChequeClearEntry(cheque.amountMinor, note, settleAccount), src: 'cheque_clear' as const, desc: `صرف ${note}`, reversal: false }
           : { lines: buildChequeCancelEntry(cheque.amountMinor, note, counter), src: 'cheque_cancel' as const, desc: `إلغاء ${note} — عاد الالتزام كما كان`, reversal: true }
-        const entryId = nextId(state.journal)
+        const entryId = nextId(state.journal, state.idFloors?.journal ?? 0)
         const entry: JournalEntry = {
           id: entryId, entryNumber: entryId, date: now.slice(0, 10),
           description: built.desc,
@@ -23777,6 +25685,11 @@ export const useRawDataStore = create<DataState>()(
       // Electron: لقطات SQLite الجديدة نصية؛ enc:v1 القديمة تُفك وتُرحّل عند القراءة.
       // المتصفح يبقي secureStorage المشفر عبر appStorage دون تغيير.
       storage: createJSONStorage(appStorage),
+      // 1.0.84: أي فشل في الترطيب (ترحيل/دمج/كتابة ما بعد الترحيل) يُعلَن لشاشة الاسترداد
+      // بدل انتظار لا ينتهي على «جارٍ فتح قاعدة البيانات».
+      onRehydrateStorage: () => (state, error) => {
+        if (error && state === undefined) reportHydrationFailure('shopsys-data', error)
+      },
       // ترحيل البيانات المحفوظة بالأشكال القديمة (أقسام هرمية، stockQty، مرتجعات وورديات وجرد)
       migrate: (persisted: unknown) => {
         const s = persisted as Partial<DataState>
@@ -23942,6 +25855,7 @@ export const useRawDataStore = create<DataState>()(
           })),
           changeOrders: s.changeOrders ?? [],
           clientAdvances: s.clientAdvances ?? [],
+          clientAdvanceRefunds: Array.isArray(s.clientAdvanceRefunds) ? s.clientAdvanceRefunds : [],
           projectBudgets: s.projectBudgets ?? [],
           projectTasks: s.projectTasks ?? [],
           properties: s.properties ?? [],
@@ -24008,6 +25922,16 @@ export const useRawDataStore = create<DataState>()(
           projectCosts: s.projectCosts ?? [],
           projectExpenseCategories: s.projectExpenseCategories && s.projectExpenseCategories.length ? s.projectExpenseCategories : [...DEFAULT_PROJECT_EXPENSE_CATEGORIES],
           retentionReleases: s.retentionReleases ?? [],
+          projectFinalSettlements: s.projectFinalSettlements ?? [], // لقطات ما قبل 26: لا تسويات
+          // 27 (1.0.83): حقول IFRS 15/9 — لقطات ما قبلها بلا نسب ولا حركات
+          eclRates: s.eclRates ?? null,
+          eclAdjustments: Array.isArray(s.eclAdjustments) ? s.eclAdjustments : [],
+          badDebtWriteOffs: Array.isArray(s.badDebtWriteOffs) ? s.badDebtWriteOffs : [],
+          contractCostAssets: Array.isArray(s.contractCostAssets) ? s.contractCostAssets : [],
+          onerousEstimates: Array.isArray(s.onerousEstimates) ? s.onerousEstimates : [],
+          // 28 (1.0.85): إعادة فتح الختامي — بلا سجلات ومعطّلة قبل هذا الإصدار
+          finalExtractReopens: Array.isArray(s.finalExtractReopens) ? s.finalExtractReopens : [],
+          finalExtractReopenEnabled: s.finalExtractReopenEnabled === true,
           clinicVisits: s.clinicVisits ?? [],
           treatmentPlans: s.treatmentPlans ?? [],
           clinicCollections: s.clinicCollections ?? [],
@@ -24103,6 +26027,80 @@ const scopedStoreApi = {
     useRawDataStore.setState(partial as never, replace as never)
   }) as typeof useRawDataStore.setState,
 }
+
+/* صلاحيات الأفعال المالية (قرار المالك 2026-12-13): فحص عند مدخل الاستدعاء فقط.
+   تُغلَّف دوال getState في الطبقة الخام والمُصفّاة بالفرع؛ النداء الأول من الواجهة يُفحص،
+   وكل نداء داخلي بين الأفعال (اعتماد مستند ← ترحيل فاتورة) يعمل على الكائن الأصلي بلا فحص متكرر. */
+const rawGetState = useRawDataStore.getState
+const scopedGetState = scopedStoreApi.getState
+let financialActionEntryActive = false
+/* الكائن المُغلَّف يُحفظ مؤقتًا لكل حالة أساس (WeakMap): تُعاد الهوية نفسها للحالة الواحدة
+   حتى تبقى مقارنات المراجع (toBe) في الاختبارات والاشتراكات صحيحة، ولا يُنشأ كائن جديد لكل قراءة. */
+const guardedStateCache = new WeakMap<DataState, DataState>()
+function assertTodayOpenForPosting(state: DataState, action: string): void {
+  if (!TODAY_DATED_POSTING_ACTIONS.has(action)) return
+  /* رقابة محاسبية (مراجعة 2026-12-14): القيد المُؤرَّخ بساعة الجهاز لا يقع في سنة مقفلة ولو رُجعت الساعة —
+     تشمل المالك، فالإقفال قيد دفتري لا صلاحية مستخدم. */
+  const closed = settlementClosedYear(todayLocalIso(), state)
+  if (closed) throw new Error(`تاريخ الجهاز اليوم داخل السنة المالية المقفلة «${closed.nameAr}» — لا تُرحَّل عملية بتاريخ اليوم في سنة مقفلة؛ صحّح تاريخ الجهاز أو أعد فتح السنة`)
+}
+
+const GUARDED_STORE_ACTIONS: readonly string[] = [...new Set([...Object.keys(FINANCIAL_ACTION_PERMISSIONS), ...TODAY_DATED_POSTING_ACTIONS])]
+function guardFinancialState(state: DataState, live: () => DataState = () => state): DataState {
+  if (financialActionEntryActive) return state
+  const cached = guardedStateCache.get(state)
+  if (cached) return cached
+  const source = state as unknown as Record<string, unknown>
+  const wrapped: Record<string, unknown> = { ...source }
+  for (const action of GUARDED_STORE_ACTIONS) {
+    const target = source[action]
+    if (typeof target !== 'function') continue
+    /* حالة منشورة من حالة مغلَّفة (اختبارات/استعادة) تحمل الغلاف نفسه — لا يُغلَّف مرتين */
+    if ((target as { __shopsysOriginal?: unknown }).__shopsysOriginal) { wrapped[action] = target; continue }
+    const targetIsAsync = (target as { constructor?: { name?: string } }).constructor?.name === 'AsyncFunction'
+    wrapped[action] = (...args: unknown[]) => {
+      if (financialActionEntryActive) return (target as (...a: unknown[]) => unknown)(...args)
+      financialActionEntryActive = true
+      try {
+        /* الهوية من الحالة **الحية** لا من الحالة المُلتقَطة وقت التغليف: الحالة المُلتقَطة
+           قد تكون أقدم من تبديل currentUserId (جلسة جهاز على شبكة المحل، دخول/خروج)
+           فيُقيَّم الحارس بمستخدم قديم — مراجعة 2026-12-15 (W-6). */
+        const current = live()
+        const permError = financialActionErrorFor(current, action)
+        if (permError && !(action in ACTION_APPROVAL_FIELDS)) throw new Error(permError)
+        if (!permError) assertTodayOpenForPosting(current, action)
+        /* D-3: أسماء المعتمدين في الوسائط لا تُصدَّق كنص — resolveApprovalArgs؛
+           والصلاحية الناقصة تُستكمل باعتماد حيّ مستهلَك (وليس بمجرد ذكر اسم).
+           الترتيب محفوظ: رسالة الصلاحية قبل حارس السنة لمن لا صلاحية له ولا اعتماد. */
+        const { args: safeArgs, consumedPerms } = resolveApprovalArgs(action, args, approvalContext(current))
+        const required = FINANCIAL_ACTION_PERMISSIONS[action] ?? []
+        if (permError && !consumedPerms.some((p) => p != null && required.includes(p))) throw new Error(permError)
+        assertTodayOpenForPosting(current, action)
+        return (target as (...a: unknown[]) => unknown)(...safeArgs)
+      } catch (error) {
+        // عقد النداء محفوظ: الفعل async كان يرفض وعدًا، فرفض الحارس يرفض وعدًا لا يرمي متزامنًا
+        // (مراجعة 2026-12-15 — وإلا تغيّر سلوك await/try لدى المستدعي)
+        if (targetIsAsync && financialActionEntryActive) return Promise.reject(error)
+        throw error
+      } finally {
+        financialActionEntryActive = false
+      }
+    }
+    /* مصنِّف عميل الشبكة (lan/clientCore.remoteize) يميّز الكتابة من نص جسم الدالة —
+       نص الغلاف لا يحوي set( فيبدو «قراءة» فيُنفَّد الفعل محليًا على مرآة العميل ولا يصل
+       المضيف (مراجعة الويب/المزامنة 2026-12-15 — W-10). نكشف الأصل ليلتقطه المصنِّف. */
+    Object.defineProperty(wrapped[action], '__shopsysOriginal', { value: target, enumerable: false })
+  }
+  const result = wrapped as unknown as DataState
+  guardedStateCache.set(state, result)
+  return result
+}
+function guardFinancialStateGetter(getter: () => DataState): () => DataState {
+  return () => guardFinancialState(getter(), getter)
+}
+
+useRawDataStore.getState = guardFinancialStateGetter(rawGetState)
+scopedStoreApi.getState = guardFinancialStateGetter(scopedGetState)
 
 export const useDataStore = Object.assign(useScopedDataStore, scopedStoreApi) as typeof useRawDataStore
 

@@ -22,7 +22,7 @@ function example() {
   const advances = original.clientAdvances.map((row, i) => ({ ...row, recoveredMinor: i === 0 ? 950 : 0 }))
   const extracts = [{ ...ex, quantityCreditVersion: 3, refunds: [refund] }]
   const journal = [...original.journal, entry]
-  const check = (a = advances, e = extracts, j = journal) => assertAdvanceRecoveryBasis(p.id, a, e, new Map(j.map(row => [row.id, row])), new Set(['1101']), { experimentalCreditReplay: true })
+  const check = (a = advances, e = extracts, j = journal) => assertAdvanceRecoveryBasis(p.id, a, e, new Map(j.map(row => [row.id, row])), new Set(['1101']))
   return { p, ex, advances, extracts, journal, check }
 }
 it('يعيد تشغيل FIFO الأصلي ثم تخصيص العكس على الدفعتين دون تغيير أصل المستخلص', () => {
@@ -30,7 +30,7 @@ it('يعيد تشغيل FIFO الأصلي ثم تخصيص العكس على ال
   expect(() => x.check()).not.toThrow()
   expect(x.extracts[0].advanceRecoveryMinor).toBe(1200)
   expect(x.advances.map(row => row.recoveredMinor)).toEqual([950, 0])
-  expect(() => assertAdvanceRecoveryBasis(x.p.id, x.advances, x.extracts, new Map(x.journal.map(row => [row.id, row])), new Set(['1101']))).toThrow(/مراجعة/)
+  expect(() => assertAdvanceRecoveryBasis(x.p.id, x.advances, x.extracts, new Map(x.journal.map(row => [row.id, row])), new Set(['1101']))).not.toThrow() // 1.0.82: النسخة 3 مسار تشغيلي بلا علم تجربة
 })
 it('يرفض قيد 2109 أو رصيداً أو تخصيص عكس غير مطابق', () => {
   const x = example()
@@ -73,7 +73,7 @@ it('يعيد تشغيل مقدمة معادة ثم مستخلص لاحق وفق 
   expect(() => x.check(forgedBalances, wrong, journal)).toThrow(/مراجعة/)
   expect(() => x.check(advances, extracts, journal.map(row => row.id === laterId ? { ...row, lines: [{ accountCode: '2109', debit: 249, credit: 0 }, { accountCode: '4107', debit: 0, credit: 249 }] } : row))).toThrow(/مراجعة/)
   expect(() => x.check(advances, extracts, journal.map(row => row.id === laterId ? { ...row, date: '2026-11-04' } : row))).toThrow(/مراجعة/)
-  expect(() => assertAdvanceRecoveryBasis(x.p.id, advances, extracts, new Map(journal.map(row => [row.id, row])), new Set(['1101']))).toThrow(/مراجعة/)
+  expect(() => assertAdvanceRecoveryBasis(x.p.id, advances, extracts, new Map(journal.map(row => [row.id, row])), new Set(['1101']))).not.toThrow() // 1.0.82: النسخة 3 مسار تشغيلي بلا علم تجربة
 })
 
 it('يرفض تواريخ الأحداث المتراجعة أو تكرار هوية قيد بين استرداد وإشعار حتى لو تساوت الأرصدة', () => {

@@ -55,6 +55,8 @@ import { PrintSettingsPopup } from '../components/PrintSettingsPopup.tsx'
 import { PartyQuickEditModal } from '../components/PartyQuickEditModal.tsx'
 import { PartyNotesLog } from '../components/PartyNotesLog.tsx'
 import { todayLocalIso } from '../../core/time.ts'
+import { CommitmentOverBudgetError } from '../../core/contracting.ts'
+import { confirmDialog } from '../components/confirmStore.ts'
 
 type DraftLine = PurchaseOrderLine & { key: string; warehouseId: number | null }
 
@@ -69,7 +71,7 @@ export function PurchaseOrdersPage() {
   const {
     purchaseOrders, addPurchaseOrder, setPurchaseOrderStatus, deletePurchaseOrder, suppliers, items, warehouses, branches, categories,
     advancedInvoiceDrafts, upsertAdvancedInvoiceDraft, deleteAdvancedInvoiceDraft,
-    partyNotes, addPartyNote, appUsers, currentUserId, userPrefs, roleOverrides, customRoles, getSupplierBalance, tickets,
+    partyNotes, addPartyNote, appUsers, currentUserId, userPrefs, roleOverrides, customRoles, getSupplierBalance, tickets, projects,
   } = useDataStore()
   const setup = useAppStore((s) => s.setup)
   const cur = (setup.countryCode && getCountry(setup.countryCode)?.currency) || { code: 'EGP', symbol: 'ج.م', decimals: 2 as const, name: '' }
@@ -85,6 +87,8 @@ export function PurchaseOrdersPage() {
   const [expectedDate, setExpectedDate] = useState(() => todayLocalIso())
   const [warehouseId, setWarehouseId] = useState<number | null>(setup.defaultWarehouseId ?? null)
   const [notes, setNotes] = useState('')
+  /* مشروع المقاولات المرتبط (اختياري): أمر شراء مشروع يُحتسب التزامًا في موازنة فئة المواد عند إرساله للمورد */
+  const [projectId, setProjectId] = useState<number | ''>('')
   /* عمود ملاحظات البنود (طلب المالك) — نفس تسهيل فاتورة الشراء (بوابة التكافؤ)، ويُفعَّل تلقائياً من تفضيل المستخدم أو عند وجود ملاحظات بالبنود */
   const [showLineNotes, setShowLineNotes] = useState(false)
   /** مرجع داخلي (رقم عرض/طلبية) — يُحفظ مع ملاحظات الأمر كأول سطر */
@@ -158,7 +162,7 @@ export function PurchaseOrdersPage() {
 
   const reset = () => {
     setLines([]); setNotes(''); setReference(''); setSupplierId(null); setSupplierName(''); setLastSavedAt(null)
-    setActiveItemId(null); setPartyNote(''); setCategoryFilter(0); setLinkedTicketId('')
+    setActiveItemId(null); setPartyNote(''); setCategoryFilter(0); setLinkedTicketId(''); setProjectId('')
   }
   const openNew = () => {
     reset(); setDate(todayLocalIso()); setExpectedDate(todayLocalIso()); setOpen(true)
@@ -182,7 +186,7 @@ export function PurchaseOrdersPage() {
     upsertAdvancedInvoiceDraft({
       id: draftId, kind: 'purchase_order',
       name: `مسودة أمر شراء — ${supplierId ? selectedSupplier?.nameAr ?? 'مورد' : supplierName.trim() || 'مورد نقدي'}`,
-      payload: JSON.stringify({ supplierId, supplierName, date, expectedDate, warehouseId, notes, reference, lines }),
+      payload: JSON.stringify({ supplierId, supplierName, date, expectedDate, warehouseId, notes, reference, lines, projectId }),
     })
     unsaved.markClean()
     setLastSavedAt(new Date().toLocaleString('ar-EG'))
@@ -193,7 +197,7 @@ export function PurchaseOrdersPage() {
       const data = JSON.parse(draft.payload)
       setSupplierId(data.supplierId ?? null); setSupplierName(data.supplierName ?? '')
       setDate(data.date ?? todayLocalIso()); setExpectedDate(data.expectedDate ?? '')
-      setWarehouseId(data.warehouseId ?? null); setNotes(data.notes ?? ''); setReference(data.reference ?? '')
+      setWarehouseId(data.warehouseId ?? null); setNotes(data.notes ?? ''); setReference(data.reference ?? ''); setProjectId(data.projectId ?? '')
       setLines(data.lines ?? [])
       toast.show(`استُعيدت «${draft.name}» ✓`)
     } catch { toast.show('تعذر قراءة المسودة', 'error') }
@@ -290,6 +294,7 @@ export function PurchaseOrdersPage() {
         notes: [reference.trim(), notes.trim()].filter(Boolean).join('\n'),
         lines: clean,
         linkedTicketId: linkedTicketId ? Number(linkedTicketId) : null,
+        projectId: projectId === '' ? null : Number(projectId),
       })
       const text = partyNote.trim()
       if (text && selectedSupplier) { try { addPartyNote({ partyKind: 'supplier', partyId: selectedSupplier.id, text, userName: currentUser?.nameAr ?? setup.ownerName ?? 'المالك', source: order.orderNumber }) } catch { /* الملاحظة لا تمنع اعتماد الأمر */ } }
@@ -376,6 +381,16 @@ export function PurchaseOrdersPage() {
               <Field label="المرجع" icon={<Link2 size={11} />}>
                 <input className={inputCls} value={reference} onChange={(e) => setReference(e.target.value)} placeholder="مرجع داخلي أو رقم عرض المورد — اختياري" aria-label="مرجع أمر الشراء" />
               </Field>
+              {setup.modules.includes('contracting') && (
+                <Field label="مشروع المقاولات" icon={<ClipboardList size={11} />} hint="اختياري — أمر مشروع يُحتسب التزامًا على موازنة المواد منذ إرساله للمورد">
+                  <div data-po-project-select>
+                    <QuickSelect className={inputCls} value={projectId} onChange={(e) => setProjectId(e.target.value ? Number(e.target.value) : '')} aria-label="مشروع المقاولات المرتبط">
+                      <option value="">لا مشروع — شراء عام</option>
+                      {projects.filter((pr) => pr.status === 'active').map((pr) => <option key={pr.id} value={pr.id}>{pr.nameAr}</option>)}
+                    </QuickSelect>
+                  </div>
+                </Field>
+              )}
               {setup.modules.includes('maintenance') && (
                 <Field label="تذكرة صيانة مرتبطة" hint="لطلب قطعة غيار خاصة لجهاز عميل بعينه — اختياري">
                   <QuickSelect className={inputCls} value={linkedTicketId} onChange={(e) => setLinkedTicketId(e.target.value)}>
@@ -600,6 +615,9 @@ export function PurchaseOrdersPage() {
                       {order.linkedTicketId != null && (
                         <div className="text-[10px] text-indigo-500 mt-0.5">🧩 {tickets.find((t) => t.id === order.linkedTicketId)?.ticketNumber ?? `#${order.linkedTicketId}`}</div>
                       )}
+                      {order.projectId != null && (
+                        <div className="text-[10px] text-orange-600 mt-0.5" data-po-project={order.projectId}>🏗 {projects.find((pr) => pr.id === order.projectId)?.nameAr ?? `مشروع #${order.projectId}`}</div>
+                      )}
                     </td>
                     <td className="px-4 py-2.5 text-slate-600 dark:text-slate-300">{order.supplierName}</td>
                     <td className="px-4 py-2.5 text-[12px] text-slate-400 font-mono">{order.expectedDate}</td>
@@ -613,7 +631,19 @@ export function PurchaseOrdersPage() {
                     <td className="px-4 py-2.5 text-left">
                       <div className="flex gap-1 justify-end">
                         {order.status === 'draft' && (
-                          <button onClick={() => { try { setPurchaseOrderStatus(order.id, 'sent'); toast.show('عُلّم الأمر كمُرسل للمورد ✓') } catch (e) { toast.show((e as Error).message, 'error') } }} title="إرسال للمورد" className="p-1.5 rounded-lg text-slate-400 hover:text-green-600 hover:bg-green-500/10 transition-all"><Send size={14} /></button>
+                          <button onClick={() => { void (async () => {
+                            try { setPurchaseOrderStatus(order.id, 'sent'); toast.show('عُلّم الأمر كمُرسل للمورد ✓') }
+                            catch (e) {
+                              // حارس الالتزام: تجاوز موازنة المواد يحتاج تأكيدًا صريحًا — لا قصّّ ولا تجاهل
+                              if (e instanceof CommitmentOverBudgetError) {
+                                const ok = await confirmDialog({ title: 'التزام فوق الموازنة', message: `${e.message}\n\nمتابعة الاعتماد؟`, confirmLabel: 'اعتماد رغم التجاوز', cancelLabel: 'تراجع', testId: 'commitment-over-budget' })
+                                if (!ok) return
+                                try { setPurchaseOrderStatus(order.id, 'sent', { confirmCommitmentOverBudget: true }); toast.show('عُلّم الأمر كمُرسل للمورد — التزام فوق الموازنة بموافقتك ⚠') } catch (e2) { toast.show((e2 as Error).message, 'error') }
+                                return
+                              }
+                              toast.show((e as Error).message, 'error')
+                            }
+                          })() }} title="إرسال للمورد" className="p-1.5 rounded-lg text-slate-400 hover:text-green-600 hover:bg-green-500/10 transition-all"><Send size={14} /></button>
                         )}
                         {order.status !== 'cancelled' && order.status !== 'closed' && (
                           <button onClick={() => { try { setPurchaseOrderStatus(order.id, 'cancelled'); toast.show('أُلغي الأمر') } catch (e) { toast.show((e as Error).message, 'error') } }} title="إلغاء" className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-500/10 transition-all"><XCircle size={14} /></button>

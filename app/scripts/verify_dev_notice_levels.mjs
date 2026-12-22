@@ -130,7 +130,7 @@ ok('نافذة واحدة: الأعلى درجة ثم الأحدث، والمُ�
 ok('النافذة مركّبة في المسار العام **وشاشة القفل** معاً', () => {
   /* التعليقات تُنزع أولاً: الاعتماد على تعليق كمرساة يسقط عند أول إعادة صياغة */
   const app = appSrc.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '')
-  const from = app.indexOf('if (setup.completed && lockReason)')
+  const from = app.indexOf('if (setup.completed && !firstRunCommitPending && lockReason)')
   const to = app.indexOf('if (readOnlyTab)')
   assert.ok(from > -1 && to > from, 'تغيّر ترتيب فروع App.tsx — حدّث هذا الفحص')
   const lockBranch = app.slice(from, to)

@@ -9,6 +9,9 @@ import type { InvoiceEditorMode } from './advancedInvoice.ts'
 import type { ShortcutOverrides } from './keyboardShortcuts.ts'
 
 export interface UserPreferences {
+  /** صورة توقيع اختيارية للمستخدم، وليست توقيعاً رقمياً موثوقاً. */
+  signatureImageDataUrl?: string
+
   /** نمط محرر فاتورة البيع الذي يُفتح به المحرر تلقائياً (بسيط/قياسي/ربحي/متقدم) */
   salesInvoiceMode?: InvoiceEditorMode
   /** نمط محرر فاتورة الشراء الذي يُفتح به المحرر تلقائياً */
@@ -25,6 +28,11 @@ export interface UserPreferences {
   keyboardShortcuts?: ShortcutOverrides
   /** اختصارات التنقل بحسب الفرع الفعّال؛ النطاق الشامل منفصل عن كل فرع. */
   favoritePathsByBranch?: Record<string, string[]>
+}
+
+/** صور التوقيع المحلية فقط، مع حد تخزين؛ لا روابط خارجية أو SVG. */
+export function validUserSignature(value: unknown): value is string {
+  return typeof value === 'string' && value.length <= 600_000 && /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(value)
 }
 
 /** مفتاح خريطة التفضيلات لمستخدم — 'owner' للمالك (بلا حساب دخول) */

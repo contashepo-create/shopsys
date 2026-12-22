@@ -1,3 +1,4 @@
+import { customerFieldVisible, type CustomerFieldKey, type ReceiptSettings } from './receipt.ts'
 /** تصنيف وصفي للعميل، لا يحدد أهليته النظامية أو معالجته الضريبية. */
 export const CUSTOMER_TYPES = [
   { value: 'individual', label: 'فرد' },
@@ -50,6 +51,76 @@ export function documentContactLabel(event: CustomerContactEvent | undefined): s
   const profile = event.profile
   const type = CUSTOMER_TYPES.find(option => option.value === profile.customerType)?.label ?? 'غير محدد'
   return `بيانات التواصل عند الربط ${event.capturedAt}: ${type} · المسؤول: ${profile.contactPerson || 'غير محدد'}${profile.contactRole ? ` (${profile.contactRole})` : ''}${profile.contactPhone ? ` · ${profile.contactPhone}` : ''}${profile.contactEmail ? ` · ${profile.contactEmail}` : ''}`
+}
+
+/** الشكل البنوي الأدنى لبطاقة العميل الذي تحتاجه سطور الطباعة الرسمية */
+export interface CustomerCardLike {
+  nameAr?: string
+  phone?: string
+  taxNumber?: string
+  commercialReg?: string
+  email?: string
+  address?: string
+  city?: string
+  postalCode?: string
+  buildingNo?: string
+  nationalId?: string
+  customerType?: CustomerType
+  contactPerson?: string
+  contactRole?: string
+  contactPhone?: string
+  contactEmail?: string
+}
+
+/**
+ * سطور بيانات العميل للطباعة الرسمية (عرض السعر/المناقصة) — «بيانات العميل كاملة، ولا يظهر بدل
+ * الحقل غير المكتوب اسمه فارغاً» (طلب المالك 2026-12-05):
+ *  • الهوية الرسمية (جوال/عنوان/رقم ضريبي/سجل/هوية/بريد) من **بطاقة العميل** — المستند الرسمي يحمل بياناتها الحالية.
+ *  • بيانات التواصل (مسؤول التواصل وصفته وهاتفه وبريده ونوع العميل) من **لقطة الربط** إن وُجدت — القرار الموثّق:
+ *    المستند يطبع ما التُقط وقت ربط العميل لا تعديل البطاقة اللاحق؛ وبلا لقطة (مسودة/سجل قديم) من البطاقة.
+ *  • كل سطر «تسمية: قيمة» ولا يُدرج إلا ما امتلأ — بلا نص «عند الربط <تاريخ>» ولا «غير محدد».
+ */
+export function documentCustomerLines(
+  card: CustomerCardLike | null | undefined,
+  history: readonly CustomerContactEvent[] | undefined,
+  customerId: number | null,
+  /** إظهار/إخفاء كل بند (طلب المالك 2026-12-06) — undefined/القديم = الكل ظاهر */
+  visible?: Partial<Record<CustomerFieldKey, boolean>> | null,
+): string[] {
+  if (!card) return []
+  const lines: string[] = []
+  const shown = (key: CustomerFieldKey) => customerFieldVisible({ customerFieldVisibility: visible ?? undefined }, key)
+  const push = (key: CustomerFieldKey, label: string, value: unknown) => {
+    const v = typeof value === 'string' ? value.trim() : ''
+    if (v && shown(key)) lines.push(`${label}: ${v}`)
+  }
+  const contactEvent = currentDocumentContact(history, customerId)
+  const contact: Partial<CustomerProfile> = contactEvent ? contactEvent.profile : { customerType: card.customerType, contactPerson: card.contactPerson, contactRole: card.contactRole, contactPhone: card.contactPhone, contactEmail: card.contactEmail }
+  push('customerType', 'نوع العميل', CUSTOMER_TYPES.find((option) => option.value === contact.customerType)?.label)
+  push('phone', 'الجوال', card.phone)
+  const address = [card.buildingNo?.trim(), card.address?.trim(), card.city?.trim()].filter(Boolean).join('، ') + (card.postalCode?.trim() ? ` ${card.postalCode.trim()}` : '')
+  push('address', 'العنوان', address)
+  push('taxNumber', 'الرقم الضريبي', card.taxNumber)
+  push('commercialReg', 'السجل التجاري', card.commercialReg)
+  push('nationalId', 'الهوية/الإقامة', card.nationalId)
+  push('email', 'البريد', card.email)
+  push('contactPerson', 'مسؤول التواصل', contact.contactPerson ? `${contact.contactPerson}${contact.contactRole ? ` (${contact.contactRole})` : ''}` : undefined)
+  push('contactPhone', 'هاتف التواصل', contact.contactPhone)
+  push('contactEmail', 'بريد التواصل', contact.contactEmail)
+  return lines
+}
+
+/**
+ * بنود بيانات العميل لفاتورة البيع/المرتجع (طلب المالك 2026-12-06): لا تُطبع إلا إذا فعّل
+ * المالك «بيانات العميل التفصيلية» (showCustomerDetails)؛ وحينها يتحكم في كل بند عبر
+ * customerFieldVisibility. بطاقة بلا بيانات أو عميل نقدي = لا سطور.
+ */
+export function invoiceCustomerLines(
+  card: CustomerCardLike | null | undefined,
+  settings: Pick<ReceiptSettings, 'showCustomerDetails' | 'customerFieldVisibility'> | null | undefined,
+): string[] {
+  if (settings?.showCustomerDetails !== true || !card) return []
+  return documentCustomerLines(card, undefined, null, settings.customerFieldVisibility)
 }
 
 /** فحص إدخال هذه البيانات عند الكتابة دون تخمين نوع السجلات القديمة. */

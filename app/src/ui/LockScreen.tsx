@@ -10,7 +10,7 @@ import { useMemo, useState } from 'react'
 import { KeyRound, Download, MessageCircle, Phone, Mail, FileJson, FileSpreadsheet, Copy, Store, Database as DatabaseIcon } from 'lucide-react'
 import { ACTIVITY_TEMPLATES } from '../core/activities.ts'
 import { useAppStore } from '../stores/app.store.ts'
-import { useDataStore } from '../data/repo.ts'
+import { useDataStore, useRawDataStore, DATA_VERSION } from '../data/repo.ts'
 import {
   PLAN_LABELS, type LicenseState,
 } from '../core/license.ts'
@@ -20,11 +20,13 @@ import { FALLBACK_ABOUT, hasAboutContact, whatsappLink } from '../core/cloud.ts'
 import { buildBackup, backupFileName } from '../core/backup.ts'
 import { buildFullExportSheets, sheetsToExcelXml, downloadTextFile, exportFileName } from '../core/fullExport.ts'
 import { desktopDatabaseStorage, isElectronRuntime } from '../data/desktopBridge.ts'
+import { appStorage, settingsAppStorage, flushPendingDesktopSnapshots, readDesktopBackupPair } from '../data/persistentStorage.ts'
+import { readBackupSnapshot } from '../data/backupSnapshot.ts'
+import { flushSecureStorageWrites, isStorageSealed, storageWriteGeneration } from '../data/secureStorage.ts'
 import { Btn, inputCls, useToast } from './components/ui.tsx'
 import { DeveloperMessage } from './components/DeveloperMessage.tsx'
 import { localIsoTimestamp, todayLocalIso } from '../core/time.ts'
 
-const DATA_VERSION = 6 // إصدار persist لمخزن shopsys-data
 const money = (minor: number) => (minor / 100).toFixed(2)
 
 function downloadBlob(content: string, filename: string, mime: string) {
@@ -71,17 +73,22 @@ export function LockScreen({ reason, state }: { reason: LockReason; state: Licen
     }
   }
 
-  const exportJson = () => {
+  const exportJson = async () => {
     try {
-      const appRaw = localStorage.getItem('shopsys-app')
-      const backup = buildBackup({
-        appState: appRaw ? JSON.parse(appRaw) : null,
-        storeState: useDataStore.getState(),
-        appDataVersion: DATA_VERSION,
-        shopName: setup.shopName,
+      const settings = settingsAppStorage(), dataStorage = appStorage()
+      const { appRaw, storeRaw } = await readBackupSnapshot({
+        settings, data: dataStorage,
+        readPair: isElectronRuntime() ? readDesktopBackupPair : undefined,
+        flush: () => isElectronRuntime() ? flushPendingDesktopSnapshots() : flushSecureStorageWrites('shopsys-data'),
+        generation: storageWriteGeneration, sealed: isStorageSealed,
+        subscribe: onChange => {
+          const stopData = useRawDataStore.subscribe(onChange), stopSettings = useAppStore.subscribe(onChange)
+          return () => { stopData(); stopSettings() }
+        },
       })
+      const backup = buildBackup({ appState: appRaw ? JSON.parse(appRaw) : null, storeState: JSON.parse(storeRaw), appDataVersion: DATA_VERSION, shopName: setup.shopName })
       downloadBlob(JSON.stringify(backup, null, 1), backupFileName(setup.shopName, backup.createdAt), 'application/json')
-      toast.show('نُزّلت بياناتك كاملة بصيغة JSON 💾')
+      toast.show(appRaw == null ? 'نُزّلت نسخة بيانات بلا إعدادات — غير مكتملة، راجع التخزين واحفظ الملف بأمان' : 'نُزّلت النسخة الاحتياطية — احفظها في مكان آمن 💾', appRaw == null ? 'error' : undefined)
     } catch (e) { toast.show((e as Error).message, 'error') }
   }
 
@@ -98,6 +105,7 @@ export function LockScreen({ reason, state }: { reason: LockReason; state: Licen
     const storage = desktopDatabaseStorage()
     if (!storage) return toast.show('نسخة SQLite متاحة في نسخة سطح المكتب فقط', 'error')
     try {
+      await flushPendingDesktopSnapshots()
       const result = await storage.exportCopy()
       if (result.ok) toast.show('حُفظت نسخة قاعدة البيانات الكاملة (.db) ✓')
     } catch (e) { toast.show((e as Error).message, 'error') }
@@ -223,7 +231,7 @@ export function LockScreen({ reason, state }: { reason: LockReason; state: Licen
               <div className="flex flex-wrap gap-2">
                 <Btn variant="ghost" onClick={exportExcel} className="flex-1"><FileSpreadsheet className="w-4 h-4" /> Excel شامل</Btn>
                 <Btn variant="ghost" onClick={exportCsv} className="flex-1"><FileSpreadsheet className="w-4 h-4" /> CSV (جداول رئيسية)</Btn>
-                <Btn variant="ghost" onClick={exportJson} className="flex-1"><FileJson className="w-4 h-4" /> JSON كامل</Btn>
+                <Btn variant="ghost" onClick={() => { void exportJson() }} className="flex-1"><FileJson className="w-4 h-4" /> JSON كامل</Btn>
                 {desktopDatabaseStorage() && (
                   <Btn variant="ghost" onClick={() => { void exportSqlite() }} className="flex-1"><DatabaseIcon className="w-4 h-4" /> قاعدة SQLite (.db)</Btn>
                 )}

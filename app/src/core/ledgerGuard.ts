@@ -31,8 +31,17 @@ export interface LedgerGuardContext {
   coa: readonly Account[]
   /** السنوات المالية — المقفلة منها تمنع أي قيد بتاريخ داخلها */
   fiscalYears?: readonly FiscalYearLike[]
+  /**
+   * معرّف الفرع الرئيسي: السنوات القديمة غير المنسوبة (`branchId == null`) تخصّه وحده — نفس قاعدة
+   * `fiscalYearsForBranch(…, isMain)` في `repo.ts`. غيابه يُبقي السلوك القديم (سنوات الفرع نفسه فقط).
+   * مراجعة 2026-12-16: الحارس كان يقرأ سنوات الفرع نفسه حصرًا، فيرفض قيدًا للفرع الرئيسي داخل سنة عامة
+   * مفتوحة كان `repo.ts` يقبله؛ الكسر كامن لأن الترطيب يربط العامة بالرئيسي، لكن التوافق واجب.
+   */
+  mainBranchId?: number
   /** لا يُعفى من قفل الفترة إلا عكسٌ مطابق لقيد إقفال مفتوح الاعتماد */
   authorizedYearClosingReversalIds?: ReadonlySet<number>
+  /** 1.0.80 — تصفير بيانات فرع بموافقة المالك: القيود المختومة بهذا الفرع وحدها يجوز حذفها (لا غيرها). */
+  authorizedBranchWipe?: { branchId: number; entryIds: ReadonlySet<number> }
   /** فهارس المصدر لأنواع SourceType ذات مجموعة مالكة مباشرة ومثبتة */
   sourceDocumentIndexes?: Partial<Record<SourceType, ReadonlyMap<number, number | null | undefined>>>
   /** فهارس المجموعات صراحةً للمصادر متعددة المستندات. */
@@ -171,7 +180,9 @@ export function validateEntry(entry: JournalEntry, ctx: LedgerGuardContext): str
     errors.push(`${tag}: تاريخ غير موجود في التقويم (${entry.date})`)
   } else if (!CLOSED_YEAR_EXEMPT.includes(entry.sourceType)) {
     const configuredYears = ctx.fiscalYears ?? []
-    const scopedYears = configuredYears.filter((year) => entry.branchId == null ? year.branchId == null : year.branchId === entry.branchId)
+    const scopedYears = configuredYears.filter((year) => entry.branchId == null
+      ? year.branchId == null
+      : year.branchId === entry.branchId || (year.branchId == null && ctx.mainBranchId === entry.branchId))
     const closed = scopedYears.find((y) => y.status === 'closed' && entry.date >= y.startDate && entry.date <= y.endDate)
     const authorizedClosingReversal = entry.sourceType === 'reversal'
       && entry.reversesEntryId != null
@@ -207,7 +218,11 @@ export function assertJournalIntegrity(
 
   // Append-only: a caller must not erase historical entries by replacing the array.
   for (const before of prev) {
-    if (!nextIds.has(before.id)) errors.push(`حذف القيد #${before.entryNumber ?? before.id} ممنوع — التصحيح يكون بقيد عاكس`)
+    if (!nextIds.has(before.id)) {
+      const wipe = ctx.authorizedBranchWipe
+      if (wipe && wipe.entryIds.has(before.id) && before.branchId === wipe.branchId) continue // حذف مُوثَّق بتصفير فرع (1.0.80)
+      errors.push(`حذف القيد #${before.entryNumber ?? before.id} ممنوع — التصحيح يكون بقيد عاكس`)
+    }
   }
 
   for (const entry of next) {

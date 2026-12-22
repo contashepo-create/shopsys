@@ -12,13 +12,18 @@ import { renderReportShell } from '../../core/reportPrint.ts'
 import { WAREHOUSE_RECEIPT_LABELS, type WarehouseReceiptSettings } from '../../core/warehouseReceipt.ts'
 import { useAppStore } from '../../stores/app.store.ts'
 import { getCountry } from '../../core/countries.ts'
-import { buildReceiptModel, A4_STYLES, type PaperWidth, type InvoiceTemplate, type ReceiptSettings } from '../../core/receipt.ts'
+import {
+  buildReceiptModel, A4_STYLES, headerLineItemsOf, visibleHeaderLines, thermalPrintSnapshot, resolveThermalPrintSettings,
+  IDENTITY_HEADER_KEYS, IDENTITY_HEADER_LABELS, DEFAULT_IDENTITY_HEADER_VISIBILITY, CUSTOMER_FIELD_KEYS, CUSTOMER_FIELD_LABELS, DEFAULT_CUSTOMER_FIELD_VISIBILITY,
+  type PaperWidth, type InvoiceTemplate, type ReceiptSettings, type HeaderLineItem, type IdentityHeaderVisibility, type CustomerFieldVisibility,
+} from '../../core/receipt.ts'
 import { renderReceiptHtml, printHtml, listSystemPrinters } from '../print/printReceipt.ts'
 import { PRINT_ROUTES } from '../../core/printers.ts'
 import { renderInvoiceA4Html } from '../print/printInvoiceA4.ts'
 import { useTaxBarcodeStamp } from '../hooks/useTaxBarcodeStamp.ts'
 import { computeTotals } from '../../core/pos.ts'
 import { Btn, Field, inputCls, useToast } from '../components/ui.tsx'
+import { PrintBackgroundEditor, PrintBackgroundHeading } from '../components/PrintBackgroundEditor.tsx'
 import { localIsoTimestamp, todayLocalIso } from '../../core/time.ts'
 
 /** فاتورة تجريبية للمعاينة والطباعة الاختبارية */
@@ -31,7 +36,9 @@ const SAMPLE_LINES = [
 /** مفاتيح الإظهار/الإخفاء مع أسمائها ونطاقها */
 const VISIBILITY_KEYS: { key: keyof ReceiptSettings; label: string; scope: 'الكل' | 'A4' | 'حراري' }[] = [
   { key: 'showLogo', label: 'شعار المحل', scope: 'الكل' },
+  { key: 'showCompanyName', label: 'اسم المنشأة', scope: 'الكل' },
   { key: 'showHeaderLines', label: 'سطور الترويسة (عنوان/هاتف…)', scope: 'الكل' },
+  { key: 'showCustomerDetails', label: 'بيانات العميل التفصيلية تحت اسمه (جوال/عنوان/رقم ضريبي…)', scope: 'الكل' },
   { key: 'showShopPhone', label: 'هاتف المنشأة في الترويسة', scope: 'الكل' },
   { key: 'showDate', label: 'تاريخ الفاتورة', scope: 'الكل' },
   { key: 'showCustomer', label: 'اسم العميل', scope: 'الكل' },
@@ -70,6 +77,7 @@ function readLogoFile(file: File, onDone: (dataUrl: string) => void, onError: ()
 
 export function PrintSettingsPage() {
   const { setup, receipt, autoPrintAfterSale, updateReceipt, setAutoPrint, reportPrint, baseReportPrint, updateReportPrint, warehouseReceipt, updateWarehouseReceipt, resetWarehouseReceipt, printerProfiles, setPrinterProfile, activeBranchContext, branchBusinessProfiles } = useAppStore()
+  const thermalReceipt = resolveThermalPrintSettings(receipt)
   const toast = useToast()
   const fileRef = useRef<HTMLInputElement>(null)
   const cur = useMemo(
@@ -128,12 +136,14 @@ export function PrintSettingsPage() {
     )
   }
 
-  // عرض سطور الترويسة المحفوظة كما أدخلها المستخدم، حتى إن كان الفرع غير
-  // مكتمل الهوية وتُحجب هذه السطور مؤقتاً من مخرجات الطباعة وفق قرار الاسم فقط.
-  const savedBranchHeaderLines = activeBranchContext && !activeBranchContext.isMain
-    ? branchBusinessProfiles[activeBranchContext.id]?.receipt?.headerLines
-    : undefined
-  const headerText = (savedBranchHeaderLines ?? receipt.headerLines).join('\n')
+  // محرر بنود الترويسة (طلب المالك 2026-12-06): السطور الحرة كما أدخلها المستخدم مع حالة
+  // كل سطر — حتى لو كان الفرع غير مكتمل الهوية وتُحجب مؤقتاً من المخرجات (قرار الاسم فقط).
+  // الإعدادات الفعلية تحمل headerLineItems = السطور الحرة وحدها بلا سطور الهوية المولّدة.
+  const headerItems = useMemo(() => headerLineItemsOf(receipt), [receipt])
+  // سجل كامل (الافتراضي ظاهر) حتى تكتب التعديلات كل المفاتيح صراحةً
+  const identityVisibility: IdentityHeaderVisibility = { ...DEFAULT_IDENTITY_HEADER_VISIBILITY, ...receipt.identityLineVisibility }
+  const customerVisibility: CustomerFieldVisibility = { ...DEFAULT_CUSTOMER_FIELD_VISIBILITY, ...receipt.customerFieldVisibility }
+  const setHeaderItems = (items: HeaderLineItem[]) => updateReceipt({ headerLineItems: items, headerLines: visibleHeaderLines(items) })
   const displayedLogoDataUrl = activeBranchContext && !activeBranchContext.isMain
     ? branchBusinessProfiles[activeBranchContext.id]?.receipt?.logoDataUrl ?? ''
     : receipt.logoDataUrl
@@ -386,8 +396,8 @@ export function PrintSettingsPage() {
               {(['80', '58'] as PaperWidth[]).map((p) => (
                 <button
                   key={p}
-                  onClick={() => updateReceipt({ paperWidth: p })}
-                  className={`p-3 rounded-xl border-2 font-bold text-sm transition-all ${receipt.paperWidth === p ? 'border-brand-500/60 bg-brand-500/10 text-brand-700 dark:text-brand-300' : 'border-slate-200 dark:border-slate-700 text-slate-400'}`}
+                  onClick={() => updateReceipt({ thermalPrint: { ...thermalPrintSnapshot(receipt), paperWidth: p } })}
+                  className={`p-3 rounded-xl border-2 font-bold text-sm transition-all ${thermalReceipt.paperWidth === p ? 'border-brand-500/60 bg-brand-500/10 text-brand-700 dark:text-brand-300' : 'border-slate-200 dark:border-slate-700 text-slate-400'}`}
                 >
                   {p} مم {p === '80' ? '(الأشهر)' : '(صغير)'}
                 </button>
@@ -459,14 +469,47 @@ export function PrintSettingsPage() {
             <input value={receipt.shopName} onChange={(e) => updateReceipt({ shopName: e.target.value })} className={inputCls} />
           </Field>
 
-          <Field label="سطور الترويسة (سطر لكل معلومة)" hint="عنوان المحل، الهاتف، الرقم الضريبي…">
-            <textarea
-              value={headerText}
-              onChange={(e) => updateReceipt({ headerLines: e.target.value.split('\n') })}
-              rows={3}
-              className={`${inputCls} resize-none`}
-              placeholder={'شارع الجيش — المنصورة\nت: 0501234567'}
-            />
+          <Field label="سطور الترويسة الحرة — سطر لكل معلومة، مع إظهار/إخفاء كل سطر" hint="عنوان المحل، الهاتف، الرقم الضريبي… كل سطر له مفتاح مستقل يُطبَّق على كل القوالب">
+            <div className="space-y-1.5" data-header-line-editor>
+              {headerItems.map((item, index) => (
+                <div key={index} className="flex items-center gap-2" data-header-line-row>
+                  <input
+                    value={item.text}
+                    aria-label={`سطر الترويسة ${index + 1}`}
+                    onChange={(e) => setHeaderItems(headerItems.map((x, i) => (i === index ? { ...x, text: e.target.value } : x)))}
+                    className={inputCls}
+                    placeholder={index === 0 ? 'شارع الجيش — المنصورة' : 'ت: 0501234567'}
+                  />
+                  <label className="flex items-center gap-1 text-[11px] font-bold text-slate-600 dark:text-slate-300 whitespace-nowrap" title="إظهار هذا السطر في الترويسة">
+                    <input
+                      type="checkbox"
+                      data-header-line-visible={index}
+                      checked={item.visible}
+                      onChange={(e) => setHeaderItems(headerItems.map((x, i) => (i === index ? { ...x, visible: e.target.checked } : x)))}
+                      className="w-4 h-4 accent-brand-600"
+                    />
+                    ظاهر
+                  </label>
+                  <button
+                    type="button"
+                    aria-label={`حذف سطر الترويسة ${index + 1}`}
+                    data-header-line-remove={index}
+                    onClick={() => setHeaderItems(headerItems.filter((_, i) => i !== index))}
+                    className="p-1.5 rounded-lg text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-900/30"
+                  >
+                    <Trash2 size={14} />
+                  </button>
+                </div>
+              ))}
+              <Btn
+                type="button"
+                variant="soft"
+                data-header-line-add
+                onClick={() => setHeaderItems([...headerItems, { text: '', visible: true }])}
+              >
+                + إضافة سطر
+              </Btn>
+            </div>
           </Field>
 
           <Field label="نص التذييل">
@@ -509,10 +552,58 @@ export function PrintSettingsPage() {
           )}
         </div>
 
+        {/* خلفية الطباعة (طلب المالك 2026-12-06): خلفية · ترويسة · تذييل لكل قسم — تُضاف مرة وتُعاد من المكتبة */}
+        <div className="rounded-2xl bg-white dark:bg-card-dark border border-slate-200 dark:border-slate-800 p-5 space-y-4" data-print-background-section>
+          <PrintBackgroundHeading sub="ثلاث طبقات مستقلة لكل قسم: خلفية الصفحة · الترويسة المصوَّرة (تحلّ بيانات المنشأة) · التذييل المصوَّر — والعلامة المائية أعلاه. تُحفظ الصورة مرة في المكتبة وتُعاد في الفواتير والتقارير والخطابات." />
+          <div className="space-y-2">
+            <div className="text-[12.5px] font-extrabold text-slate-700 dark:text-slate-200">الفواتير والمستندات الكبيرة (A4 · A5)</div>
+            <PrintBackgroundEditor target="receipt" />
+          </div>
+          <div className="space-y-2 pt-2 border-t border-dashed border-slate-200 dark:border-slate-700"><div className="text-[12.5px] font-extrabold">الإيصال الحراري — ترويسة وتذييل مستقلان</div><PrintBackgroundEditor target="thermal" showLibrary={false} /></div>
+          <div className="space-y-2 pt-2 border-t border-dashed border-slate-200 dark:border-slate-700">
+            <div className="text-[12.5px] font-extrabold text-slate-700 dark:text-slate-200">التقارير وكشوف الحساب (كل الأقسام)</div>
+            <PrintBackgroundEditor target="report" showLibrary={false} />
+          </div>
+        </div>
+
         {/* عناصر الفاتورة إظهار/إخفاء */}
         <div className="rounded-2xl bg-white dark:bg-card-dark border border-slate-200 dark:border-slate-800 p-5 space-y-3">
           <div className="font-extrabold text-slate-800 dark:text-white flex items-center gap-2">
             <Eye size={17} className="text-slate-500" /> عناصر الفاتورة — تحكم كامل
+          </div>
+          {/* بيانات المنشأة المولّدة من الإعدادات العامة: مفتاح مستقل لكل بند (طلب المالك 2026-12-06) */}
+          <div className="rounded-xl border border-slate-200 dark:border-slate-700 p-3 space-y-2" data-identity-visibility>
+            <div className="text-[12.5px] font-extrabold text-slate-700 dark:text-slate-200">بنود بيانات المنشأة (من الإعدادات العامة) — إظهار/إخفاء كل بند</div>
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+              {IDENTITY_HEADER_KEYS.map((key) => (
+                <label key={key} className={toggleCls} data-identity-toggle={key}>
+                  <span className="text-[12px] font-bold text-slate-700 dark:text-slate-200">{IDENTITY_HEADER_LABELS[key]}</span>
+                  <input
+                    type="checkbox"
+                    checked={identityVisibility[key] !== false}
+                    onChange={(e) => updateReceipt({ identityLineVisibility: { ...identityVisibility, [key]: e.target.checked } })}
+                    className="w-4 h-4 accent-brand-600 shrink-0"
+                  />
+                </label>
+              ))}
+            </div>
+          </div>
+          {/* بيانات العميل: مفتاح مستقل لكل بند — يُطبَّق على عرض السعر والمستندات الرسمية، وعلى الفاتورة عند تفعيل «بيانات العميل التفصيلية» */}
+          <div className="rounded-xl border border-slate-200 dark:border-slate-700 p-3 space-y-2" data-customer-visibility>
+            <div className="text-[12.5px] font-extrabold text-slate-700 dark:text-slate-200">بنود بيانات العميل — إظهار/إخفاء كل بند</div>
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+              {CUSTOMER_FIELD_KEYS.map((key) => (
+                <label key={key} className={toggleCls} data-customer-toggle={key}>
+                  <span className="text-[12px] font-bold text-slate-700 dark:text-slate-200">{CUSTOMER_FIELD_LABELS[key]}</span>
+                  <input
+                    type="checkbox"
+                    checked={customerVisibility[key] !== false}
+                    onChange={(e) => updateReceipt({ customerFieldVisibility: { ...customerVisibility, [key]: e.target.checked } })}
+                    className="w-4 h-4 accent-brand-600 shrink-0"
+                  />
+                </label>
+              ))}
+            </div>
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
             {VISIBILITY_KEYS.map(({ key, label, scope }) => (
@@ -524,7 +615,7 @@ export function PrintSettingsPage() {
                 </span>
                 <input
                   type="checkbox"
-                  checked={key === 'showShopPhone' ? receipt.showShopPhone !== false : Boolean(receipt[key])}
+                  checked={key === 'showShopPhone' || key === 'showCompanyName' ? receipt[key] !== false : Boolean(receipt[key])}
                   onChange={(e) => updateReceipt({ [key]: e.target.checked } as Partial<ReceiptSettings>)}
                   className="w-4 h-4 accent-brand-600 shrink-0"
                 />
@@ -637,14 +728,14 @@ export function PrintSettingsPage() {
 
         <div className="rounded-2xl bg-slate-100 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 p-5">
           <div className="text-[12px] font-bold text-slate-400 mb-3 flex items-center gap-1.5">
-            <Printer size={13} /> معاينة الإيصال الحراري ({receipt.paperWidth} مم)
+            <Printer size={13} /> معاينة الإيصال الحراري ({thermalReceipt.paperWidth} مم)
           </div>
-          <div className="mx-auto overflow-hidden rounded-lg shadow-xl bg-white" style={{ width: receipt.paperWidth === '80' ? 290 : 200, height: 420 }}>
+          <div className="mx-auto overflow-hidden rounded-lg shadow-xl bg-white" style={{ width: thermalReceipt.paperWidth === '80' ? 290 : 200, height: 420 }}>
             <iframe
               title="معاينة الإيصال"
               srcDoc={thermalHtml}
               className="border-0 pointer-events-none"
-              style={{ width: receipt.paperWidth === '80' ? 290 : 200, height: 420 }}
+              style={{ width: thermalReceipt.paperWidth === '80' ? 290 : 200, height: 420 }}
             />
           </div>
         </div>

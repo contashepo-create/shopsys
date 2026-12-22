@@ -20,11 +20,11 @@ export function quantityInputs(items: readonly BoqItem[], history: readonly Quan
   return inputs
 }
 
-export function quantityDraftPreview(items: readonly BoqItem[], history: readonly QuantityHistoryExtract[], values: QuantityDraft, mode: QuantityEntryMode, acceptEstimatedPrior: boolean) {
+export function quantityDraftPreview(items: readonly BoqItem[], history: readonly QuantityHistoryExtract[], values: QuantityDraft, mode: QuantityEntryMode, acceptEstimatedPrior: boolean, tolerancePercent = 0) {
   try {
     const inputs = quantityInputs(items, history, values, mode)
     if (!inputs.length) return { inputs, computed: [], grossMinor: 0, error: '' }
-    return { inputs, ...computeQuantityExtractLines(inputs, items, history, acceptEstimatedPrior), error: '' }
+    return { inputs, ...computeQuantityExtractLines(inputs, items, history, acceptEstimatedPrior, tolerancePercent), error: '' }
   } catch (error) {
     return { inputs: [], computed: [], grossMinor: 0, error: error instanceof Error ? error.message : 'تعذر حساب حصر الكميات' }
   }

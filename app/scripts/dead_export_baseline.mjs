@@ -62,7 +62,6 @@ export const DEAD_EXPORT_BASELINE = new Map([
   ['parseScaleBarcode', 'نواة barcode — بلا مستهلك؛ مرشح للربط أو الحذف'],
   ['partyCreditTone', 'نواة money — بلا مستهلك؛ مرشح للربط أو الحذف'],
   ['paySourceAccount', 'نواة custody — بلا مستهلك؛ مرشح للربط أو الحذف'],
-  ['planProjectAdvanceCreditEntry', 'نواة projectAdvanceCreditEntry — بلا مستهلك؛ مرشح للربط أو الحذف'],
   ['planRenumbering', 'نواة concurrency — بلا مستهلك؛ مرشح للربط أو الحذف'],
   ['pushSnapshot', 'نواة security — بلا مستهلك؛ مرشح للربط أو الحذف'],
   ['quotationTotal', 'نواة contracting — بلا مستهلك؛ مرشح للربط أو الحذف'],
@@ -100,4 +99,4 @@ export const DEAD_EXPORT_BASELINE = new Map([
 ])
 
 /** العدد المسموح: لا يزيد. يُخفَّض يدوياً مع كل دفعة تنظيف. */
-export const DEAD_EXPORT_CEILING = 86
+export const DEAD_EXPORT_CEILING = 85

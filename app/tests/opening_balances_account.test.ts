@@ -15,12 +15,13 @@ vi.stubGlobal('fetch', vi.fn(() => Promise.reject(new Error('offline'))))
 const { useDataStore } = await import('../src/data/repo.ts')
 const { STANDARD_COA, accountNature } = await import('../src/core/ledger.ts')
 const { openingKey, OPENING_COVERED_SYSTEM_KEYS } = await import('../src/core/openingBalances.ts')
+const { LOCKED_CONTROL_ACCOUNTS } = await import('../src/core/accounting.ts') // AUDIT-006: حسابات المراقبة المقفلة يرفضها المستودع لحساب عام
 const { keyFingerprint } = await import('../src/core/license.ts')
 const { todayLocalIso } = await import('../src/core/time.ts')
 const { trialBalance } = await import('../src/core/financialReports.ts')
 
 /* نفس منطق تبويب «الحسابات العامة» في الواجهة: كل حساب قابل بلا مخصص وبلا 3101 */
-const pickable = (rootType: string) => STANDARD_COA.find((a) => a.rootType === rootType && a.isPostable && !(a.systemKey && OPENING_COVERED_SYSTEM_KEYS.has(a.systemKey)) && a.code !== '3101')!
+const pickable = (rootType: string) => STANDARD_COA.find((a) => a.rootType === rootType && a.isPostable && !(a.systemKey && OPENING_COVERED_SYSTEM_KEYS.has(a.systemKey)) && a.code !== '3101' && !LOCKED_CONTROL_ACCOUNTS[a.code])!
 
 const S = () => useDataStore.getState()
 const original = useDataStore.getState()
@@ -80,7 +81,7 @@ describe('الأرصدة الافتتاحية — الحساب العام (v1.0.
   it('يثبت تاريخ السريان لأول رصيد فقط ويرفض التاريخ غير التقويمي بلا أثر', () => {
     const asset = STANDARD_COA.find((account) => account.rootType === 'assets' && account.isPostable
       && !(account.systemKey && OPENING_COVERED_SYSTEM_KEYS.has(account.systemKey))
-      && account.code !== '3101' && !Object.prototype.hasOwnProperty.call(S().openingBalances, openingKey('account', account.code)))!
+      && account.code !== '3101' && !LOCKED_CONTROL_ACCOUNTS[account.code] && !Object.prototype.hasOwnProperty.call(S().openingBalances, openingKey('account', account.code)))!
     const before = S().journal.length
     expect(() => S().setOpeningBalance({ kind: 'account', refId: asset.code, amountMinor: 10_000, label: 'تاريخ غير صالح', effectiveDate: '2026-02-30' })).toThrow('تاريخ سريان')
     expect(S().journal).toHaveLength(before)

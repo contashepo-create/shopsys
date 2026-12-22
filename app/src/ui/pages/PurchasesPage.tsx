@@ -17,7 +17,7 @@ import { computeLandedCosts } from '../../core/costing.ts'
 import { purchaseWeightDiscrepancy, moistureRiskLevel } from '../../core/purchases.ts'
 import { effectiveVatPercent, normalizeBarcode } from '../../core/items.ts'
 import { parseScaleBarcodeUniversal, matchScaleItem } from '../../core/barcode.ts'
-import { resolveBusinessTax } from '../../core/taxRegistration.ts'
+import { inputTaxPolicy } from '../../core/inputTaxEligibility.ts'
 import { evaluateLicense, hasFeature } from '../../core/license.ts'
 import { invoiceEditPolicy, electronicInvoiceLockActive } from '../../core/invoiceEdit.ts'
 import { Btn, DecimalInput, Field, inputCls, Modal, useToast, EmptyState, useUnsavedChangesGuard, guardNavigation } from '../components/ui.tsx'
@@ -34,6 +34,7 @@ import { PrintTemplateModal } from '../components/PrintTemplateModal.tsx'
 import { ItemQuickPicker, PartyQuickPicker, QuickSelect } from '../components/KeyboardPickers.tsx'
 import { partyCode } from '../../core/partyCodes.ts'
 import { PurchaseExpenseManager } from '../components/PurchaseExpenseManager.tsx'
+import { PurchaseExpenseReversalsPanel } from '../components/PurchaseExpenseReversalsPanel.tsx'
 import { PartyQuickEditModal } from '../components/PartyQuickEditModal.tsx'
 import { rowOpenProps } from '../components/rowOpen.ts'
 import { openItemPricesWindow } from '../windows/windowStore.ts'
@@ -94,7 +95,7 @@ export function PurchasesPage() {
   const toast = useToast()
   const country = setup.countryCode ? getCountry(setup.countryCode) : null
   const cur = useMemo(() => country?.currency || { code: 'EGP', symbol: 'ج.م', decimals: 2 as const, name: '' }, [country])
-  const taxPolicy = useMemo(() => resolveBusinessTax(setup.taxRegistrationStatus, setup.vatPercent), [setup.taxRegistrationStatus, setup.vatPercent])
+  const taxPolicy = useMemo(() => inputTaxPolicy({ ...setup, taxNumber: einvoice.taxNumber }), [setup, einvoice.taxNumber])
   const countryVatPercent = country?.vatPercent ?? setup.vatPercent
   const effectiveCountryVatPercent = taxPolicy.effectivePercent === 0 ? 0 : countryVatPercent
   const mainWarehouseId = warehouses.find((w) => w.isMain)?.id ?? warehouses[0]?.id ?? null
@@ -1098,7 +1099,8 @@ export function PurchasesPage() {
                 ))}
               </tbody>
             </table>
-            {viewing.expenses.length > 0 && <p role="note" className="text-xs text-amber-700 dark:text-amber-400">المصاريف تبقى مسجلة؛ لا يثبت تعديل الفاتورة أو مرتجع البضاعة إلغاءها أو استردادها. تغيير مصروف يحتاج تسوية مستقلة ومراجعة مستنداته.</p>}
+            {viewing.expenses.length > 0 && <p role="note" className="text-xs text-amber-700 dark:text-amber-400">المصاريف تبقى مسجلة؛ لا يثبت تعديل الفاتورة أو مرتجع البضاعة إلغاءها أو استردادها. تغيير مصروف يحتاج تسوية مستقلة بمرجع مستند — تُسجَّل لكل مصروف وحده أسفل الفاتورة دون المساس بالفاتورة أو المصروفات الأخرى.</p>}
+            {viewing.expenses.length > 0 && <PurchaseExpenseReversalsPanel purchase={viewing} busy={expenseBusy || cancelExpenseId != null} />}
             {viewing.expenses.length > 0 && (
               <div className="flex flex-wrap gap-1.5">
                 {viewing.expenses.map((e, i) => (

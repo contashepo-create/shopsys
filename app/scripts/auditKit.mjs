@@ -40,6 +40,7 @@ const url = (rel) => new URL(rel, import.meta.url).href
 const { useAppStore } = await import(url('../src/stores/app.store.ts'))
 const { STANDARD_COA } = await import(url('../src/core/ledger.ts'))
 const { treasuryAccounts } = await import(url('../src/core/treasury.ts'))
+const { todayLocalIso } = await import(url('../src/core/time.ts'))
 const { ACTIVITY_TEMPLATES, ALL_MODULES, effectiveModules } = await import(url('../src/core/activities.ts'))
 
 export { STANDARD_COA, ACTIVITY_TEMPLATES, ALL_MODULES, effectiveModules, useAppStore }
@@ -139,6 +140,43 @@ const ROOT_OF = (code) => String(code)[0]
  * يفحص الثوابت العشرة على حالة المتجر.
  * @returns {{errors: string[], warnings: string[], stats: object}}
  */
+/** ترتيب الإنشاء: زمنياً بـ`createdAt` (رقمياً — الصيغتان `Z` و`+00:00` تختلطان في الدفتر) ثم بالرقم عند التعادل. */
+function createdBefore(a, b) {
+  const ta = Date.parse(a.createdAt ?? ''), tb = Date.parse(b.createdAt ?? '')
+  if (Number.isNaN(ta) || Number.isNaN(tb)) return a.id < b.id
+  return ta !== tb ? ta < tb : a.id < b.id
+}
+
+/** قيود آلية الإقفال نفسها: قيد الإقفال، وعكسُه (إعادة الفتح)، وعكسُ ذلك العكس — لا تُحاسب أثراً رجعياً. */
+export function closingMechanismIds(journal) {
+  const ids = new Set(journal.filter((e) => e.sourceType === 'year_closing').map((e) => e.id))
+  for (const e of [...journal].sort((x, y) => x.id - y.id)) if (e.reversesEntryId != null && ids.has(e.reversesEntryId)) ids.add(e.id)
+  return ids
+}
+
+/**
+ * لكل سنة مالية لها قيد إقفال: «كانت مقفلة لحظة إنشاء القيد؟» — عدد إقفالات السنة قبل إنشائه أكبر من عدد
+ * مرات إعادة فتحها قبله. (كان الفحص يقارن بـ`createdAt` أول قيد إقفال فقط، فيُعلّم عكسَ الإقفال القانوني
+ * عند إعادة الفتح خطأً، ولو قارن بالأخير لفاتح سندٍ رُحِّل بين الإقفال وإعادة الفتح.)
+ */
+export function closureTimelines(journal, years) {
+  const out = []
+  for (const year of years) {
+    const inYear = (e) => e.date >= year.startDate && e.date <= year.endDate
+    const closes = journal.filter((e) => e.sourceType === 'year_closing' && inYear(e))
+    if (!closes.length) continue
+    const closeIds = new Set(closes.map((e) => e.id))
+    const reopens = journal.filter((e) => e.reversesEntryId != null && closeIds.has(e.reversesEntryId))
+    const mechanism = closingMechanismIds(journal)
+    out.push({
+      year,
+      wasClosedWhen: (e) => !mechanism.has(e.id)
+        && closes.filter((c) => createdBefore(c, e)).length > reopens.filter((r) => createdBefore(r, e)).length,
+    })
+  }
+  return out
+}
+
 export function checkInvariants(caseOrState, opts = {}) {
   const state = typeof caseOrState?.st === 'function' ? caseOrState.st() : caseOrState
   const errors = []
@@ -183,21 +221,19 @@ export function checkInvariants(caseOrState, opts = {}) {
 
   // ——— ث3: لا قيد يتيم (مصدر + سنة مفتوحة) ———
   const years = useAppStore.getState().fiscalYears ?? []
+  const closures = closureTimelines(journal, years)
   for (const e of journal) {
     if (!e.sourceType) errors.push(`ث3 قيد #${e.entryNumber} بلا sourceType`)
     if (e.sourceId == null) warnings.push(`ث3 قيد #${e.entryNumber} (${e.sourceType}) بلا sourceId`)
     if (!e.date || !/^\d{4}-\d{2}-\d{2}$/.test(e.date)) errors.push(`ث3 قيد #${e.entryNumber} بتاريخ غير صالح (${e.date})`)
-    else if (years.length) {
+    // البند 7 — بيانات تاريخية: قيد بتاريخ مستقبلي (من طريقات قبل حارس تاريخ السريان الافتتاحي أو من فساد)
+    // لا يُعدَّل ولا يُخمَّن؛ يُعلَّم للمراجعة فقط، لأن التقارير (date <= to) لا تراه فيبدو الدفتر ناقصاً.
+    else if (e.date > todayLocalIso()) warnings.push(`ث3 قيد #${e.entryNumber} (${e.sourceType}) بتاريخ مستقبلي ${e.date} — لا تراه التقارير حتى يحين؛ راجعه`)
+    else if (closures.length) {
       // القيود التاريخية داخل السنة المقفلة مشروعة — هي التي أُقفلت.
-      // المخالفة الحقيقية: قيد أُنشئ بعد لحظة الإقفال وحمل تاريخاً داخل السنة المقفلة (ترحيل بأثر رجعي).
-      const closed = years.find((y) => y.status === 'closed' && e.date >= y.startDate && e.date <= y.endDate)
-      if (closed) {
-        const closingEntry = journal.find((x) => x.sourceType === 'year_closing' && x.date >= closed.startDate && x.date <= closed.endDate)
-        const closedAt = closingEntry?.createdAt ?? null
-        if (closedAt && e.sourceType !== 'year_closing' && (e.createdAt ?? '') > closedAt) {
-          errors.push(`ث3 قيد #${e.entryNumber} (${e.sourceType}) رُحِّل بأثر رجعي داخل سنة مقفلة «${closed.nameAr}»`)
-        }
-      }
+      // المخالفة الحقيقية: قيد أُنشئ في لحظة كانت السنة فيها مقفلة وحمل تاريخاً داخلها (ترحيل بأثر رجعي).
+      const closed = closures.find(({ year, wasClosedWhen }) => e.date >= year.startDate && e.date <= year.endDate && wasClosedWhen(e))
+      if (closed) errors.push(`ث3 قيد #${e.entryNumber} (${e.sourceType}) رُحِّل بأثر رجعي داخل سنة مقفلة «${closed.year.nameAr}»`)
     }
     if (!e.createdBy) warnings.push(`ث3 قيد #${e.entryNumber} بلا منشئ (createdBy)`)
   }
@@ -206,7 +242,9 @@ export function checkInvariants(caseOrState, opts = {}) {
   const numbers = journal.map((e) => e.entryNumber)
   const uniq = new Set(numbers)
   if (uniq.size !== numbers.length) errors.push(`ث4 أرقام قيود مكررة (${numbers.length - uniq.size} تكرار)`)
-  const sorted = [...numbers].sort((a, b) => a - b)
+  // 1.0.80: أرقام القيود المحذوفة بتصفير فرع موثَّقة في سجل التصفير ⇒ فجوتها مشروعة (لا يُعاد الترقيم)
+  const wipedNumbers = new Set((state.branchWipeRecords ?? []).flatMap((r) => r.deletedEntryNumbers ?? []))
+  const sorted = [...new Set([...numbers, ...wipedNumbers])].sort((a, b) => a - b)
   for (let i = 0; i < sorted.length; i++) {
     if (sorted[i] !== i + 1) { errors.push(`ث4 فجوة في ترقيم القيود عند الرقم ${i + 1} (وجد ${sorted[i]})`); break }
   }
@@ -272,8 +310,16 @@ export function checkInvariants(caseOrState, opts = {}) {
   }
   if (typeof state.getSupplierBalance === 'function') {
     const sumSuppliers = (state.suppliers ?? []).reduce((s, v) => s + state.getSupplierBalance(v.id), 0)
+    // مقاولو الباطن **بلا ربط بمورد** (الافتراضي في الواجهة «بلا ربط»): دفترُهم المساعد بطاقة العقد نفسها
+    // (شهادات صافية 2101 دائن − دفعات 2101 مدين) لا كشف مورد — فتُضاف إلى جانب الكشوف، وإلا انكسر ث7
+    // بقدر مستحقاتهم. المربوطون بمورد يدخلون ضمن كشفه (getSupplierStatementRows) فلا يُعدّون هنا.
+    const unlinkedSubcontractors = (state.subContracts ?? [])
+      .filter((sc) => sc.supplierId == null)
+      .reduce((sum, sc) => sum
+        + (state.subCertificates ?? []).filter((cert) => cert.contractId === sc.id).reduce((a, cert) => a + cert.netMinor, 0)
+        - (state.subPayments ?? []).filter((pay) => pay.contractId === sc.id && pay.kind === 'payment').reduce((a, pay) => a + pay.amountMinor, 0), 0)
     const book2101 = -balanceOf(journal, '2101')
-    if (sumSuppliers !== book2101) errors.push(`ث7 الموردون: دفتر 2101 = ${book2101} بينما مجموع كشوف الموردين = ${sumSuppliers}`)
+    if (sumSuppliers + unlinkedSubcontractors !== book2101) errors.push(`ث7 الموردون: دفتر 2101 = ${book2101} بينما مجموع كشوف الموردين ${sumSuppliers} + مقاولو الباطن بلا ربط ${unlinkedSubcontractors}`)
   }
 
   // ——— ث8: النقدية ———

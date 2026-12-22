@@ -8,6 +8,8 @@
 import type { CurrencyConfig } from '../../core/money.ts'
 import { formatMinor } from '../../core/money.ts'
 import type { TicketTotals, TicketServiceInput } from '../../core/maintenance.ts'
+import { currentPrintBackground, printBackgroundFragments } from '../../core/printBackgroundHtml.ts'
+import type { PrintBackgroundLayer } from '../../core/receipt.ts'
 
 export interface TicketPrintModel {
   shopName: string
@@ -84,15 +86,18 @@ export function renderTicketReceiptHtml(m: TicketPrintModel, cur: CurrencyConfig
 }
 
 /** فاتورة تسليم الصيانة للعميل — التكلفة والربح لا يُطبعان أبداً */
-export function renderTicketInvoiceHtml(m: TicketInvoicePrintModel, cur: CurrencyConfig): string {
+export function renderTicketInvoiceHtml(m: TicketInvoicePrintModel, cur: CurrencyConfig, print?: PrintBackgroundLayer): string {
+  const pb = printBackgroundFragments(print ?? currentPrintBackground())
   const money = (n: number) => formatMinor(n, cur)
   const lines: string[] = []
   if (m.laborMinor > 0) lines.push(`<tr><td>أجرة الصيانة والفحص</td><td style="text-align:center">1</td><td>${money(m.laborMinor)}</td><td>${money(m.laborMinor)}</td></tr>`)
   for (const sv of m.services) lines.push(`<tr><td>${esc(sv.nameAr)} <span style="color:#94a3b8;font-size:10px">(خدمة)</span></td><td style="text-align:center">${sv.qty}</td><td>${money(sv.unitPriceMinor)}</td><td>${money(Math.round(sv.unitPriceMinor * sv.qty))}</td></tr>`)
   for (const p of m.parts) lines.push(`<tr><td>${esc(p.nameAr)} <span style="color:#94a3b8;font-size:10px">(قطعة غيار)</span></td><td style="text-align:center">${p.qty}</td><td>${money(p.unitPriceMinor)}</td><td>${money(Math.round(p.unitPriceMinor * p.qty))}</td></tr>`)
-  return `<!DOCTYPE html><html dir="rtl" lang="ar"><head><meta charset="utf-8"><title>${esc(m.ticketNumber)}</title><style>${baseCss}</style></head><body>
+  /* بيانات المنشأة (الاسم/السطور) — تُخفى مع الترويسة المصوَّرة ما لم يعكس المالك الإخفاء */
+  const identity = pb.identityHidden ? '<div></div>' : `<div><div class="shop">${esc(m.shopName)}</div>${m.headerLines.map((l) => `<div class="sub">${esc(l)}</div>`).join('')}</div>`
+  return `<!DOCTYPE html><html dir="rtl" lang="ar"><head><meta charset="utf-8"><title>${esc(m.ticketNumber)}</title><style>${baseCss}</style></head><body>${pb.pageBackground}${pb.headerImage}
   <div class="head">
-    <div><div class="shop">${esc(m.shopName)}</div>${m.headerLines.map((l) => `<div class="sub">${esc(l)}</div>`).join('')}</div>
+    ${identity}
     <div class="doc-title"><h1>فاتورة صيانة</h1><div class="num">${esc(m.ticketNumber)}</div><div class="num">${esc(m.date.slice(0, 10))}</div></div>
   </div>
   <div class="box">
@@ -113,5 +118,6 @@ export function renderTicketInvoiceHtml(m: TicketInvoicePrintModel, cur: Currenc
   </div>
   <div class="sig"><div>استلمت الجهاز بحالة سليمة — توقيع العميل</div><div>الفني المسؤول</div><div>ختم المتجر</div></div>
   <div class="foot">شكراً لثقتكم — نظام تَحَكَّم TAHAKAM ERP</div>
+    ${pb.footerImage}
   </body></html>`
 }

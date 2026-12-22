@@ -13,7 +13,7 @@ beforeEach(() => {
   S().addCustomer({ ...EMPTY_EXTENDED, nameAr: 'عميل', phone: '', creditLimitMinor: 0, notes: '' })
 })
 afterEach(() => { cleanup(); useRawDataStore.setState(initial); useAppStore.setState(app); vi.useRealTimers() })
-it('لا ينفذ قبل اختيار صفر للمقدمة ويمنع تجاوز المتبقي القابل للتسوية', () => {
+it('يقترح المقدمة المعادة قابلًا للتعديل ضمن الحدود، ويرفض خارجها، ويمنع تجاوز المتبقي القابل للتسوية (د2)', () => {
   const p = S().addProject({ nameAr: 'مشروع', clientId: S().customers[0].id, clientName: 'عميل', contractValueMinor: 10000, retentionPercent: 10, startDate: '2025-01-01', notes: '' })
   const item = S().addBoqItem({ projectId: p.id, code: '1', descriptionAr: 'عمل', unit: 'م', qty: 100, unitPriceMinor: 100 })
   S().receiveClientAdvance({ projectId: p.id, amountMinor: 3000, treasury: '1101' })
@@ -24,11 +24,20 @@ it('لا ينفذ قبل اختيار صفر للمقدمة ويمنع تجاو�
   fireEvent.change(screen.getByLabelText('سبب الإشعار'), { target: { value: 'رفض أعمال' } })
   fireEvent.click(screen.getByText('على حساب العميل'))
   const button = screen.getByRole('button', { name: /تنفيذ إشعار الكميات/ }) as HTMLButtonElement
+  const restored = screen.getByLabelText('المقدمة المعادة') as HTMLInputElement
+  // الاقتراح المحسوب: 4200 × 2000 / 10500 = 800 (ضمن الحدود 0–2000) — قابل للتعديل
+  expect(restored.value).toBe('800')
+  expect(document.querySelector('[data-project-refund-restored]')!.textContent).toContain('3400')
+  expect(button.disabled).toBe(false)
+  fireEvent.change(restored, { target: { value: '2001' } })
+  expect(screen.getByRole('alert').textContent).toContain('بين')
   expect(button.disabled).toBe(true)
-  fireEvent.click(screen.getByRole('checkbox', { name: /أختار صفرًا للمقدمة المعادة/ }))
+  fireEvent.change(restored, { target: { value: '1500' } })
   expect(button.disabled).toBe(false)
   fireEvent.click(button)
-  expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({ amountMinor: 4200, restoredAdvanceMinor: 0, mode: 'customer_credit', quantities: [{ boqItemId: item.id, qty: 40 }] }))
+  expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({ amountMinor: 4200, restoredAdvanceMinor: 1500, mode: 'customer_credit', quantities: [{ boqItemId: item.id, qty: 40 }] }))
+  fireEvent.change(restored, { target: { value: '0' } })
+  expect(button.disabled).toBe(false)
   fireEvent.change(screen.getByLabelText('كمية الرد 1'), { target: { value: '90' } })
   expect(screen.getByRole('alert').textContent).toContain('لا يغطي المقدمة')
   expect(button.disabled).toBe(true)

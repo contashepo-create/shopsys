@@ -133,6 +133,7 @@ export function LaundryPage() {
   const printTicket = (o: LaundryOrder) => {
     const esc = (x: string) => x.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
     printHtml(renderReportShell({
+      settingsId: 'laundry-receipt',
       title: `إيصال استلام غسيل ${o.orderNumber}`,
       subtitle: `${o.customerName}${o.phone ? ` — ${o.phone}` : ''} · استُلم ${o.receivedAt.slice(0, 10)}${o.promisedAt ? ` · التسليم ${o.promisedAt}` : ''}${o.rackNumber ? ` · 📍 رف ${o.rackNumber}` : ''}`,
       companyName: setup.shopName || 'المغسلة',

@@ -13,7 +13,9 @@ import { validLetterBackground, type LetterBackground, type LetterBackgroundSour
 export const LETTER_BACKGROUNDS: Record<Exclude<LetterBackgroundSource, 'custom'>, string> = {
   none: 'بلا خلفية', formal: 'إطار رسمي', corporate: 'شرائط مؤسسية', heritage: 'زخرفة تراثية', minimal: 'هادئة بسيطة', geometry: 'زخرفة هندسية', navy: 'كحلي إداري', ribbon: 'شريط مميز', arch: 'قوس رصين', diagonal: 'أعمال معاصر', laurel: 'إكليل راقٍ',
 }
-const images: Record<Exclude<LetterBackgroundSource, 'none' | 'custom'>, string> = { formal, corporate, heritage, minimal, geometry, navy, ribbon, arch, diagonal, laurel }
+/** صور الخلفيات المسبقة (data URL مضمّن) — تُشاركها خلفيات طباعة التقارير الجاهزة (printBackgroundPresets.ts) */
+export const LETTER_BACKGROUND_IMAGES: Record<Exclude<LetterBackgroundSource, 'none' | 'custom'>, string> = { formal, corporate, heritage, minimal, geometry, navy, ribbon, arch, diagonal, laurel }
+const images = LETTER_BACKGROUND_IMAGES
 export function letterBackgroundUrl(background?: LetterBackground): string {
   if (!background || !validLetterBackground(background) || background.source === 'none') return ''
   return background.source === 'custom' ? background.data! : images[background.source]

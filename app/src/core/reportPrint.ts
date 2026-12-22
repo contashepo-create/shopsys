@@ -5,7 +5,12 @@
  * نواة خالصة بلا واجهات — الواجهة في PrintSettingsPage.
  */
 
+import { resolvePrintBackground } from './receipt.ts'
+
 export interface ReportPrintSettings {
+  /** تفضيلات تقارير الغلاف الموحد، بحسب اسم التقرير وضمن فرعه. */
+  reportOverrides?: Record<string, ReportPrintOverride>
+
   /** حجم الورق للتقارير */
   paper: 'A4' | 'A5' | 'letter'
   /** الاتجاه */
@@ -45,6 +50,47 @@ export interface ReportPrintSettings {
   headerStyle: 'line' | 'band'
   /** تظليل الصفوف بالتناوب (zebra) لقراءة أسهل */
   zebra: boolean
+  /* ─── خلفية الطباعة (طلب المالك 2026-12-06) — نفس طبقات الفاتورة: خلفية · ترويسة مصوَّرة · تذييل مصوَّر ─── */
+  /** صورة خلفية الصفحة (Data URL) — '' = بلا */
+  backgroundDataUrl: string
+  backgroundOpacity: number // 5–100٪
+  /** صورة ترويسة أعلى التقرير تحلّ اسم المنشأة وسطورها وشعارها */
+  headerImageDataUrl: string
+  headerImageHeightMm: number // 15–90
+  headerImageHidesIdentity: boolean
+  footerImageDataUrl: string
+  footerImageHeightMm: number // 8–60
+  footerImageHidesFooterText: boolean
+}
+
+/** لا تشمل بيانات الهوية أو الصور الكبيرة حتى لا تتكرر أو تتسرب عبر الفروع. */
+export type ReportPrintOverride = Pick<ReportPrintSettings, 'paper' | 'orientation' | 'accentColor' | 'showLogo' | 'showCompanyName' | 'footerText' | 'baseFontPt' | 'showPrintedAt' | 'showPrintedBy' | 'showSignatures' | 'watermarkEnabled' | 'watermarkText' | 'watermarkOpacity' | 'watermarkSizePt' | 'watermarkRotation' | 'watermarkColor' | 'logoHeightMm' | 'logoPosition' | 'headerStyle' | 'zebra'>
+
+export function reportSettingsKey(title: string): string { return `report:${title.trim().slice(0, 240)}` }
+export function resolveIndividualReportSettings(settings: ReportPrintSettings, key: string): ReportPrintSettings {
+  const all = settings.reportOverrides
+  const item = all && Object.prototype.hasOwnProperty.call(all, key) ? all[key] : undefined
+  if (!item || typeof item !== 'object') return settings
+  // اختيار صريح للحقول فقط؛ لا نسخ لهوية أو صور أو مفاتيح مخفية من النسخ المستعادة.
+  return { ...settings, paper: item.paper ?? settings.paper, orientation: item.orientation ?? settings.orientation,
+    accentColor: item.accentColor ?? settings.accentColor, showLogo: item.showLogo ?? settings.showLogo,
+    showCompanyName: item.showCompanyName ?? settings.showCompanyName, footerText: item.footerText ?? settings.footerText,
+    baseFontPt: item.baseFontPt ?? settings.baseFontPt, showPrintedAt: item.showPrintedAt ?? settings.showPrintedAt,
+    showPrintedBy: item.showPrintedBy ?? settings.showPrintedBy, showSignatures: item.showSignatures ?? settings.showSignatures,
+    watermarkEnabled: item.watermarkEnabled ?? settings.watermarkEnabled, watermarkText: item.watermarkText ?? settings.watermarkText,
+    watermarkOpacity: item.watermarkOpacity ?? settings.watermarkOpacity, watermarkSizePt: item.watermarkSizePt ?? settings.watermarkSizePt,
+    watermarkRotation: item.watermarkRotation ?? settings.watermarkRotation, watermarkColor: item.watermarkColor ?? settings.watermarkColor,
+    logoHeightMm: item.logoHeightMm ?? settings.logoHeightMm, logoPosition: item.logoPosition ?? settings.logoPosition,
+    headerStyle: item.headerStyle ?? settings.headerStyle, zebra: item.zebra ?? settings.zebra }
+}
+
+export function reportSettingsSnapshot(s: ReportPrintSettings): ReportPrintOverride {
+  return { paper: s.paper, orientation: s.orientation, accentColor: s.accentColor, showLogo: s.showLogo,
+    showCompanyName: s.showCompanyName, footerText: s.footerText, baseFontPt: s.baseFontPt,
+    showPrintedAt: s.showPrintedAt, showPrintedBy: s.showPrintedBy, showSignatures: s.showSignatures,
+    watermarkEnabled: s.watermarkEnabled, watermarkText: s.watermarkText, watermarkOpacity: s.watermarkOpacity,
+    watermarkSizePt: s.watermarkSizePt, watermarkRotation: s.watermarkRotation, watermarkColor: s.watermarkColor,
+    logoHeightMm: s.logoHeightMm, logoPosition: s.logoPosition, headerStyle: s.headerStyle, zebra: s.zebra }
 }
 
 export const DEFAULT_REPORT_PRINT: ReportPrintSettings = {
@@ -69,6 +115,14 @@ export const DEFAULT_REPORT_PRINT: ReportPrintSettings = {
   logoPosition: 'end',
   headerStyle: 'band',
   zebra: true,
+  backgroundDataUrl: '',
+  backgroundOpacity: 100,
+  headerImageDataUrl: '',
+  headerImageHeightMm: 40,
+  headerImageHidesIdentity: true,
+  footerImageDataUrl: '',
+  footerImageHeightMm: 25,
+  footerImageHidesFooterText: true,
 }
 
 /* مهرّب **النصوص**: يحفظ علامات التنصيص مقروءة في التقرير المطبوع (قرار
@@ -153,6 +207,8 @@ export function htmlTableHtml(args: {
  * عنوان احترافي + ترويسة منشأة اختيارية + جسم HTML + تذييل — حسب الإعدادات.
  */
 export interface RenderReportShellArgs {
+  /** معرف ثابت لنوع التقرير حين يحتوي العنوان على بيانات متغيرة. */
+  settingsId?: string
   title: string // «ميزان المراجعة»، «دفتر اليومية العامة»، «سجل طبي»…
   subtitle: string // الفترة أو وصف الفلاتر
   companyName: string
@@ -185,7 +241,13 @@ export function freshReportPrintSettings(): ReportPrintSettings | null {
 /** احتفظ بوسائط التقرير المفتوح، فلا يؤدي توليد تقارير أخرى إلى طردها من المعاينة. */
 export function captureReportShellRebuilder(html: string): ((settings: ReportPrintSettings) => string) | null {
   const args = shellArgsCache.get(html)
-  return args ? (settings) => buildReportShellHtml({ ...args, settings }) : null
+  return args ? (settings) => buildReportShellHtml({ ...args, settings: resolveIndividualReportSettings(settings, reportSettingsKey(args.settingsId ?? args.title)) }) : null
+}
+
+/** مفتاح التقرير المحفوظ مع غلافه؛ لا يُستخلص من HTML غير الموثوق. */
+export function captureReportShellKey(html: string): string | null {
+  const args = shellArgsCache.get(html)
+  return args ? reportSettingsKey(args.settingsId ?? args.title) : null
 }
 
 /** إعادة بناء غلاف تقرير سابق بإعدادات جديدة — null إن لم يكن مسجّلاً. */
@@ -195,11 +257,11 @@ export function rebuildReportShellHtml(html: string, settings: ReportPrintSettin
   /* نبني مباشرة بلا تسجيل الناتج: لو سجّلناه لامتلأت الذاكرة المحدودة بنسخ
      متتالية من نفس التقرير ولأُزيحت النسخة الأصلية التي يستخدمها مفتاح rebuild،
      فتتوقف المعاينة عن التحديث بعد بضعة تغييرات. */
-  return buildReportShellHtml({ ...args, settings })
+  return buildReportShellHtml({ ...args, settings: resolveIndividualReportSettings(settings, reportSettingsKey(args.settingsId ?? args.title)) })
 }
 
 export function renderReportShell(args: RenderReportShellArgs): string {
-  const html = buildReportShellHtml(args)
+  const html = buildReportShellHtml({ ...args, settings: resolveIndividualReportSettings(args.settings, reportSettingsKey(args.settingsId ?? args.title)) })
   const { settings: _settings, ...rest } = args
   void _settings
   shellArgsCache.set(html, rest)
@@ -221,7 +283,20 @@ function buildReportShellHtml(args: RenderReportShellArgs): string {
   const wmColor = safeHexColor(s.watermarkColor, '#64748b')
   const fontPt = clampNum(s.baseFontPt, 9, 14, 12)
   const logoH = clampNum(s.logoHeightMm, 10, 40, 18)
-  const logoSrc = s.showLogo ? safeLogoUrl(args.logoDataUrl) : ''
+  // خلفية الطباعة (طلب المالك 2026-12-06): خلفية · ترويسة مصوَّرة · تذييل مصوَّر — كل صورة data فقط
+  const background = resolvePrintBackground(s)
+  const pageBackground = background.backgroundDataUrl
+    ? `<div aria-hidden="true" style="position:fixed;inset:0;z-index:-1;pointer-events:none;opacity:${background.backgroundOpacity / 100}"><img src="${escAttr(background.backgroundDataUrl)}" alt="" style="width:100%;height:100%;object-fit:cover" /></div>`
+    : ''
+  const headerImage = background.headerImageDataUrl
+    ? `<div style="text-align:center;margin:0 0 8px"><img src="${escAttr(background.headerImageDataUrl)}" alt="" style="max-height:${background.headerImageHeightMm}mm;max-width:100%;object-fit:contain" /></div>`
+    : ''
+  const footerImage = background.footerImageDataUrl
+    ? `<div style="text-align:center;margin-top:14px"><img src="${escAttr(background.footerImageDataUrl)}" alt="" style="max-height:${background.footerImageHeightMm}mm;max-width:100%;object-fit:contain" /></div>`
+    : ''
+  // الترويسة المصوَّرة تحمل بيانات المنشأة فتُخفى الترويسة النصية (الاسم/الشعار/السطور) ما لم يُعطَّل ذلك
+  const identityHidden = background.headerImageHidesIdentity
+  const logoSrc = s.showLogo && !identityHidden ? safeLogoUrl(args.logoDataUrl) : ''
   const logo = logoSrc
     ? `<img src="${escAttr(logoSrc)}" alt="" style="max-height:${logoH}mm;max-width:${logoH * 2.6}mm;object-fit:contain" />`
     : ''
@@ -264,8 +339,10 @@ function buildReportShellHtml(args: RenderReportShellArgs): string {
     footer{margin-top:22px;font-size:${Math.max(8, fontPt - 3)}px;color:#94a3b8;text-align:center;border-top:1px dashed #cbd5e1;padding-top:6px}
   </style></head><body>
     ${wm}
+    ${pageBackground}
     <div class="rp-body">
-    ${s.showCompanyName || logo || s.headerLine || extraHeaderLines.length ? `<div class="rp-head" style="${logoCentered ? 'flex-direction:column;text-align:center' : ''}">
+    ${headerImage}
+    ${!identityHidden && (s.showCompanyName || logo || s.headerLine || extraHeaderLines.length) ? `<div class="rp-head" style="${logoCentered ? 'flex-direction:column;text-align:center' : ''}">
       ${logoAtStart ? logo : ''}
       <div>
         ${s.showCompanyName ? `<div class="rp-co">${esc(args.companyName)}</div>` : ''}
@@ -282,7 +359,8 @@ function buildReportShellHtml(args: RenderReportShellArgs): string {
       <div style="flex:1"><div style="border-top:1.5px solid #334155;padding-top:5px;margin-top:26px">مراجعة</div></div>
       <div style="flex:1"><div style="border-top:1.5px solid #334155;padding-top:5px;margin-top:26px">اعتماد</div></div>
     </div>` : ''}
-    <footer>${footerPrefix}${meta.join(' · ')}${footerJoin}تَحَكَّم TAHAKAM ERP</footer>
+    ${background.footerImageHidesFooterText ? '' : `<footer>${footerPrefix}${meta.join(' · ')}${footerJoin}تَحَكَّم TAHAKAM ERP</footer>`}
+    ${footerImage}
     </div>
   </body></html>`
 }

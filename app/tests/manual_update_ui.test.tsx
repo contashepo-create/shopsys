@@ -129,7 +129,7 @@ describe('الفحص التلقائي والتحديث الصامت بقيا ك�
   it('التثبيت الصامت عند الإغلاق قائم بترتيب الحُرّاس', () => {
     expect(main).toContain('await installSilentUpdate(')
     expect(main).toContain('flush: flushRenderer')
-    expect(main).toContain('backupBeforeUpdate(downloadedUpdateVersion!)')
+    expect(main).toContain('backupBeforeUpdate(downloadedUpdateVersion!, signal)')
     const order = ['await deps.flush()', 'await deps.protect()', 'await deps.backup()', 'deps.close()', 'await deps.install()', 'deps.exit()']
       .map((step) => lifecycle.indexOf(step))
     expect(order.every((position, index) => position >= 0 && (index === 0 || position > order[index - 1]))).toBe(true)
