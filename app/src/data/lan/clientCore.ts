@@ -81,6 +81,9 @@ export class LanClientCore {
       case 'welcome':
         this.hostName = msg.hostName
         this.applySnapshot(msg.snapshot)
+        // رمز الجهاز يعيد الاتصال فقط؛ المضيف يطلب مصادقة المستخدم من جديد.
+        // لا نترك شاشة العميل على جلسة قديمة ستُرفض عملياتها بعد العودة.
+        this.options.store.setState({ currentUserId: null, loggedOut: true }, false)
         this.remoteize()
         this.setStatus('connected', { hostName: msg.hostName })
         this.options.onReady?.(msg.hostName)

@@ -228,11 +228,16 @@ await sleep(150)
   assert.ok(ms <= 3000, `المزامنة بعد العودة ${ms}ms`)
   assert.deepEqual(c3.store.getState().sales, hostStore.getState().sales, 'لقطته تطابق الواقع بعد العودة')
   R.ok(`العودة بالتوكن (بلا رمز اقتران): لقطة كاملة ثم مزامنة خلال ${ms}ms`)
-  /* الكتابة تعمل بعد العودة */
+  /* رمز الجهاز لا يستعيد صلاحية المستخدم؛ يجب الدخول قبل أي كتابة. */
+  assert.equal(c3.store.getState().loggedOut, true, 'العميل يطلب تسجيل الدخول بعد إعادة الاتصال')
+  await assert.rejects(() => c3.core.call('postSale', saleOf('مكرونة 400جم', 4)), /سجّل الدخول/)
+  await c3.core.call('login', [c3u.id, '101010'])
+  assert.equal(c3.store.getState().loggedOut, false)
+  /* الكتابة تعمل بعد إعادة دخول المستخدم */
   const afterOutage = await c3.core.call('postSale', saleOf('مكرونة 400جم', 4))
   assert.ok(afterOutage, 'كتابة بعد العودة')
   await sleep(150)
-  R.ok('الكتابة عادت للعمل بعد استعادة الاتصال')
+  R.ok('الكتابة عادت بعد إعادة تسجيل دخول المستخدم، لا برمز الجهاز وحده')
 }
 
 /* ═══ 8) المساء: إقفال الوردية وقراءة ملخص اليوم ═══ */
