@@ -333,6 +333,66 @@ describe('التحديث اللحظي في النوافذ المستقلة', () 
     }
   })
 
+  it('يرفض تحضير الاستعادة حتى ينتهي تطبيق لقطة النافذة الأخرى', async () => {
+    const { database } = fakeDatabase()
+    const storage = new DesktopStateStorage(database, null), other = new DesktopStateStorage(database, null)
+    let finish!: () => void
+    let started = false
+    const applying = new Promise<void>(resolve => { finish = resolve })
+    registerExternalSnapshotApplier(name => { if (name === 'apply-pending-test') { started = true; return applying } })
+    await storage.getItem('apply-pending-test')
+    await other.setItem('apply-pending-test', '{"state":{"value":1}}')
+    storage.handleExternalChange('apply-pending-test')
+    await vi.waitFor(() => expect(started).toBe(true))
+    await expect(storage.prepareRestoreRevision('apply-pending-test')).rejects.toThrow('لم يكتمل تطبيق تحديث')
+    finish()
+    await vi.waitFor(async () => expect(await storage.prepareRestoreRevision('apply-pending-test')).toBe(1))
+  })
+
+  it('يرفض تحضير الاستعادة بعد فشل مطبّق التحديث الخارجي', async () => {
+    const { database } = fakeDatabase()
+    const storage = new DesktopStateStorage(database, null), other = new DesktopStateStorage(database, null)
+    let started = false
+    registerExternalSnapshotApplier(name => { if (name === 'apply-failed-test') { started = true; return Promise.reject(new Error('apply failed')) } })
+    await storage.getItem('apply-failed-test')
+    await other.setItem('apply-failed-test', '{"state":{"value":1}}')
+    storage.handleExternalChange('apply-failed-test')
+    await vi.waitFor(() => expect(started).toBe(true))
+    await expect(storage.prepareRestoreRevision('apply-failed-test')).rejects.toThrow('تعذّر تطبيقه')
+  })
+
+  it('فشل قراءة التحديث الخارجي يمنع الاستعادة حتى لو نجحت قراءة لاحقة', async () => {
+    const { database } = fakeDatabase()
+    const storage = new DesktopStateStorage(database, null), other = new DesktopStateStorage(database, null)
+    await storage.getItem('apply-read-failed-test')
+    await other.setItem('apply-read-failed-test', '{"state":{"value":1}}')
+    const originalRead = database.getSnapshot
+    database.getSnapshot = vi.fn().mockRejectedValue(new Error('read failed'))
+    storage.handleExternalChange('apply-read-failed-test')
+    await storage.drain('apply-read-failed-test')
+    database.getSnapshot = originalRead
+    await expect(storage.getItem('apply-read-failed-test')).resolves.toContain('value')
+    await expect(storage.prepareRestoreRevision('apply-read-failed-test')).rejects.toThrow('تعذّر تطبيقه')
+  })
+
+  it('ينتظر اكتمال كل الإشعارات المتداخلة قبل تحضير الاستعادة', async () => {
+    const { database } = fakeDatabase()
+    const storage = new DesktopStateStorage(database, null), other = new DesktopStateStorage(database, null)
+    const finishes: (() => void)[] = []
+    registerExternalSnapshotApplier(name => { if (name === 'apply-overlap-test') return new Promise<void>(resolve => { finishes.push(resolve) }) })
+    await storage.getItem('apply-overlap-test')
+    await other.setItem('apply-overlap-test', '{"state":{"value":1}}')
+    storage.handleExternalChange('apply-overlap-test')
+    await vi.waitFor(() => expect(finishes).toHaveLength(1))
+    await other.setItem('apply-overlap-test', '{"state":{"value":2}}')
+    storage.handleExternalChange('apply-overlap-test')
+    await vi.waitFor(() => expect(finishes).toHaveLength(2))
+    finishes[0]()
+    await expect(storage.prepareRestoreRevision('apply-overlap-test')).rejects.toThrow('لم يكتمل تطبيق تحديث')
+    finishes[1]()
+    await vi.waitFor(async () => expect(await storage.prepareRestoreRevision('apply-overlap-test')).toBe(2))
+  })
+
   it('إخطار بلا تغيير فعلي في القاعدة لا يُعيد ترطيب المتجر (حارس الصدى)', async () => {
     const { database } = fakeDatabase()
     const satellite = new DesktopStateStorage(database, null)

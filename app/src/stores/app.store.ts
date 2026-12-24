@@ -1786,7 +1786,7 @@ useAppStore.setState = ((partial, replace) => {
 /* نوافذ الأقمار الحرة (سطح المكتب): إعدادات/مظهر غُيّرت في نافذة أخرى تصل
    هنا فوراً عبر إعادة ترطيب «shopsys-app» — بما فيها تسجيل الخروج. */
 registerExternalSnapshotApplier((storeName) => {
-  if (storeName === 'shopsys-app') void useAppStore.persist.rehydrate()
+  if (storeName === 'shopsys-app') return useAppStore.persist.rehydrate()
 })
 
 /* ربط «المعاينة الحية» بإعدادات التقارير وقت التغيير: بدون هذا المزوّد

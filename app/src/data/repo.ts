@@ -26156,5 +26156,5 @@ export const useDataStore = Object.assign(useScopedDataStore, scopedStoreApi) as
    حالة على المتجر الخام (والمصفّى بالفرع يشتق منه) بلا كتابة صدى راجعة.
    في الويب والاختبارات لا يصل الحدث أصلاً فالتسجيل خامل. */
 registerExternalSnapshotApplier((storeName) => {
-  if (storeName === 'shopsys-data') void useRawDataStore.persist.rehydrate()
+  if (storeName === 'shopsys-data') return useRawDataStore.persist.rehydrate()
 })
