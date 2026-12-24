@@ -621,10 +621,15 @@ function migrationBackupDigest(db: Database.Database): string {
   const quote = (name: string) => `"${name.replace(/"/g, '""')}"`
   for (const { name } of tables) {
     add('t', Buffer.from(name, 'utf8'))
-    const columns = db.pragma(`table_info(${quote(name)})`) as { name: string }[]
+    // table_xinfo يشمل الأعمدة المولدة (2/3) ويستبعد الأعمدة الافتراضية
+    // المخفية (1) التي لا تُرجعها SELECT *. ننقل TEXT كبايتات لا كسلسلة JS:
+    // فك UTF-8 غير الصالح قد يستبدل بايتات مختلفة بالمحرف نفسه ويخفي الفرق.
+    const columns = (db.pragma(`table_xinfo(${quote(name)})`) as { name: string; hidden: number }[]).filter(column => column.hidden !== 1)
     if (!columns.length) throw new Error('تعذر فحص أعمدة أحد جداول النسخة قبل الترحيل')
-    const order = columns.flatMap(({ name: column }) => [`typeof(${quote(column)})`, `${quote(column)} COLLATE BINARY`]).join(', ')
-    const rows = db.prepare(`SELECT * FROM ${quote(name)} ORDER BY ${order}`).safeIntegers(true).raw(true).iterate() as Iterable<unknown[]>
+    const valueSql = (column: string) => `CASE WHEN typeof(${quote(column)}) = 'text' THEN CAST(${quote(column)} AS BLOB) ELSE ${quote(column)} END`
+    const select = columns.flatMap(({ name: column }) => [`typeof(${quote(column)})`, valueSql(column)]).join(', ')
+    const order = columns.flatMap(({ name: column }) => [`typeof(${quote(column)})`, `${valueSql(column)} COLLATE BINARY`]).join(', ')
+    const rows = db.prepare(`SELECT ${select} FROM ${quote(name)} ORDER BY ${order}`).safeIntegers(true).raw(true).iterate() as Iterable<unknown[]>
     for (const row of rows) { add('w', Buffer.from(String(row.length))); for (const value of row) addValue(value) }
   }
   return hash.digest('hex')

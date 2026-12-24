@@ -85,3 +85,34 @@ it('يقبل جدولاً ذا قيم وأنواع وترتيب غير بسيط 
  try {await applyMigrationsTo(db,backups);expect(db.prepare('SELECT count(*) n FROM "strange""name"').get()).toEqual({n:4})}
  finally {db.close();rmSync(dir,{recursive:true,force:true})}
 })
+
+it('يرفض اختلاف بايتات TEXT غير صالحة في UTF-8 حتى لو فكّها JavaScript للمحرف البديل نفسه', async () => {
+ const {dir,db,backups}=await oldDatabase()
+ db.exec("CREATE TABLE legacy_text(id INTEGER PRIMARY KEY, value TEXT); INSERT INTO legacy_text VALUES (1,CAST(X'80' AS TEXT))")
+ const realBackup=db.backup.bind(db)
+ const spy=vi.spyOn(db,'backup').mockImplementation(async destination=>{
+  const result=await realBackup(destination)
+  const copy=new Database(String(destination));try {copy.exec("UPDATE legacy_text SET value=CAST(X'81' AS TEXT)")} finally {copy.close()}
+  return result
+ })
+ try {
+  await expect(applyMigrationsTo(db,backups)).rejects.toThrow(/لا تطابق/)
+  expect(db.prepare('SELECT hex(CAST(value AS BLOB)) v FROM legacy_text').get()).toEqual({v:'80'})
+  expect(db.prepare('SELECT id FROM migrations').all()).toEqual([{id:1}])
+  expect(readdirSync(backups).filter(name=>name.endsWith('.review'))).toHaveLength(1)
+ } finally {spy.mockRestore();db.close();rmSync(dir,{recursive:true,force:true})}
+})
+
+it('يفحص الأعمدة المولدة دون الخلط مع أعمدة SQLite الافتراضية المخفية', async () => {
+ const {dir,db,backups}=await oldDatabase()
+ db.exec('CREATE TABLE derived_data(id INTEGER PRIMARY KEY, n INTEGER, doubled INTEGER GENERATED ALWAYS AS (n*2) STORED); INSERT INTO derived_data(id,n) VALUES(1,7)')
+ try {await applyMigrationsTo(db,backups);expect(db.prepare('SELECT doubled FROM derived_data').get()).toEqual({doubled:14})}
+ finally {db.close();rmSync(dir,{recursive:true,force:true})}
+})
+
+it('يفحص جدول FTS5 وجداوله التابعة في النسخة المستقلة', async () => {
+ const {dir,db,backups}=await oldDatabase()
+ db.exec("CREATE VIRTUAL TABLE docs USING fts5(content); INSERT INTO docs(content) VALUES('example')")
+ try {await applyMigrationsTo(db,backups);expect(db.prepare('SELECT content FROM docs').get()).toEqual({content:'example'})}
+ finally {db.close();rmSync(dir,{recursive:true,force:true})}
+})
