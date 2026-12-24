@@ -178,6 +178,30 @@ export function BackupPage() {
     try {
       releaseWriterBarrier = await acquireRestoreWriterBarrier()
       if (isStorageSealed()) throw new Error('التخزين مختوم بعد استيراد المفتاح — أعد تشغيل التطبيق قبل الاستعادة')
+      // ابدأ المراقبة قبل أي انتظار وقبل تثبيت المراجعات، ثم افحص الحراس
+      // على الحالة الحية بعد التصريف. لا يثبت ذلك تطبيق إشعار أقدم لم يصل بعد.
+      let liveChanged = false
+      const generation = storageWriteGeneration()
+      const observe = (next: unknown, previous: unknown) => {
+        try { if (JSON.stringify(next) !== JSON.stringify(previous)) liveChanged = true } catch { liveChanged = true }
+      }
+      unsubscribeData = useRawDataStore.subscribe(observe)
+      unsubscribeApp = useAppStore.subscribe(observe)
+      const assertRestoreBasis = () => {
+        if (isStorageSealed() || storageWriteGeneration() !== generation) throw new Error('تغير مفتاح التخزين أو خُتم أثناء الاستعادة')
+        if (liveChanged) throw new Error('تغيرت البيانات أو الإعدادات أثناء الاستعادة')
+      }
+      const dataStorage = appStorage(), appSettingsStorage = settingsAppStorage()
+      let dataRestoreRevision: number | undefined
+      let appRestoreRevision: number | undefined
+      if (isElectronRuntime()) {
+        if (!(dataStorage instanceof DesktopStateStorage) || !(appSettingsStorage instanceof DesktopStateStorage)) throw new Error('جسر التخزين الآمن للاستعادة غير متاح — لم تبدأ الكتابة')
+        await flushPendingDesktopSnapshots()
+        assertRestoreBasis()
+        dataRestoreRevision = await dataStorage.prepareRestoreRevision('shopsys-data')
+        appRestoreRevision = await appSettingsStorage.prepareRestoreRevision('shopsys-app')
+        assertRestoreBasis()
+      }
       const backup = parseBackup(pending.raw) // تحقق ثانٍ لحظة التنفيذ
       const unwrapPersisted = (value: unknown, live: Record<string, unknown>): Record<string, unknown> => {
         if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('لقطة المتجر أو الإعدادات ليست كائناً صالحاً')
@@ -246,33 +270,10 @@ export function BackupPage() {
          localStorage المباشر كان يكتب في المكان الخطأ في النسخة المثبتة (persist
          يقرأ من SQLite) فلا تنجح الاستعادة. الترقيم المتفائل في DesktopStateStorage
          يمنع أي حفظ متأخر من المتجر القديم من الكتابة فوق النسخة المستعادة. */
-      // كشف تغيير الحالة المحلية أو السر أثناء الكتابات غير الذرية. لا يمنع
-      // كاتباً خارج هذا السياق، وقد تكون الكتابة قد بدأت؛ لذلك لا نُرجع نجاحاً.
-      let liveChanged = false
-      const generation = storageWriteGeneration()
-      const observe = (next: unknown, previous: unknown) => {
-        try { if (JSON.stringify(next) !== JSON.stringify(previous)) liveChanged = true } catch { liveChanged = true }
-      }
-      unsubscribeData = useRawDataStore.subscribe(observe)
-      unsubscribeApp = useAppStore.subscribe(observe)
-      const assertRestoreBasis = () => {
-        if (isStorageSealed() || storageWriteGeneration() !== generation) throw new Error('تغير مفتاح التخزين أو خُتم أثناء الاستعادة')
-        if (liveChanged) throw new Error('تغيرت البيانات أو الإعدادات أثناء الاستعادة')
-      }
+      // النسخ والتحقق قبل الكتابتين غير الذريتين؛ المراجعات ثُبّتت قبل
+      // فحص الحراس بحيث لا نعتمد مراجعة أحدث من حالة فُحصت سابقاً.
       assertRestoreBasis()
-      let dataRestoreRevision: number | undefined
-      let appRestoreRevision: number | undefined
-      const dataStorage = appStorage(), appSettingsStorage = settingsAppStorage()
       if (isElectronRuntime()) {
-        if (!(dataStorage instanceof DesktopStateStorage) || !(appSettingsStorage instanceof DesktopStateStorage)) throw new Error('جسر التخزين الآمن للاستعادة غير متاح — لم تبدأ الكتابة')
-        // قبل بدء الكتابتين غير الذريتين، صفِّ الطوابير المحلية وخذ نسخة
-        // ملفية متحققة. هذا لا يقفل نافذة أو عملية أخرى ولا يجعل الاستعادة ذرية.
-        // سجّل المخزنين قبل التصريف حتى لا يُغفل مخزن لم يُنشأ بعد.
-        await flushPendingDesktopSnapshots()
-        assertRestoreBasis()
-        dataRestoreRevision = await dataStorage.prepareRestoreRevision('shopsys-data')
-        appRestoreRevision = await appSettingsStorage.prepareRestoreRevision('shopsys-app')
-        assertRestoreBasis()
         const takeBackup = desktopBackupNow()
         if (!takeBackup) throw new Error('جسر النسخ الاحتياطي غير متاح — لم تبدأ الاستعادة')
         const paths = await takeBackup()

@@ -349,6 +349,27 @@ function desktopRestoreStorage(write: (...args: never[]) => unknown): persistenc
   return store
 }
 
+it('تغيّر الحالة أثناء تحضير مراجعة المخزن يمنع النسخ والكتابة حتى إن أُعيدت الحالة', async () => {
+  vi.spyOn(desktop, 'isElectronRuntime').mockReturnValue(true)
+  vi.spyOn(persistence, 'flushPendingDesktopSnapshots').mockResolvedValue()
+  const takeBackup = vi.fn(async () => ['one.db', 'two.db'])
+  vi.spyOn(desktop, 'desktopBackupNow').mockReturnValue(takeBackup)
+  let release!: (revision: number) => void
+  const setting = vi.fn(), write = vi.fn()
+  const storage = desktopRestoreStorage(write)
+  storage.prepareRestoreRevision = vi.fn(() => new Promise<number>(resolve => { release = resolve }))
+  vi.spyOn(persistence, 'appStorage').mockReturnValue(storage)
+  vi.spyOn(persistence, 'settingsAppStorage').mockReturnValue(desktopRestoreStorage(setting))
+  fireEvent.click(await selectBackup(backup({ journal: [], treasuries: [] }, { state: { fiscalYears: years } })))
+  await waitFor(() => expect(storage.prepareRestoreRevision).toHaveBeenCalledTimes(1))
+  const prior = useRawDataStore.getState().customers
+  useRawDataStore.setState({ customers: [{ id: 981, nameAr: 'تغيير أثناء التحضير' }] } as never)
+  useRawDataStore.setState({ customers: prior })
+  release(1)
+  await waitFor(() => expect(useToast.getState().msg).toContain('تغيرت البيانات أو الإعدادات أثناء الاستعادة'))
+  expect(takeBackup).not.toHaveBeenCalled(); expect(setting).not.toHaveBeenCalled(); expect(write).not.toHaveBeenCalled()
+})
+
 it('سطح المكتب يرفض بدء استعادة JSON إذا تعذرت نسخة الأمان القبلية', async () => {
   vi.spyOn(desktop, 'isElectronRuntime').mockReturnValue(true)
   const flush = vi.spyOn(persistence, 'flushPendingDesktopSnapshots').mockResolvedValue()
