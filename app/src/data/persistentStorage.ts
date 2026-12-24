@@ -843,6 +843,20 @@ export class DesktopStateStorage implements StateStorage {
     return this.enqueue(name, () => this.write(name, value), true)
   }
 
+  /** مراجعة ثابتة للاستعادة: لا ندمج كتابة متزامنة ولا نؤجلها بلا جلسة. */
+  prepareRestoreRevision(name: string): Promise<number> {
+    if (this.paused) return Promise.reject(new Error('التخزين متوقف — لم تبدأ الاستعادة'))
+    return this.enqueue(name, async () => {
+      if (failedStores.has(name) || this.deferredWrites.has(name)) throw new Error('تعذر إثبات حالة المخزن أو توجد كتابة مؤجلة — لم تبدأ الاستعادة')
+      return (await this.load(name)).revision
+    })
+  }
+
+  setRestoreItem(name: string, value: string, expectedRevision: number): Promise<void> {
+    if (this.paused) return Promise.reject(new Error('التخزين متوقف — لم تبدأ الكتابة'))
+    return this.enqueue(name, () => this.write(name, value, expectedRevision), true)
+  }
+
   /**
    * 1.0.84 (تحديث طارئ): العملية الرئيسية ترفض أي كتابة قبل اعتماد جلسة الدخول
    * («يلزم تسجيل الدخول قبل تنفيذ هذه العملية»). ترطيب المتجر بعد ترحيل إصدار
@@ -865,17 +879,19 @@ export class DesktopStateStorage implements StateStorage {
     }
   }
 
-  private async write(name: string, value: string): Promise<void> {
+  private async write(name: string, value: string, restoreRevision?: number): Promise<void> {
       if (failedStores.has(name)) {
         throw new Error(`لم تُحمَّل بيانات «${name}» — منع الحفظ حتى لا تُكتب فوقها. ${failedStores.get(name)}`)
       }
       // قيمة أحدث من المكوّن تحل محل أي لقطة مؤجَّلة أقدم للمتجر نفسه
-      this.deferredWrites.delete(name)
+      if (restoreRevision !== undefined && this.deferredWrites.has(name)) throw new Error('توجد كتابة مؤجلة — لم تُكتب الاستعادة')
+      if (restoreRevision === undefined) this.deferredWrites.delete(name)
       const current = await this.load(name)
+      if (restoreRevision !== undefined && current.revision !== restoreRevision) throw new Error('تغير إصدار المخزن أثناء الاستعادة — لم تُكتب هذه اللقطة')
       /* حارس الصدى (نوافذ الأقمار): قيمة مطابقة حرفياً لما في القاعدة تعني أن
          «الحفظ» مجرد انعكاس لتطبيق لقطة واردة من نافذة أخرى — تمريرها كان
          سيبثّ «تغيّرت اللقطة» من جديد في حلقة لا نهائية بين النوافذ. */
-      if (current.payloadJson === value) return
+      if (restoreRevision === undefined && current.payloadJson === value) return
       // تخزين SQLite النصي مقصود: لا تعتمد البيانات الجديدة على مفتاح جهاز
       // أو safeStorage. اللقطات القديمة تُفك وتُرحَّل تلقائيًا عند أول قراءة.
       const saveFrom = async (base: CachedSnapshot) => this.database.saveSnapshot({
@@ -890,6 +906,9 @@ export class DesktopStateStorage implements StateStorage {
       try {
         result = await saveFrom(current)
       } catch (error) {
+        // الاستعادة ليست كتابة ترطيب عادية: أي رفض أو تعارض يفشل صراحةً،
+        // ولا يجوز دمجها أو اعتبار تأجيلها نجاحاً.
+        if (restoreRevision !== undefined) throw error
         if (isUnauthorizedWriteError(error)) { this.deferredWrites.set(name, value); return }
         /* تعارض مراجعة: نعيد قراءة اللقطة الأحدث ثم ندمج حقول/سجلات مستقلة
            وفق قاعدة ثلاثية. لا نختار فائزاً صامتاً إذا عدّل الطرفان الحقل نفسه. */

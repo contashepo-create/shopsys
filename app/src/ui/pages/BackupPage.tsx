@@ -21,7 +21,7 @@ import { wipedBranchIds, withoutWipedBranchRows } from '../../core/branchWipe.ts
 import { assertProjectDeletionSnapshotSafe } from '../../core/projectDeletionSnapshotGuard.ts'
 import { assertRestoreRecordsPreserved } from '../../core/restoreRecordsGuard.ts'
 import { assertAttachmentRestorePreserved } from '../../core/attachmentRestoreGuard.ts'
-import { appStorage, settingsAppStorage, flushPendingDesktopSnapshots, readDesktopBackupPair } from '../../data/persistentStorage.ts'
+import { appStorage, settingsAppStorage, flushPendingDesktopSnapshots, readDesktopBackupPair, DesktopStateStorage } from '../../data/persistentStorage.ts'
 import { readBackupSnapshot } from '../../data/backupSnapshot.ts'
 import { acquireRestoreWriterBarrier } from '../../data/restoreWriterBarrier.ts'
 import { listPreWipeBackups, readPreWipeBackup, type PreWipeBackupMeta } from '../../data/preWipeBackup.ts'
@@ -260,13 +260,18 @@ export function BackupPage() {
         if (liveChanged) throw new Error('تغيرت البيانات أو الإعدادات أثناء الاستعادة')
       }
       assertRestoreBasis()
+      let dataRestoreRevision: number | undefined
+      let appRestoreRevision: number | undefined
+      const dataStorage = appStorage(), appSettingsStorage = settingsAppStorage()
       if (isElectronRuntime()) {
+        if (!(dataStorage instanceof DesktopStateStorage) || !(appSettingsStorage instanceof DesktopStateStorage)) throw new Error('جسر التخزين الآمن للاستعادة غير متاح — لم تبدأ الكتابة')
         // قبل بدء الكتابتين غير الذريتين، صفِّ الطوابير المحلية وخذ نسخة
         // ملفية متحققة. هذا لا يقفل نافذة أو عملية أخرى ولا يجعل الاستعادة ذرية.
         // سجّل المخزنين قبل التصريف حتى لا يُغفل مخزن لم يُنشأ بعد.
-        settingsAppStorage()
-        appStorage()
         await flushPendingDesktopSnapshots()
+        assertRestoreBasis()
+        dataRestoreRevision = await dataStorage.prepareRestoreRevision('shopsys-data')
+        appRestoreRevision = await appSettingsStorage.prepareRestoreRevision('shopsys-app')
         assertRestoreBasis()
         const takeBackup = desktopBackupNow()
         if (!takeBackup) throw new Error('جسر النسخ الاحتياطي غير متاح — لم تبدأ الاستعادة')
@@ -276,10 +281,12 @@ export function BackupPage() {
       }
       restoreWriteStarted = true
       if (backup.data.app != null) {
-        await settingsAppStorage().setItem('shopsys-app', JSON.stringify(backup.data.app))
+        if (appSettingsStorage instanceof DesktopStateStorage && appRestoreRevision !== undefined) await appSettingsStorage.setRestoreItem('shopsys-app', JSON.stringify(backup.data.app), appRestoreRevision)
+        else await appSettingsStorage.setItem('shopsys-app', JSON.stringify(backup.data.app))
         assertRestoreBasis()
       }
-      await appStorage().setItem('shopsys-data', JSON.stringify(restoredPersistedStore))
+      if (dataStorage instanceof DesktopStateStorage && dataRestoreRevision !== undefined) await dataStorage.setRestoreItem('shopsys-data', JSON.stringify(restoredPersistedStore), dataRestoreRevision)
+      else await dataStorage.setItem('shopsys-data', JSON.stringify(restoredPersistedStore))
       assertRestoreBasis()
       // لا نترك مهلة تفاعلية بين التحقق وإعادة التحميل، حيث قد يحفظ
       // المتجر القديم لقطةً فوق المستعادة. لا يغني هذا عن قفل الكتّاب.
