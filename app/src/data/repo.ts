@@ -8741,13 +8741,25 @@ export const useRawDataStore = create<DataState>()(
       docApprovals: [],
       submitDocForApproval: (input) => {
         const state = get()
+        // بعض شاشات البيع تنشئ طلب الاعتماد مباشرة بدلاً من بوابة postSale.
+        // ثبّت دليل مدخل المسودة قبل إضافة تاريخ الاعتماد، حتى لا تصبح إعادة
+        // المحاولة بعد الموافقة غير قابلة للإثبات. لا نغيّر طلبات قديمة مخزنة.
+        let payload = input.payload
+        if (input.kind === 'sale') {
+          const parsed = deserializeApprovalPayload<Parameters<DataState['postSale']>[0]>(payload)
+          if (parsed?.attachments !== undefined) makeInvoiceAttachments(state.documentFiles, state.idFloors?.documentFiles ?? 0, parsed.attachments, 'sale', 0)
+          if (parsed?.sourceDraftId?.trim() && !parsed.__sourceDraftEvidence && Array.isArray(parsed.lines)) {
+            const normalized = { ...parsed, lines: parsed.lines.map(normalizeSaleMovementLine) }
+            payload = serializeApprovalPayload({ ...parsed, __sourceDraftEvidence: draftInputEvidence(normalized) })
+          }
+        }
         const request: DocApprovalRequest = {
           id: nextId(state.docApprovals, state.idFloors?.docApprovals ?? 0),
           kind: input.kind,
           title: input.title,
           partyName: input.partyName,
           amountMinor: input.amountMinor,
-          payload: input.payload,
+          payload,
           requestedBy: input.requestedBy,
           requestedByName: input.requestedByName,
           requestedAt: new Date().toISOString(),

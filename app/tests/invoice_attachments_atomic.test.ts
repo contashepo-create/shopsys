@@ -40,6 +40,21 @@ describe('مرفقات الفواتير في تحديث الحالة نفسه', 
   expect(S().purchases).toHaveLength(0)
   expect(S().sales).toHaveLength(0)
  })
+ it('يرفض مرفقاً تالفاً قبل تسجيل طلب البيع المباشر', () => {
+  const payload = JSON.stringify({ sourceDraftId: 'bad', lines: [], attachments: [{ ...attachment, name: '' }] })
+  expect(() => S().submitDocForApproval({ kind: 'sale', title: 'بيع', partyName: 'نقدي', amountMinor: 1, payload, requestedBy: null, requestedByName: 'المالك' })).toThrow(/اسم المستند/)
+  expect(S().docApprovals).toHaveLength(0)
+ })
+ it('طلب البيع المباشر من الواجهة يحتفظ بدليل المسودة والمرفق بعد الموافقة', () => {
+  const args: Parameters<ReturnType<typeof useRawDataStore.getState>['postSale']>[0] = { sourceDraftId: 'manual-sale', lines: [{ itemId: 1, nameAr: 'صنف', qty: 1, unitPriceMinor: 1500, unitCostMinor: 1000, discountPercent: 0, soldByWeight: false }], customerId: null, payment: 'cash', invoiceDiscountPercent: 0, taxPercent: 0, taxInclusive: false, attachments: [attachment] }
+  const request = S().submitDocForApproval({ kind: 'sale', title: 'بيع', partyName: 'نقدي', amountMinor: 1500, payload: JSON.stringify(args), requestedBy: null, requestedByName: 'المالك' })
+  S().decideDocApproval(request.id, { status: 'approved', by: null, byName: 'المالك' })
+  expect(S().documentFiles).toMatchObject([{ documentKind: 'sale', documentId: S().sales[0].id, dataUrl: attachment.dataUrl }])
+  expect(S().postSale(args).id).toBe(S().sales[0].id)
+  expect(() => S().postSale({ ...args, attachments: [{ ...attachment, name: 'مختلف' }] })).toThrow(/تغيّر|تغير/)
+  expect(S().sales).toHaveLength(1)
+  expect(S().documentFiles).toHaveLength(1)
+ })
  it.each(['purchase', 'sale'] as const)('المرفق ينتقل مع طلب الاعتماد وينشأ مع الفاتورة عند الموافقة (%s)', kind => {
   useAppStore.setState({ approvals: { enabled: true, scope: [kind], thresholdMinor: 0, approverUserIds: [], autoApprovedUserIds: [] } })
   useRawDataStore.setState({ currentUserId: 5, appUsers: [{ id: 5, nameAr: 'موظف', roleId: 'branch_manager', pinHash: '0'.repeat(64), active: true, branchId: null }] as never })
