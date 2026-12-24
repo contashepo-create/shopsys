@@ -1697,6 +1697,10 @@ export interface DocumentFile {
   addedAt: string
 }
 
+/** مرفقات اختيارية ترحّل في تحديث الحالة نفسه مع الفاتورة. */
+export type InvoiceAttachmentInput = Pick<DocumentFile, 'name' | 'mime' | 'dataUrl' | 'addedBy'>
+
+
 export interface AdvancedInvoiceDraft {
   id: string
   /** §92: مسودات عروض الأسعار بنفس مخزن الفواتير — لكل نوع مسوداته المستقلة */
@@ -2478,6 +2482,8 @@ interface DataState {
    * 3) يزيد رصيد المخزون
    */
   postPurchase: (inv: {
+    /** تحفظ ضمن لقطة الفاتورة نفسها، بما في ذلك طلب الاعتماد وإعادة المحاولة. */
+    attachments?: InvoiceAttachmentInput[]
     /** مفتاح مسودة واجهة الفاتورة؛ إعادة إرسال نفس الترحيل تعيد الفاتورة السابقة بلا قيد/خصم مخزون مكرر (نفس عقد postSale). */
     sourceDraftId?: string
     /** داخلي: دليل مدخل المسودة الأصلي المحفوظ في طلب الاعتماد. */
@@ -2527,6 +2533,8 @@ interface DataState {
    * يرمي خطأ لو نقص المخزون أو اختل القيد (بنيوياً لا يمكن حفظ فاتورة بلا قيد)
    */
   postSale: (args: {
+    /** تحفظ ضمن لقطة الفاتورة نفسها، بما في ذلك طلب الاعتماد وإعادة المحاولة. */
+    attachments?: InvoiceAttachmentInput[]
     /** UUID ثابت لمسودة المحرر؛ إعادة إرسال نفس الترحيل تعيد الفاتورة السابقة بلا قيد/خصم مخزون مكرر. */
     sourceDraftId?: string
     /** داخلي: دليل مدخل المسودة الأصلي المحفوظ في طلب الاعتماد. */
@@ -4112,6 +4120,20 @@ function stampApprovalDocDate(payload: string, kind: ApprovalDocKind): string {
   obj[field] = todayLocalIso()
   return serializeApprovalPayload(obj)
 }
+
+function makeInvoiceAttachments(existing: DocumentFile[], floor: number, input: InvoiceAttachmentInput[] | undefined, kind: 'sale' | 'purchase', documentId: number): DocumentFile[] {
+  if (input === undefined) return []
+  if (!Array.isArray(input)) throw new Error('قائمة مرفقات الفاتورة غير صالحة')
+  const start = nextId(existing, floor)
+  return input.map((file, index) => {
+    if (!file || typeof file.name !== 'string' || typeof file.mime !== 'string' || typeof file.dataUrl !== 'string' || typeof file.addedBy !== 'string') throw new Error('بيانات مرفق الفاتورة غير صالحة')
+    const errors = validateAttachment(file)
+    if (errors.length) throw new Error(errors.join(' — '))
+    if (!Number.isSafeInteger(start + index)) throw new Error('تعذّر تخصيص معرّف مرفق آمن')
+    return { id: start + index, documentKind: kind, documentId, name: sanitizeText(file.name, 120), mime: file.mime, dataUrl: file.dataUrl, addedBy: sanitizeText(file.addedBy, 120), addedAt: new Date().toISOString() }
+  })
+}
+
 
 /** مقارنة حتمية لمدخل المسودة، دون الأعلام الداخلية التي يضيفها تنفيذ الاعتماد. */
 function draftInputEvidence(input: Record<string, unknown>): string {
@@ -9803,6 +9825,8 @@ export const useRawDataStore = create<DataState>()(
         const state = get()
         /* منع التكرار عند إعادة المحاولة بعد ضياع رد الحفظ (عقد sourceDraftId) */
         const sourceDraftId = rawInv.sourceDraftId?.trim()
+        // افحص قبل إنشاء طلب اعتماد أيضاً، حتى لا يحبس مرفق تالف طلباً غير قابل للتنفيذ.
+        makeInvoiceAttachments(state.documentFiles, state.idFloors?.documentFiles ?? 0, rawInv.attachments, 'purchase', 0)
         /* خصم فاتورة الشراء (تجاري): يُطبَّق على أسعار السطور **قبل** توزيع
            المصاريف وضريبة المدخلات، فلا تُحسب ضريبة على خصم لم يُدفع ولا
            يُبالغ في قيمة المخزون ودين المورد. الشاشة المتقدمة كانت تفعل ذلك
@@ -10380,6 +10404,7 @@ export const useRawDataStore = create<DataState>()(
         }
         const purchaseOrders = linkedOrder ? state.purchaseOrders.map(order => order.id === linkedOrder!.id ? linkedOrder! : order) : state.purchaseOrders
         const pendingPartOrders = reconcilePartOrders(state.pendingPartOrders, state.purchaseOrders, purchaseOrders)
+        const invoiceAttachments = makeInvoiceAttachments(state.documentFiles, state.idFloors?.documentFiles ?? 0, inv.attachments, 'purchase', invoice.id)
         set({
           purchases: [...state.purchases, invoice],
           purchaseOrders,
@@ -10393,6 +10418,7 @@ export const useRawDataStore = create<DataState>()(
           variantStocks: updatedVariantStocks,
           custodyTxs,
           projectCosts,
+          ...(invoiceAttachments.length ? { documentFiles: [...state.documentFiles, ...invoiceAttachments] } : {}),
         })
         return invoice
       },
@@ -10567,6 +10593,7 @@ export const useRawDataStore = create<DataState>()(
       postSale: (rawArgs) => {
         const state = get()
         const sourceDraftId = rawArgs.sourceDraftId?.trim()
+        makeInvoiceAttachments(state.documentFiles, state.idFloors?.documentFiles ?? 0, rawArgs.attachments, 'sale', 0)
         const normalizedArgs = { ...rawArgs, lines: rawArgs.lines.map(normalizeSaleMovementLine) }
         const evidence = sourceDraftId ? (rawArgs.__approvalBypass ? rawArgs.__sourceDraftEvidence : draftInputEvidence(normalizedArgs)) : undefined
         if (sourceDraftId) {
@@ -11244,8 +11271,10 @@ export const useRawDataStore = create<DataState>()(
           amountMinor: expense.taxTreatment === 'exclusive' ? expense.amountMinor + Math.round(expense.amountMinor * expense.taxPercent / 100) : expense.amountMinor,
           excessMinor: 0, description: `[sale:${saleId}] ${expense.label}`, treasury: null, projectId: expense.projectId ?? null, purchaseId: null, journalEntryId: entryId,
         }))
+        const invoiceAttachments = makeInvoiceAttachments(state.documentFiles, state.idFloors?.documentFiles ?? 0, args.attachments, 'sale', sale.id)
         set({
           sales: [...state.sales, sale], journal: [...state.journal, entry, ...commissionEntries], items: updatedItems,
+          ...(invoiceAttachments.length ? { documentFiles: [...state.documentFiles, ...invoiceAttachments] } : {}),
           ...(employeeCollections.length ? { employeeAdvances: [...state.employeeAdvances, ...employeeCollections] } : {}),
           ...(commissions.length ? { staffCommissions: [...state.staffCommissions, ...commissions] } : {}),
           ...(terminalTransaction ? { paymentTerminalTransactions: [...state.paymentTerminalTransactions, terminalTransaction] } : {}),

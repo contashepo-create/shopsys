@@ -308,8 +308,17 @@ const footerOf = (src) => {
   assert.ok(css.includes('.invoice-doc-attachbtn') && css.includes('.invoice-doc-attachlist'), 'لا أنماط مستند لخانة المرفقات')
   for (const [label, src] of PAGES) {
     assert.ok(src.includes('DocumentAttachmentsBox'), `${label}: تذييل لوحة الملاحظات بلا خانة مرفقات`)
-    assert.ok(/attachments\.forEach/.test(src) && src.includes('addDocumentFile'), `${label}: مرفقات المسودة لا تُربط بالفاتورة عند الترحيل`)
+    assert.ok(src.includes('attachments:attachments.map('), `${label}: مرفقات المسودة لا تُرسل مع ترحيل الفاتورة`)
+    assert.ok(!/attachments\.forEach\(file=>\{try\{addDocumentFile/.test(src), `${label}: يجب ألا تُفصل المرفقات عن تحديث الفاتورة أو تُخفى أخطاؤها`)
     assert.ok(/attachments\}\)\}\);unsaved\.markClean|,attachments\}\)/.test(src), `${label}: المرفقات لا تُحفظ داخل المسودة`)
+  }
+
+  for (const [fn, kind] of [['postSale', 'sale'], ['postPurchase', 'purchase']]) {
+    const start = repo.indexOf(`      ${fn}: (`)
+    const end = repo.indexOf('\n      },', start)
+    const body = repo.slice(start, end)
+    assert.ok(start >= 0 && end > start && body.includes(`makeInvoiceAttachments(state.documentFiles, state.idFloors?.documentFiles ?? 0, ${kind === 'sale' ? 'args' : 'inv'}.attachments, '${kind}'`), `${fn}: لا يبني المرفقات من وسيط الترحيل`)
+    assert.ok(body.includes('documentFiles: [...state.documentFiles, ...invoiceAttachments]'), `${fn}: لا يحفظ المرفقات مع الفاتورة`)
   }
 
   // (ب) تخصيص الحقول: تفضيل محفوظ يقرؤه الجدول فعلاً — وأعمدة الإدخال ممنوعة من الإخفاء
