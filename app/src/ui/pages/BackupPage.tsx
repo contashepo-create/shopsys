@@ -23,7 +23,7 @@ import { assertRestoreRecordsPreserved } from '../../core/restoreRecordsGuard.ts
 import { assertAttachmentRestorePreserved } from '../../core/attachmentRestoreGuard.ts'
 import { appStorage, settingsAppStorage, flushPendingDesktopSnapshots, readDesktopBackupPair, DesktopStateStorage } from '../../data/persistentStorage.ts'
 import { readBackupSnapshot } from '../../data/backupSnapshot.ts'
-import { acquireRestoreWriterBarrier } from '../../data/restoreWriterBarrier.ts'
+import { acquireRestoreWriterBarrier, sealRestoreLocalWrites } from '../../data/restoreWriterBarrier.ts'
 import { listPreWipeBackups, readPreWipeBackup, type PreWipeBackupMeta } from '../../data/preWipeBackup.ts'
 import { desktopDatabaseStorage, desktopBackupNow, isElectronRuntime, desktopKeyRecoveryBridge } from '../../data/desktopBridge.ts'
 import { Btn, Modal, inputCls, useToast } from '../components/ui.tsx'
@@ -280,6 +280,9 @@ export function BackupPage() {
         assertRestoreBasis()
         if (!Array.isArray(paths) || paths.length < 2) throw new Error('لم تكتمل نسخة الأمان قبل الاستعادة في المكانين — لم تبدأ الاستعادة. راجع النسخ المتاحة ومساحة التخزين')
       }
+      // بعد هذه النقطة لا تُقبل تغييرات المتجر في هذه النافذة حتى إعادة التحميل؛
+      // الإعدادات والبيانات أدناه تُكتبان عبر التخزين مباشرةً، لا إجراءات Zustand.
+      sealRestoreLocalWrites()
       restoreWriteStarted = true
       if (backup.data.app != null) {
         if (appSettingsStorage instanceof DesktopStateStorage && appRestoreRevision !== undefined) await appSettingsStorage.setRestoreItem('shopsys-app', JSON.stringify(backup.data.app), appRestoreRevision)
@@ -295,7 +298,7 @@ export function BackupPage() {
       restoreComplete = true
     } catch (err) {
       if (restoreWriteStarted) {
-        const warning = `تعذر تأكيد الاستعادة بعد بدء الكتابة. قد تكون الإعدادات أو البيانات قد تغيرت جزئياً؛ لا تتابع العمل أو تعِد المحاولة قبل مراجعة النسخ والمخزنين. أُوقفت طلبات الشبكة والمزامنة في هذه النافذة حتى إعادة تشغيلها، ولا يحمي ذلك النوافذ الأخرى. السبب: ${(err as Error).message}`
+        const warning = `تعذر تأكيد الاستعادة بعد بدء الكتابة. قد تكون الإعدادات أو البيانات قد تغيرت جزئياً؛ لا تتابع العمل أو تعِد المحاولة قبل مراجعة النسخ والمخزنين. حُظرت إجراءات المخزنين وطلبات الشبكة والمزامنة في هذه النافذة حتى إعادة تشغيلها، ولا يحمي ذلك النوافذ الأخرى أو المسارات التي تتجاوز الحارس. السبب: ${(err as Error).message}`
         setPartialRestoreWarning(warning)
         toast.show(warning, 'error')
       } else toast.show((err as Error).message, 'error')

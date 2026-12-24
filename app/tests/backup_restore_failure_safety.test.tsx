@@ -175,6 +175,8 @@ it('عند تغير البيانات أثناء انتظار حفظ الإعدا
   vi.spyOn(persistence, 'appStorage').mockReturnValue({ getItem: vi.fn(), setItem: store, removeItem: vi.fn() })
   const button = await selectBackup(backup({ journal: [], treasuries: [] }, { state: { fiscalYears: years } }))
   fireEvent.click(button); await waitFor(() => expect(setting).toHaveBeenCalledTimes(1))
+  // محاكاة مسار غير مشمول بالحارس المحلي لاختبار المراقب الاحتياطي أيضاً.
+  vi.spyOn(restoreBarrier, 'assertRestoreLocalWritesAllowed').mockImplementation(() => {})
   const old = useRawDataStore.getState().customers
   useRawDataStore.setState({ customers: [{ id: 99, nameAr: 'تغيير متزامن' }] } as never)
   useRawDataStore.setState({ customers: old })
@@ -188,10 +190,34 @@ it('بعد بدء كتابة البيانات لا يدعي نجاح الاست�
   vi.spyOn(persistence, 'appStorage').mockReturnValue({ getItem: vi.fn(), setItem: store, removeItem: vi.fn() })
   const button = await selectBackup(backup({ journal: [], treasuries: [] }))
   fireEvent.click(button); await waitFor(() => expect(store).toHaveBeenCalledTimes(1))
+  // مسار متجاوز للحارس لإبقاء اختبار الكشف بعد بدء الكتابة.
+  vi.spyOn(restoreBarrier, 'assertRestoreLocalWritesAllowed').mockImplementation(() => {})
   useAppStore.setState({ backupIntervalMinutes: 25 }); release()
   await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('تغيرت البيانات أو الإعدادات أثناء الاستعادة'))
   expect(useToast.getState().kind).toBe('error'); expect((screen.getByText('استعادة الآن').closest('button') as HTMLButtonElement).disabled).toBe(true)
 })
+it('يوقف إجراءات المخزنين والكتابة المباشرة وإعادة الترطيب أثناء استعادة لم يُؤكّد حفظها', async () => {
+  let fail!: (error: Error) => void
+  const setting = vi.fn(() => new Promise<void>((_resolve, reject) => { fail = reject }))
+  const write = vi.fn()
+  vi.spyOn(persistence, 'settingsAppStorage').mockReturnValue({ getItem: vi.fn(), setItem: setting, removeItem: vi.fn() })
+  vi.spyOn(persistence, 'appStorage').mockReturnValue({ getItem: vi.fn(), setItem: write, removeItem: vi.fn() })
+  const button = await selectBackup(backup({ journal: [], treasuries: [] }, { state: { fiscalYears: years } }))
+  fireEvent.click(button); await waitFor(() => expect(setting).toHaveBeenCalledTimes(1))
+  const before = useAppStore.getState().backupIntervalMinutes
+  expect(() => useAppStore.getState().setBackupIntervalMinutes(31)).toThrow(/العمل متوقف/)
+  expect(() => useAppStore.setState({ backupIntervalMinutes: 31 })).toThrow(/العمل متوقف/)
+  expect(useAppStore.getState().backupIntervalMinutes).toBe(before)
+  expect(() => useRawDataStore.setState({ customers: [] })).toThrow(/العمل متوقف/)
+  expect(() => useRawDataStore.getState().markAllNotificationsRead(['restore-test'])).toThrow(/العمل متوقف/)
+  expect(() => useRawDataStore.persist.rehydrate()).toThrow(/العمل متوقف/)
+  expect(() => useAppStore.persist.rehydrate()).toThrow(/العمل متوقف/)
+  fail(new Error('تعذر الحفظ'))
+  await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('تعذر تأكيد الاستعادة'))
+  expect(() => useAppStore.getState().toggleTheme()).toThrow(/العمل متوقف/)
+  expect(write).not.toHaveBeenCalled()
+})
+
 it('يرفض تأكيد الاستعادة إن تغير جيل السر أثناء كتابة الإعدادات', async () => {
   let release!: () => void, generation = 1
   vi.spyOn(secure, 'storageWriteGeneration').mockImplementation(() => generation)

@@ -6,9 +6,21 @@
  */
 let exclusive = false
 let writers = 0
+let localWritesSealed = false
 const drained = new Set<() => void>()
 
 export function restoreWriterBarrierActive(): boolean { return exclusive }
+
+/** يُستخدم بعد تصريف الكتّاب وقبل أول كتابة غير ذرية فقط. */
+export function sealRestoreLocalWrites(): void {
+  if (!exclusive || writers !== 0) throw new Error('لم يُحجز حاجز الاستعادة أو لم تنتهِ الكتابات')
+  localWritesSealed = true
+}
+
+/** يمنع إجراءات المتجر في هذا المُصيّر، ولا يمنع النوافذ الأخرى. */
+export function assertRestoreLocalWritesAllowed(): void {
+  if (localWritesSealed) throw new Error('العمل متوقف أثناء الاستعادة أو بعد تعذر تأكيدها — أعد تشغيل البرنامج وراجع النسخ قبل المتابعة')
+}
 
 /** يعيد مُحرِّراً idempotent أو null إذا بدأت الاستعادة بالفعل. */
 export function enterRestoreSensitiveWriter(): (() => void) | null {
@@ -47,5 +59,5 @@ export async function acquireRestoreWriterBarrier(timeoutMs = 30_000): Promise<(
     if (onDrained) drained.delete(onDrained)
   }
   let released = false
-  return () => { if (!released) { released = true; exclusive = false } }
+  return () => { if (!released) { released = true; localWritesSealed = false; exclusive = false } }
 }

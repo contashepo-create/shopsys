@@ -1,3 +1,4 @@
+import { assertRestoreLocalWritesAllowed } from './restoreWriterBarrier.ts'
 import { LETTER_TEMPLATES, validSavedLetterTemplate, type SavedLetterTemplate } from '../core/letterLayout.ts'
 import { nextLetterReference, parseAutomaticLetterReference, validateLetter, type Letter } from '../core/letters.ts'
 /**
@@ -7491,6 +7492,7 @@ export const useRawDataStore = create<DataState>()(
       const withExactStockValue = <T extends object>(item: T): T => { exactStockValueItems.add(item); return item }
       // كل كتابة تمر عبر الحارس أولاً — تُرفض بأكملها لو خالفت شرط الرصيد السالب
       const set = ((partial: unknown, replace?: boolean) => {
+        assertRestoreLocalWritesAllowed()
         const state = get()
         const patch = typeof partial === 'function' ? (partial as (s: DataState) => Partial<DataState>)(state) : partial as Partial<DataState>
         // ختم الفرع النشط تلقائياً على أي سجل جديد يُنشأ أثناء تفعيل فرع مستقل
@@ -26047,6 +26049,21 @@ export const useRawDataStore = create<DataState>()(
     },
   ),
 )
+
+// لا تسمح بالمسارات المباشرة بتجاوز إيقاف الكتابة في نافذة الاستعادة.
+const rawRestoreSetState = useRawDataStore.setState.bind(useRawDataStore)
+useRawDataStore.setState = ((partial, replace) => {
+  assertRestoreLocalWritesAllowed()
+  return rawRestoreSetState(partial as never, replace as never)
+}) as typeof useRawDataStore.setState
+// Zustand لا ينشئ واجهة persist في بيئة بلا تخزين (مثل تشغيل Node).
+if (useRawDataStore.persist) {
+  const rawRestoreDataRehydrate = useRawDataStore.persist.rehydrate.bind(useRawDataStore.persist)
+  useRawDataStore.persist.rehydrate = () => {
+    assertRestoreLocalWritesAllowed()
+    return rawRestoreDataRehydrate()
+  }
+}
 
 function useScopedDataStore(): DataState
 function useScopedDataStore<T>(selector: (state: DataState) => T): T
