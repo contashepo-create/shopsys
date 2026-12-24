@@ -578,6 +578,14 @@ export function assertCompatibleSchema(db: Database.Database, migrations: readon
   const knownIds = new Set(ids), maxVersion = ids[ids.length - 1]
   const hasMigrations = tableExists('migrations'), hasMeta = tableExists('meta')
   if (!hasMigrations && (hasMeta || tableExists('snapshots'))) throw new Error('سجل ترحيلات القاعدة مفقود — لم تُعدّل البيانات؛ راجع النسخة الأصلية')
+  // غياب جداولنا لا يثبت أن الملف جديد: قد تكون قاعدة برنامج آخر أو نسخة
+  // متضررة. نفشل قبل تغيير journal_mode أو تشغيل مخططنا بلا نسخة قبلية.
+  if (!hasMigrations) {
+    const objects = db.prepare("SELECT 1 FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*' LIMIT 1").get()
+    const applicationId = db.pragma('application_id', { simple: true })
+    const userVersion = db.pragma('user_version', { simple: true })
+    if (objects || applicationId !== 0 || userVersion !== 0) throw new Error('ملف قاعدة البيانات يحتوي مخططاً أو هوية غير معروفة بلا سجل ترحيل — لم تُعدّل البيانات؛ راجع الملف الأصلي')
+  }
   let applied = new Set<number>()
   if (hasMigrations) {
     const rows = db.prepare('SELECT id FROM migrations').all() as { id: number }[]

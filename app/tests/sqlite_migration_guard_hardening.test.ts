@@ -17,3 +17,28 @@ describe('حماية مخطط SQLite والترحيل',()=>{
  it('يمنع إضافة مخالفة مفتاح أجنبي حتى إن كان فحص المفاتيح معطلاً',async()=>{const {dir,db,backups}=await old();db.exec('CREATE TABLE trial_parent(id INTEGER PRIMARY KEY); CREATE TABLE trial_child(id INTEGER PRIMARY KEY,parent_id INTEGER REFERENCES trial_parent(id))');db.pragma('foreign_keys = OFF');const migrations=[MIGRATIONS[0],{id:2,name:'invalid reference',sql:'INSERT INTO trial_child(id,parent_id) VALUES (1,999)'}];try{await expect(applyMigrationsTo(db,backups,migrations)).rejects.toThrow(/مخالفة علاقات/);expect(history(db)).toEqual([{id:1}]);expect(db.prepare('SELECT COUNT(*) n FROM trial_child').get()).toEqual({n:0})}finally{db.close();rmSync(dir,{recursive:true,force:true})}})
  it('يسمح ببقاء مخالفة تاريخية لم يضفها الترحيل دون تصحيحها تلقائياً',async()=>{const {dir,db,backups}=await old();db.pragma('foreign_keys = OFF');db.exec('CREATE TABLE trial_parent(id INTEGER PRIMARY KEY); CREATE TABLE trial_child(id INTEGER PRIMARY KEY,parent_id INTEGER REFERENCES trial_parent(id)); INSERT INTO trial_child(id,parent_id) VALUES (1,999)');db.pragma('foreign_keys = ON');try{expect(db.pragma('foreign_key_check')).toHaveLength(1);await applyMigrationsTo(db,backups);expect(history(db)).toEqual([{id:1},{id:2},{id:3}]);expect(db.pragma('foreign_key_check')).toHaveLength(1)}finally{db.close();rmSync(dir,{recursive:true,force:true})}})
 })
+
+describe('عدم اعتبار قاعدة غير معروفة قاعدة جديدة', () => {
+ for (const [label, sql] of [
+  ['جدول بيانات', "CREATE TABLE external_records(id INTEGER PRIMARY KEY, value TEXT); INSERT INTO external_records VALUES(1,'keep')"],
+  ['عرض فقط', 'CREATE VIEW external_view AS SELECT 1 AS value'],
+  ['معرّف تطبيق', 'PRAGMA application_id = 12345'],
+  ['إصدار مستخدم', 'PRAGMA user_version = 12'],
+ ] as const) it(`يرفض ${label} قبل تغيير الملف أو وضع اليومية`, async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'unknown-database-')), path = join(dir, 'unknown.db')
+  const db = new Database(path); db.exec(sql); db.close()
+  const before = (await import('node:fs')).readFileSync(path)
+  try {
+   await expect(ShopsysDatabase.open(path)).rejects.toThrow(/غير معروفة|غير معروف/)
+   expect((await import('node:fs')).readFileSync(path)).toEqual(before)
+   const check = new Database(path, { readonly: true, fileMustExist: true })
+   try { expect(check.pragma('journal_mode', { simple: true })).toBe('delete'); expect(check.prepare("SELECT 1 FROM sqlite_schema WHERE name='migrations'").get()).toBeUndefined() } finally { check.close() }
+   expect(readdirSync(dir).filter(name => name.endsWith('-wal') || name.endsWith('-shm'))).toEqual([])
+  } finally { rmSync(dir, { recursive: true, force: true }) }
+ })
+ it('يواصل إنشاء قاعدة فارغة حقيقية بصورة طبيعية', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'fresh-database-')), path = join(dir, 'fresh.db')
+  try { const db = await ShopsysDatabase.open(path); try { expect(db.schemaVersion()).toBe(3) } finally { db.close() } }
+  finally { rmSync(dir, { recursive: true, force: true }) }
+ })
+})
