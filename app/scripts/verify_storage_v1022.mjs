@@ -42,7 +42,7 @@ check('القاعدة الحيّة المكتشفة تُعتمد في مكانه
 check('تاريخ فتح المكان المخصص يُسجَّل لكشف اختفاء الملف', /customDbOpenedAt: new Date\(\)\.toISOString\(\)/.test(main))
 check('shieldDamagedDatabase يسترد من كل الأجيال (ساعي/قبل التحديث)', /recoveryBackupDirs/.test(main) && /'hourly', 'pre-update'/.test(read('desktop/databaseSafety.ts')))
 check('مفتاح التوافق القديم اختياري للنصوص، واللقطة القديمة غير المطابقة توقف فتح القاعدة', main.includes('loadLegacySnapshotKey') && main.includes('return Buffer.alloc(0)') && main.includes('DatabaseKeyMismatchError') && main.includes('deviceEncryptionKey.length === 32'))
-check('تصدير SQLite كامل بحوار حفظ (database:exportCopy)', /ipcMain\.handle\('database:exportCopy'/.test(main) && /copyOpenDatabaseSafely\(database\.raw, result\.filePath\)/.test(main))
+check('تصدير SQLite كامل بحوار حفظ (database:exportCopy)', /ipcMain\.handle\('database:exportCopy'/.test(main) && /const exportDatabase = database/.test(main) && /backupJobs\.run\(undefined,[\s\S]*?copyOpenDatabaseSafely\(exportDatabase\.raw, result\.filePath!\)/.test(main))
 check('preload يعرض exportCopy', /exportCopy: \(\) => ipcRenderer\.invoke\('database:exportCopy'\)/.test(preload))
 check('عقد الجسر يصف exportCopy', /exportCopy\(\): Promise/.test(bridge))
 check('شاشة القفل تعرض Excel شاملاً وSQLite', /exportExcel/.test(lock) && /exportSqlite/.test(lock) && /قاعدة SQLite \(\.db\)/.test(lock))

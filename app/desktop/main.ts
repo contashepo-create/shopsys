@@ -1640,7 +1640,15 @@ function wireIpc(): void {
     }
     const result = mainWindow ? await dialog.showSaveDialog(mainWindow, options) : await dialog.showSaveDialog(options)
     if (result.canceled || !result.filePath) return { ok: false as const, canceled: true as const }
-    await copyOpenDatabaseSafely(database.raw, result.filePath)
+    // قد تكون الجلسة أو اتصال القاعدة تغيّرا أثناء حوار الاختيار.
+    requireAuthorizedWebContents(event.sender.id)
+    if (shuttingDown || !database) throw new Error('القاعدة مغلقة أو جارٍ إغلاق البرنامج — لم تبدأ النسخة')
+    const exportDatabase = database
+    await backupJobs.run(undefined, async signal => {
+      signal.throwIfAborted()
+      await copyOpenDatabaseSafely(exportDatabase.raw, result.filePath!)
+      signal.throwIfAborted()
+    })
     logLine('export', `نسخة كاملة للتنزيل: ${result.filePath}`)
     return { ok: true as const, path: result.filePath }
   })
@@ -1916,6 +1924,9 @@ function wireIpc(): void {
       assertFileRestoreHistory(database.raw, staged, deviceEncryptionKey)
       cleanStagedProbeFiles(staged)
       if (fingerprintRestoreFile(staged) !== stagedFingerprint) throw new Error('تغير ملف النسخة أثناء فحصه — لم تُستبدل القاعدة')
+      // لا نغلق اتصالاً تستخدمه نسخة ساخنة لم تنتهِ. لا يوجد await بين
+      // الحارس والإغلاق، ولذلك لا تبدأ مهمة من العملية الرئيسية بينهما.
+      backupJobs.assertIdleBeforeClose()
       database.close()
       database = null
       const stamp = new Date().toISOString().replace(/[:.]/g, '-')
@@ -1980,7 +1991,7 @@ function wireIpc(): void {
     try {
       await moveDatabaseWithRecovery({
         flush: flushRenderer,
-        close: () => { if (!database) throw new Error('قاعدة البيانات غير مفتوحة'); database.close(); database = null },
+        close: () => { if (!database) throw new Error('قاعدة البيانات غير مفتوحة'); backupJobs.assertIdleBeforeClose(); database.close(); database = null },
         copy: () => copyDatabaseSafely(dbPath, dest),
         point: () => writeDbLocation({ ...readDbLocation(), customDbPath: dest, customDbOpenedAt: null }),
         reopenOriginal: async () => { database = await ShopsysDatabase.open(dbPath, { backupsDir: join(dirname(dbPath), 'backups') }) },
