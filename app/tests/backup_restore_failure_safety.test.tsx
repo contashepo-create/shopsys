@@ -8,6 +8,7 @@ import * as secure from '../src/data/secureStorage.ts'
 import * as desktop from '../src/data/desktopBridge.ts'
 import { buildBackup } from '../src/core/backup.ts'
 import { useToast } from '../src/ui/components/ui.tsx'
+import * as restoreBarrier from '../src/data/restoreWriterBarrier.ts'
 
 const data = useRawDataStore.getState(), app = useAppStore.getState()
 const years = [{ id: 4, branchId: 2, status: 'closed' as const, startDate: '2025-01-01', endDate: '2025-12-31', nameAr: '2025' }]
@@ -20,11 +21,18 @@ async function selectBackup(value: ReturnType<typeof backup>) {
   fireEvent.change(screen.getByPlaceholderText('اكتب هنا…'), { target: { value: 'استبدال' } })
   return screen.getByText('استعادة الآن')
 }
+const acquiredBarriers: Array<() => void> = []
+const acquireBarrier = restoreBarrier.acquireRestoreWriterBarrier
 beforeEach(() => {
+  vi.spyOn(restoreBarrier, 'acquireRestoreWriterBarrier').mockImplementation(async (...args) => {
+    const release = await acquireBarrier(...args)
+    acquiredBarriers.push(release)
+    return release
+  })
   useRawDataStore.setState({ ...data, projectDeletionRecords: [], projects: [] })
   useAppStore.setState({ fiscalYears: years })
 })
-afterEach(() => { cleanup(); vi.restoreAllMocks(); useRawDataStore.setState(data); useAppStore.setState(app); useToast.getState().clear() })
+afterEach(() => { cleanup(); for (const release of acquiredBarriers.splice(0)) release(); vi.restoreAllMocks(); useRawDataStore.setState(data); useAppStore.setState(app); useToast.getState().clear() })
 
 it('عند غياب إعدادات النسخة يفحص مرجع الإقفال مقابل السنوات التي ستبقى فعلاً وليس حقلاً قديماً داخل البيانات', async () => {
   const write = vi.fn()
@@ -399,4 +407,23 @@ it('فشل تصريف الطوابير يمنع النسخ والكتابة قب
   fireEvent.click(await selectBackup(backup({ journal: [], treasuries: [] }, { state: { fiscalYears: years } })))
   await waitFor(() => expect(useToast.getState().msg).toContain('تعذر تصريف الحفظ'))
   expect(takeBackup).not.toHaveBeenCalled(); expect(setting).not.toHaveBeenCalled(); expect(store).not.toHaveBeenCalled()
+})
+
+it('استعادة JSON تنتظر كاتباً مقبولاً في النافذة قبل فحص النسخة أو الكتابة', async () => {
+  const { enterRestoreSensitiveWriter, restoreWriterBarrierActive } = await import('../src/data/restoreWriterBarrier.ts')
+  const leave = enterRestoreSensitiveWriter()!
+  const setting = vi.fn(async () => { throw new Error('test failure') }), store = vi.fn()
+  vi.spyOn(persistence, 'settingsAppStorage').mockReturnValue({ getItem: vi.fn(), setItem: setting, removeItem: vi.fn() })
+  vi.spyOn(persistence, 'appStorage').mockReturnValue({ getItem: vi.fn(), setItem: store, removeItem: vi.fn() })
+  try {
+    const button = await selectBackup(backup({ journal: [], treasuries: [] }, { state: { fiscalYears: years } }))
+    fireEvent.click(button)
+    expect(restoreWriterBarrierActive()).toBe(true)
+    expect(setting).not.toHaveBeenCalled(); expect(store).not.toHaveBeenCalled()
+    leave()
+    await waitFor(() => expect(setting).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('لا يحمي ذلك النوافذ الأخرى'))
+    expect(restoreWriterBarrierActive()).toBe(true)
+    expect(store).not.toHaveBeenCalled()
+  } finally { leave() }
 })

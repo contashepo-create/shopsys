@@ -23,6 +23,7 @@ import { assertRestoreRecordsPreserved } from '../../core/restoreRecordsGuard.ts
 import { assertAttachmentRestorePreserved } from '../../core/attachmentRestoreGuard.ts'
 import { appStorage, settingsAppStorage, flushPendingDesktopSnapshots, readDesktopBackupPair } from '../../data/persistentStorage.ts'
 import { readBackupSnapshot } from '../../data/backupSnapshot.ts'
+import { acquireRestoreWriterBarrier } from '../../data/restoreWriterBarrier.ts'
 import { listPreWipeBackups, readPreWipeBackup, type PreWipeBackupMeta } from '../../data/preWipeBackup.ts'
 import { desktopDatabaseStorage, desktopBackupNow, isElectronRuntime, desktopKeyRecoveryBridge } from '../../data/desktopBridge.ts'
 import { Btn, Modal, inputCls, useToast } from '../components/ui.tsx'
@@ -173,7 +174,9 @@ export function BackupPage() {
     let restoreComplete = false
     let unsubscribeData: (() => void) | undefined
     let unsubscribeApp: (() => void) | undefined
+    let releaseWriterBarrier: (() => void) | undefined
     try {
+      releaseWriterBarrier = await acquireRestoreWriterBarrier()
       if (isStorageSealed()) throw new Error('التخزين مختوم بعد استيراد المفتاح — أعد تشغيل التطبيق قبل الاستعادة')
       const backup = parseBackup(pending.raw) // تحقق ثانٍ لحظة التنفيذ
       const unwrapPersisted = (value: unknown, live: Record<string, unknown>): Record<string, unknown> => {
@@ -284,13 +287,17 @@ export function BackupPage() {
       restoreComplete = true
     } catch (err) {
       if (restoreWriteStarted) {
-        const warning = `تعذر تأكيد الاستعادة بعد بدء الكتابة. قد تكون الإعدادات أو البيانات قد تغيرت جزئياً؛ لا تتابع العمل أو تعِد المحاولة قبل مراجعة النسخ والمخزنين. السبب: ${(err as Error).message}`
+        const warning = `تعذر تأكيد الاستعادة بعد بدء الكتابة. قد تكون الإعدادات أو البيانات قد تغيرت جزئياً؛ لا تتابع العمل أو تعِد المحاولة قبل مراجعة النسخ والمخزنين. أُوقفت طلبات الشبكة والمزامنة في هذه النافذة حتى إعادة تشغيلها، ولا يحمي ذلك النوافذ الأخرى. السبب: ${(err as Error).message}`
         setPartialRestoreWarning(warning)
         toast.show(warning, 'error')
       } else toast.show((err as Error).message, 'error')
     } finally {
       unsubscribeData?.()
       unsubscribeApp?.()
+      // بعد بدء الكتابة، حتى الفشل قد يعني استعادة جزئية أو ردّاً مفقوداً.
+      // لا نعيد تفعيل كتّاب هذه النافذة حتى إعادة تشغيلها ومراجعة البيانات.
+      // لا يحجز هذا الحاجز النوافذ أو العمليات الأخرى ولا يجعل الكتابة ذرية.
+      if (!restoreComplete && !restoreWriteStarted) releaseWriterBarrier?.()
       if (!restoreComplete) {
         restoringJsonRef.current = false
         setRestoringJson(false)

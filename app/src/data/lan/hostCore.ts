@@ -9,6 +9,7 @@
  * نقية تماماً: تُوصل بأي قناة (WebSocket في التطبيق، قناة ذاكرة في البوابات)
  * وتُغرس فوق أي متجر يشبه عقد LanStoreLike — لا تعتمد على Electron إطلاقاً.
  */
+import { enterRestoreSensitiveWriter, restoreWriterBarrierActive } from '../restoreWriterBarrier.ts'
 import {
   LAN_SESSION_FNS,
   LAN_SESSION_KEYS,
@@ -159,6 +160,11 @@ export class LanHostCore {
       session.send({ op: 'error', message: 'رسالة غير صالحة من جهاز العميل' })
       return
     }
+    if (restoreWriterBarrierActive()) {
+      if (msg.op === 'call') session.send({ op: 'result', id: msg.id, ok: false, error: 'الاستعادة جارية على المضيف — لم تُنفّذ العملية' })
+      else session.send({ op: 'error', message: 'الاستعادة جارية على المضيف — أعد الاتصال بعد انتهائها' })
+      return
+    }
     switch (msg.op) {
       case 'pair':
         this.handlePair(session, msg.code, msg.deviceName)
@@ -228,6 +234,11 @@ export class LanHostCore {
     }
     if (typeof fn !== 'string' || LAN_FORBIDDEN_FNS.has(fn)) {
       session.send({ op: 'result', id: callId, ok: false, error: 'هذه العملية الإدارية تُنفَّذ من جهاز المالك مباشرة ولا تُتاح عبر الشبكة' })
+      return
+    }
+    const leaveWriter = enterRestoreSensitiveWriter()
+    if (!leaveWriter) {
+      session.send({ op: 'result', id: callId, ok: false, error: 'الاستعادة جارية على المضيف — لم تُنفّذ العملية' })
       return
     }
     const generation = session.generation
@@ -319,7 +330,7 @@ export class LanHostCore {
         this.rev += 1
         this.broadcast({ op: 'patch', rev: this.rev, patch })
       }
-    })
+    }).finally(leaveWriter)
   }
 
   /** بث رسالة لكل الجلسات المسلّمة. */
