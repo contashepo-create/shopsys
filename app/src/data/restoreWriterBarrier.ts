@@ -35,6 +35,22 @@ export function enterRestoreSensitiveWriter(): (() => void) | null {
   }
 }
 
+/** لا تبدأ إعادة ترطيب بعد حجز الاستعادة، وانتظر ما بدأ منها قبل الحجز. */
+export function trackRestoreSensitiveHydration(work: () => void | Promise<void>): void | Promise<void> {
+  assertRestoreLocalWritesAllowed()
+  const leave = enterRestoreSensitiveWriter()
+  if (!leave) throw new Error('استعادة البيانات جارية — لم تبدأ إعادة الترطيب')
+  try {
+    const result = work()
+    if (result && typeof result.then === 'function') return Promise.resolve(result).finally(leave)
+    leave()
+    return result
+  } catch (error) {
+    leave()
+    throw error
+  }
+}
+
 /**
  * يبدأ المنع فوراً قبل انتظار أي كاتب. إذا لم تنتهِ الكتابات في المهلة،
  * يفشل قبل الاستعادة ويُحرّر الحاجز؛ لا يدّعي إلغاء العملية القديمة.

@@ -1,4 +1,4 @@
-import { assertRestoreLocalWritesAllowed } from './restoreWriterBarrier.ts'
+import { assertRestoreLocalWritesAllowed, trackRestoreSensitiveHydration } from './restoreWriterBarrier.ts'
 import { LETTER_TEMPLATES, validSavedLetterTemplate, type SavedLetterTemplate } from '../core/letterLayout.ts'
 import { nextLetterReference, parseAutomaticLetterReference, validateLetter, type Letter } from '../core/letters.ts'
 /**
@@ -26059,10 +26059,7 @@ useRawDataStore.setState = ((partial, replace) => {
 // Zustand لا ينشئ واجهة persist في بيئة بلا تخزين (مثل تشغيل Node).
 if (useRawDataStore.persist) {
   const rawRestoreDataRehydrate = useRawDataStore.persist.rehydrate.bind(useRawDataStore.persist)
-  useRawDataStore.persist.rehydrate = () => {
-    assertRestoreLocalWritesAllowed()
-    return rawRestoreDataRehydrate()
-  }
+  useRawDataStore.persist.rehydrate = () => trackRestoreSensitiveHydration(rawRestoreDataRehydrate)
 }
 
 function useScopedDataStore(): DataState

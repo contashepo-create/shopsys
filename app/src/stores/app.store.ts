@@ -1,4 +1,4 @@
-import { assertRestoreLocalWritesAllowed } from '../data/restoreWriterBarrier.ts'
+import { assertRestoreLocalWritesAllowed, trackRestoreSensitiveHydration } from '../data/restoreWriterBarrier.ts'
 /**
  * مخزن حالة التطبيق — الإعدادات العامة والثيم ومعالج أول تشغيل
  * (اليوم: localStorage — غداً: جدول settings في SQLite عبر نفس الواجهة)
@@ -1794,10 +1794,7 @@ useAppStore.setState = ((partial, replace) => {
 // Zustand لا ينشئ واجهة persist في بيئة بلا تخزين (مثل تشغيل Node).
 if (useAppStore.persist) {
   const rawRestoreAppRehydrate = useAppStore.persist.rehydrate.bind(useAppStore.persist)
-  useAppStore.persist.rehydrate = () => {
-    assertRestoreLocalWritesAllowed()
-    return rawRestoreAppRehydrate()
-  }
+  useAppStore.persist.rehydrate = () => trackRestoreSensitiveHydration(rawRestoreAppRehydrate)
 }
 
 /* نوافذ الأقمار الحرة (سطح المكتب): إعدادات/مظهر غُيّرت في نافذة أخرى تصل

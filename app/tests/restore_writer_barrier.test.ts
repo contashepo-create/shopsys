@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { acquireRestoreWriterBarrier, enterRestoreSensitiveWriter, restoreWriterBarrierActive } from '../src/data/restoreWriterBarrier.ts'
+import { acquireRestoreWriterBarrier, enterRestoreSensitiveWriter, restoreWriterBarrierActive, trackRestoreSensitiveHydration } from '../src/data/restoreWriterBarrier.ts'
 import { LanHostCore } from '../src/data/lan/hostCore.ts'
 
 const tick = () => new Promise(resolve => setTimeout(resolve, 0))
@@ -17,6 +17,23 @@ describe('حاجز كتّاب هذا المُصيّر قبل استعادة JSON
   expect(enterRestoreSensitiveWriter()).toBeNull()
   release(); release(); expect(restoreWriterBarrierActive()).toBe(false)
   const next = enterRestoreSensitiveWriter(); expect(next).not.toBeNull(); next!()
+ })
+ it('ينتظر إعادة الترطيب المقبولة ويمنع إعادة ترطيب جديدة حتى تحرير الاستعادة', async () => {
+  let finish!: () => void
+  const hydration = trackRestoreSensitiveHydration(() => new Promise<void>(resolve => { finish = resolve }))
+  let acquired = false
+  const waiting = acquireRestoreWriterBarrier().then(release => { acquired = true; return release })
+  expect(() => trackRestoreSensitiveHydration(() => {})).toThrow(/استعادة البيانات جارية/)
+  await tick(); expect(acquired).toBe(false)
+  finish(); await hydration
+  const release = await waiting
+  expect(acquired).toBe(true); release()
+  expect(() => trackRestoreSensitiveHydration(() => {})).not.toThrow()
+ })
+ it('يرفع خطأ الترطيب ويحرر عداد الكاتب في النجاح والفشل المتزامن وغير المتزامن', async () => {
+  expect(() => trackRestoreSensitiveHydration(() => { throw new Error('sync failure') })).toThrow('sync failure')
+  await expect(trackRestoreSensitiveHydration(() => Promise.reject(new Error('async failure')))).rejects.toThrow('async failure')
+  const release = await acquireRestoreWriterBarrier(100); release()
  })
  it('عند تعذر تصريف كاتب في المهلة تفشل الاستعادة ويُفتح الحاجز دون ادعاء إلغاء الكاتب', async () => {
   const writer = enterRestoreSensitiveWriter()!

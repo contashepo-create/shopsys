@@ -463,6 +463,30 @@ it('فشل تصريف الطوابير يمنع النسخ والكتابة قب
   expect(takeBackup).not.toHaveBeenCalled(); expect(setting).not.toHaveBeenCalled(); expect(store).not.toHaveBeenCalled()
 })
 
+it('تحجز الاستعادة بعد انتهاء إعادة ترطيب فعلية بدأت في مخزن البيانات', async () => {
+  const persist = useRawDataStore.persist
+  const oldStorage = persist.getOptions().storage
+  let finish!: (value: null) => void
+  const getItem = vi.fn(() => new Promise<null>(resolve => { finish = resolve }))
+  persist.setOptions({ storage: { getItem, setItem: vi.fn(), removeItem: vi.fn() } })
+  let releaseBarrier: (() => void) | undefined
+  try {
+    const hydration = persist.rehydrate()
+    expect(getItem).toHaveBeenCalledTimes(1)
+    let acquired = false
+    const waiting = acquireBarrier(3000).then(release => { acquired = true; return release })
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(acquired).toBe(false)
+    expect(() => persist.rehydrate()).toThrow(/استعادة البيانات جارية/)
+    finish(null); await hydration
+    releaseBarrier = await waiting
+    expect(acquired).toBe(true)
+  } finally {
+    releaseBarrier?.()
+    persist.setOptions({ storage: oldStorage })
+  }
+})
+
 it('استعادة JSON تنتظر كاتباً مقبولاً في النافذة قبل فحص النسخة أو الكتابة', async () => {
   const { enterRestoreSensitiveWriter, restoreWriterBarrierActive } = await import('../src/data/restoreWriterBarrier.ts')
   const leave = enterRestoreSensitiveWriter()!
