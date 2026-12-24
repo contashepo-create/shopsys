@@ -3025,6 +3025,8 @@ interface DataState {
    * قيد واحد متوازن بنيوياً (4105 إيراد / 5106 مصاريف / 2102 ضريبة)
    */
   postTrip: (args: {
+    /** تحفظ المرفقات المعلقة في تحديث حالة النقلة والقيد نفسه. */
+    attachments?: InvoiceAttachmentInput[]
     customerId: number | null
     vehicleId: number | null
     driverId: number | null
@@ -3044,6 +3046,7 @@ interface DataState {
   }) => Trip
   /** تعديل نقلة مسجلة مع عكس القيد القديم وإعادة بناء القيد الجديد */
   updateTrip: (args: {
+    attachments?: InvoiceAttachmentInput[]
     tripId: number
     customerId: number | null
     vehicleId: number | null
@@ -4121,7 +4124,7 @@ function stampApprovalDocDate(payload: string, kind: ApprovalDocKind): string {
   return serializeApprovalPayload(obj)
 }
 
-function makeInvoiceAttachments(existing: DocumentFile[], floor: number, input: InvoiceAttachmentInput[] | undefined, kind: 'sale' | 'purchase', documentId: number): DocumentFile[] {
+function makeDocumentAttachments(existing: DocumentFile[], floor: number, input: InvoiceAttachmentInput[] | undefined, kind: 'sale' | 'purchase' | 'trip', documentId: number): DocumentFile[] {
   if (input === undefined) return []
   if (!Array.isArray(input)) throw new Error('قائمة مرفقات الفاتورة غير صالحة')
   const start = nextId(existing, floor)
@@ -8747,7 +8750,7 @@ export const useRawDataStore = create<DataState>()(
         let payload = input.payload
         if (input.kind === 'sale') {
           const parsed = deserializeApprovalPayload<Parameters<DataState['postSale']>[0]>(payload)
-          if (parsed?.attachments !== undefined) makeInvoiceAttachments(state.documentFiles, state.idFloors?.documentFiles ?? 0, parsed.attachments, 'sale', 0)
+          if (parsed?.attachments !== undefined) makeDocumentAttachments(state.documentFiles, state.idFloors?.documentFiles ?? 0, parsed.attachments, 'sale', 0)
           if (parsed?.sourceDraftId?.trim() && !parsed.__sourceDraftEvidence && Array.isArray(parsed.lines)) {
             const normalized = { ...parsed, lines: parsed.lines.map(normalizeSaleMovementLine) }
             payload = serializeApprovalPayload({ ...parsed, __sourceDraftEvidence: draftInputEvidence(normalized) })
@@ -9838,7 +9841,7 @@ export const useRawDataStore = create<DataState>()(
         /* منع التكرار عند إعادة المحاولة بعد ضياع رد الحفظ (عقد sourceDraftId) */
         const sourceDraftId = rawInv.sourceDraftId?.trim()
         // افحص قبل إنشاء طلب اعتماد أيضاً، حتى لا يحبس مرفق تالف طلباً غير قابل للتنفيذ.
-        makeInvoiceAttachments(state.documentFiles, state.idFloors?.documentFiles ?? 0, rawInv.attachments, 'purchase', 0)
+        makeDocumentAttachments(state.documentFiles, state.idFloors?.documentFiles ?? 0, rawInv.attachments, 'purchase', 0)
         /* خصم فاتورة الشراء (تجاري): يُطبَّق على أسعار السطور **قبل** توزيع
            المصاريف وضريبة المدخلات، فلا تُحسب ضريبة على خصم لم يُدفع ولا
            يُبالغ في قيمة المخزون ودين المورد. الشاشة المتقدمة كانت تفعل ذلك
@@ -10416,7 +10419,7 @@ export const useRawDataStore = create<DataState>()(
         }
         const purchaseOrders = linkedOrder ? state.purchaseOrders.map(order => order.id === linkedOrder!.id ? linkedOrder! : order) : state.purchaseOrders
         const pendingPartOrders = reconcilePartOrders(state.pendingPartOrders, state.purchaseOrders, purchaseOrders)
-        const invoiceAttachments = makeInvoiceAttachments(state.documentFiles, state.idFloors?.documentFiles ?? 0, inv.attachments, 'purchase', invoice.id)
+        const invoiceAttachments = makeDocumentAttachments(state.documentFiles, state.idFloors?.documentFiles ?? 0, inv.attachments, 'purchase', invoice.id)
         set({
           purchases: [...state.purchases, invoice],
           purchaseOrders,
@@ -10605,7 +10608,7 @@ export const useRawDataStore = create<DataState>()(
       postSale: (rawArgs) => {
         const state = get()
         const sourceDraftId = rawArgs.sourceDraftId?.trim()
-        makeInvoiceAttachments(state.documentFiles, state.idFloors?.documentFiles ?? 0, rawArgs.attachments, 'sale', 0)
+        makeDocumentAttachments(state.documentFiles, state.idFloors?.documentFiles ?? 0, rawArgs.attachments, 'sale', 0)
         const normalizedArgs = { ...rawArgs, lines: rawArgs.lines.map(normalizeSaleMovementLine) }
         const evidence = sourceDraftId ? (rawArgs.__approvalBypass ? rawArgs.__sourceDraftEvidence : draftInputEvidence(normalizedArgs)) : undefined
         if (sourceDraftId) {
@@ -11283,7 +11286,7 @@ export const useRawDataStore = create<DataState>()(
           amountMinor: expense.taxTreatment === 'exclusive' ? expense.amountMinor + Math.round(expense.amountMinor * expense.taxPercent / 100) : expense.amountMinor,
           excessMinor: 0, description: `[sale:${saleId}] ${expense.label}`, treasury: null, projectId: expense.projectId ?? null, purchaseId: null, journalEntryId: entryId,
         }))
-        const invoiceAttachments = makeInvoiceAttachments(state.documentFiles, state.idFloors?.documentFiles ?? 0, args.attachments, 'sale', sale.id)
+        const invoiceAttachments = makeDocumentAttachments(state.documentFiles, state.idFloors?.documentFiles ?? 0, args.attachments, 'sale', sale.id)
         set({
           sales: [...state.sales, sale], journal: [...state.journal, entry, ...commissionEntries], items: updatedItems,
           ...(invoiceAttachments.length ? { documentFiles: [...state.documentFiles, ...invoiceAttachments] } : {}),
@@ -16290,6 +16293,8 @@ export const useRawDataStore = create<DataState>()(
 
       postTrip: (args) => {
         const state = get()
+        const tripId = nextId(state.trips, state.idFloors?.trips ?? 0)
+        const attachments = makeDocumentAttachments(state.documentFiles, state.idFloors?.documentFiles ?? 0, args.attachments, 'trip', tripId)
         // 1) تحقق شامل قبل أي كتابة
         const errors = validateTrip(args.input)
         if (args.customerId != null && !state.customers.some((c) => c.id === args.customerId)) errors.push('العميل غير موجود')
@@ -16324,7 +16329,6 @@ export const useRawDataStore = create<DataState>()(
 
         // 2) الإجماليات والقيد بالنواة الخالصة
         const totals = totalsProbe
-        const tripId = nextId(state.trips, state.idFloors?.trips ?? 0)
         const entryId = nextId(state.journal, state.idFloors?.journal ?? 0)
         const now = localIsoTimestamp()
         const tripNumber = `TR-${String(tripId).padStart(4, '0')}`
@@ -16432,13 +16436,14 @@ export const useRawDataStore = create<DataState>()(
           terminalTransaction = { id: crypto.randomUUID(), idempotencyKey: `logistics-trip:${tripId}:terminal:${terminal.id}`, kind: 'charge', terminalId: terminal.id, branchId: terminal.branchId, userId: state.currentUserId ?? 0, documentType: 'logistics_trip', documentId: String(tripId), amountMinor: paidNow, providerReference: args.terminalPayment.providerReference.trim() || `AUTO-${crypto.randomUUID()}`, occurredAt: now, cardLast4: args.terminalPayment.cardLast4 }
           const terminalErrors = validateTerminalTransaction(terminalTransaction); if (terminalErrors.length) throw new Error(terminalErrors.join(' — '))
         }
-        set({ trips: [...state.trips, trip], journal: newJournal, driverDues: newDues, custodyTxs: newCustodyTxs, ...(terminalTransaction ? { paymentTerminalTransactions: [...state.paymentTerminalTransactions, terminalTransaction] } : {}) })
+        set({ trips: [...state.trips, trip], journal: newJournal, driverDues: newDues, custodyTxs: newCustodyTxs, ...(terminalTransaction ? { paymentTerminalTransactions: [...state.paymentTerminalTransactions, terminalTransaction] } : {}), ...(attachments.length ? { documentFiles: [...state.documentFiles, ...attachments] } : {}) })
         return trip
       },
       updateTrip: (args) => {
         const state = get()
         const existing = state.trips.find((t) => t.id === args.tripId)
         if (!existing) throw new Error('النقلة غير موجودة')
+        const attachments = makeDocumentAttachments(state.documentFiles, state.idFloors?.documentFiles ?? 0, args.attachments, 'trip', existing.id)
         // هذا المسار يعكس قيد النقلة ويستبدله دون إعادة بناء تاريخ العهدة.
         // أوقفه بدلاً من ترك حركة ملف مرتبطة بقيد معكوس أو إنشاء 1108 بلا حركة.
         if (existing.custodyFileId != null || existing.expenses.some(row => row.source === 'custody') || args.input.expenses.some(row => row.source === 'custody') || state.custodyTxs.some(row => row.journalEntryId === existing.journalEntryId)) throw new Error('تعديل نقلة مرتبطة بعهدة غير مدعوم بأدلة عكس كافية — راجعها بمستند تصحيح مستقل')
@@ -16615,6 +16620,7 @@ export const useRawDataStore = create<DataState>()(
           trips: state.trips.map((t) => (t.id === existing.id ? updatedTrip : t)),
           journal: nextJournal,
           driverDues: nextDues,
+          ...(attachments.length ? { documentFiles: [...state.documentFiles, ...attachments] } : {}),
         })
         return updatedTrip
       },

@@ -317,7 +317,7 @@ const footerOf = (src) => {
     const start = repo.indexOf(`      ${fn}: (`)
     const end = repo.indexOf('\n      },', start)
     const body = repo.slice(start, end)
-    assert.ok(start >= 0 && end > start && body.includes(`makeInvoiceAttachments(state.documentFiles, state.idFloors?.documentFiles ?? 0, ${kind === 'sale' ? 'args' : 'inv'}.attachments, '${kind}'`), `${fn}: لا يبني المرفقات من وسيط الترحيل`)
+    assert.ok(start >= 0 && end > start && body.includes(`makeDocumentAttachments(state.documentFiles, state.idFloors?.documentFiles ?? 0, ${kind === 'sale' ? 'args' : 'inv'}.attachments, '${kind}'`), `${fn}: لا يبني المرفقات من وسيط الترحيل`)
     assert.ok(body.includes('documentFiles: [...state.documentFiles, ...invoiceAttachments]'), `${fn}: لا يحفظ المرفقات مع الفاتورة`)
   }
 

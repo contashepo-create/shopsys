@@ -65,7 +65,7 @@ export function TripsPage() {
     trips, tripExpenses, vehicles, employees, customers, items, journal,
     paymentTerminals, appUsers, currentUserId,
     postTrip, updateTrip, refundTrip, driverDues, getDriverDueBalance, settleDriverDues,
-    ensureServiceItemForFreeLine, addEmployee, addDocumentFile,
+    ensureServiceItemForFreeLine, addEmployee,
   } = useDataStore()
   const { setup } = useAppStore()
   const toast = useToast()
@@ -448,10 +448,12 @@ export function TripsPage() {
       })
       const finalInput = { ...draftInput, lines: finalizedLines }
       const addedByName = appUsers.find((u) => u.id === currentUserId)?.nameAr ?? setup.ownerName ?? 'المالك'
+      const pendingAttachments = attachments.map(({ name, mime, dataUrl }) => ({ name, mime, dataUrl, addedBy: addedByName }))
 
       if (editingTrip) {
         const updated = updateTrip({
           tripId: editingTrip.id,
+          attachments: pendingAttachments,
           customerId: customerId ? Number(customerId) : null,
           vehicleId: vehicleId ? Number(vehicleId) : null,
           driverId: driverId ? Number(driverId) : null,
@@ -462,9 +464,6 @@ export function TripsPage() {
           driverCommissionMinor: driverCommission.trim() && driverId ? toMinor(driverCommission, cur.decimals) : 0,
           creditLimitOverrideBy: creditLimitOverrideBy ?? null,
         })
-        for (const att of attachments) {
-          addDocumentFile({ documentKind: 'trip', documentId: updated.id, name: att.name, mime: att.mime, dataUrl: att.dataUrl, addedBy: addedByName })
-        }
         toast.show(`تم تعديل فاتورة النقلة ${updated.tripNumber} وتحديث قيدها المحاسبي ✅`)
         setOpen(false)
         return
@@ -472,6 +471,7 @@ export function TripsPage() {
 
       const terminal = availableTerminals.find((row) => row.id === terminalId)
       const trip = postTrip({
+        attachments: pendingAttachments,
         customerId: customerId ? Number(customerId) : null,
         vehicleId: vehicleId ? Number(vehicleId) : null,
         driverId: driverId ? Number(driverId) : null,
@@ -483,9 +483,6 @@ export function TripsPage() {
         driverCommissionMinor: driverCommission && driverId ? toMinor(driverCommission, cur.decimals) : 0,
         creditLimitOverrideBy: creditLimitOverrideBy ?? null,
       })
-      for (const att of attachments) {
-        addDocumentFile({ documentKind: 'trip', documentId: trip.id, name: att.name, mime: att.mime, dataUrl: att.dataUrl, addedBy: addedByName })
-      }
       const due = trip.totals.grandMinor - (trip.paidMinor ?? (trip.payment === 'cash' ? trip.totals.grandMinor : 0))
       toast.show(`رُحّلت فاتورة النقلة ${trip.tripNumber}${due > 0 ? ` — متبقٍ على العميل ${fmt(due)}` : ''} ${cur.symbol} ✅`)
       setOpen(false)
