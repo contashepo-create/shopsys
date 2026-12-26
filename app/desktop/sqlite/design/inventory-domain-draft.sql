@@ -44,3 +44,8 @@ CREATE TABLE domain_variant_stock (
  revision INTEGER NOT NULL DEFAULT 1 CHECK(revision > 0)
 ) STRICT;
 CREATE INDEX domain_variant_stock_item ON domain_variant_stock(item_id,color,size);
+-- دليل العدد والترتيب يكتشف فقد آخر صف عرضياً، وليس حماية من التلاعب بالدليل نفسه.
+CREATE TABLE domain_inventory_manifest (
+ collection TEXT PRIMARY KEY CHECK(collection IN ('stockMoves','batches','serials','variantStocks')),
+ row_count INTEGER NOT NULL CHECK(row_count >= 0)
+) STRICT;

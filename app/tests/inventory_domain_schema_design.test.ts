@@ -30,3 +30,52 @@ describe('مسودة دفاتر المخزون — ليست ترحيلاً',()=>
   const db=dbMemory();try{db.exec(item);expect(()=>db.exec(batch.replace(',1.25,',",'invalid',"))).toThrow();expect(()=>db.exec(batch.replace("'[\"warehouseId\"]'","'{}'"))).toThrow()}finally{db.close()}
  })
 })
+
+import { importInventoryDomainDraft, exportInventoryDomainDraft, inventoryDraftKnownFieldGroups } from '../desktop/sqlite/design/inventory-domain-codec.ts'
+import ts from 'typescript'
+const state = () => ({
+ stockMoves:[{id:1,itemId:2,date:'2026-01-01',qtyDelta:1.25,balanceAfter:1.25,reason:'شراء',docType:'purchase',docId:7,byUser:'مالك',legacy:{present:null}}],
+ batches:[{id:4,itemId:2,expiryDate:null,qty:1.25,purchaseId:null,receivedAt:'2026-01-01',lotNumber:null,unknown:[1,{x:2}]},{id:5,itemId:2,warehouseId:null,expiryDate:'2027-01-01',qty:0.5,purchaseId:0,receivedAt:'2026-01-02'}],
+ serials:[{id:6,itemId:2,serial:'ABCD',status:'in_stock',purchaseId:null,saleId:null,soldAt:null,warrantyMonths:12,receivedAt:'2026-01-01',expiryBatch:{id:4,legacy:true},expiryLinkEvidence:{reason:'قديم',at:'2026-01-01',by:'مالك'}}],
+ variantStocks:[{itemId:2,color:'أزرق',size:'M',qty:0.5,legacy:false},{itemId:2,color:'',size:'L',qty:0}],
+})
+it('يستعيد الحركات والدفعات والسيريالات والمتغيرات بترتيبها وأدلتها دون تسوية أرصدة',()=>{
+ const db=dbMemory(), input=state();try{db.exec(item);importInventoryDomainDraft(db,input);expect(exportInventoryDomainDraft(db)).toEqual(input);expect(db.pragma('foreign_key_check')).toEqual([])}finally{db.close()}
+})
+it('يرفض فقد آخر سجل أو تبديل الترتيب أو التلاعب بدليل الحقول',()=>{
+ for(const sql of ['DELETE FROM domain_stock_batches WHERE id=5','UPDATE domain_variant_stock SET position=4 WHERE position=1',"UPDATE domain_serial_units SET present_keys_json='[]' WHERE id=6", "DELETE FROM domain_inventory_manifest WHERE collection='serials'"]) {
+  const db=dbMemory();try{db.exec(item);importInventoryDomainDraft(db,state());db.exec(sql);expect(()=>exportInventoryDomainDraft(db)).toThrow()}finally{db.close()}
+ }
+})
+it('يتراجع عن كل دفاتر المخزون عند مرجع يتيم أو قيمة غير قابلة للتمثيل دون فقد',()=>{
+ for(const failure of ['item','infinite','unknown','negative-zero']) {
+  const db=dbMemory(), input=state();try{
+   db.exec(item)
+   if(failure==='item') input.batches[1].itemId=999
+   if(failure==='infinite') input.variantStocks[0].qty=Infinity
+   if(failure==='unknown') (input.serials[0] as Record<string,unknown>).unknown=Infinity
+   if(failure==='negative-zero') input.variantStocks[0].qty=-0
+   expect(()=>importInventoryDomainDraft(db,input)).toThrow()
+   for(const table of ['domain_stock_moves','domain_stock_batches','domain_serial_units','domain_variant_stock','domain_inventory_manifest']) expect(db.prepare(`SELECT COUNT(*) n FROM ${table}`).get()).toEqual({n:0})
+  }finally{db.close()}
+ }
+})
+it('يرفض هدفاً غير فارغ وقاعدة ملفية أو مفاتيح خارجية معطلة',()=>{
+ const db=dbMemory();try{db.exec(item);importInventoryDomainDraft(db,state());expect(()=>importInventoryDomainDraft(db,state())).toThrow(/ليس فارغاً/)}finally{db.close()}
+ const file=new Database(''), noForeignKeys=new Database(':memory:')
+ try{file.pragma('foreign_keys=ON');noForeignKeys.pragma('foreign_keys=OFF');for(const candidate of [file,noForeignKeys]) expect(()=>importInventoryDomainDraft(candidate,state())).toThrow(/قاعدة ذاكرة/)}finally{file.close();noForeignKeys.close()}
+})
+
+it('يسجل كل حقل حالي في أنواع المخزون صراحة في عمود أو دليل مركب دون تداخل',()=>{
+ const entries=[['stockMoves','../src/core/projectOps.ts','StockMove'],['batches','../src/core/batches.ts','StockBatch'],['serials','../src/core/serials.ts','SerialUnit'],['variantStocks','../src/core/variants.ts','VariantStock']] as const
+ const coverage=inventoryDraftKnownFieldGroups()
+ for(const [group,path,name] of entries) {
+  const file=ts.createSourceFile(path,readFileSync(new URL(path,import.meta.url),'utf8'),ts.ScriptTarget.Latest,true)
+  const declaration=file.statements.find(node=>ts.isInterfaceDeclaration(node) && node.name.text===name)
+  if(!declaration || !ts.isInterfaceDeclaration(declaration)) throw new Error(`واجهة مفقودة: ${name}`)
+  const keys=declaration.members.map(member=>{if(!ts.isPropertySignature(member) || !ts.isIdentifier(member.name)) throw new Error(`حقل غير مدعوم: ${name}`);return member.name.text})
+  const mapped=[...coverage[group].columns,...coverage[group].extra]
+  expect(new Set(mapped).size).toBe(mapped.length)
+  expect(mapped.sort()).toEqual(keys.sort())
+ }
+})
