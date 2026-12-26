@@ -21,6 +21,12 @@ describe('جرد تصميم ملكية المخزنين', () => {
   for (const [name,file] of [['JournalEntry','src/core/ledger.ts'],['JournalLine','src/core/ledger.ts'],['FiscalYear','src/core/fiscal.ts'],['Project','src/core/contracting.ts']]) expect(nested.definitions.some(d => d.name === name && d.file === file)).toBe(true)
   expect(nested.unresolved).toEqual([])
  })
+ it('يحصر استدعاءات التخزين المباشرة دون قراءة بيانات مستخدم', () => {
+  expect(execFileSync(process.execPath, ['scripts/gen_storage_access_inventory.mjs', '--check'], {cwd:root, encoding:'utf8'})).toContain('matches')
+  const report=JSON.parse(readFileSync(resolve(root, '../docs/جرد-استدعاءات-التخزين-المحلي.json'), 'utf8')) as {accesses:{file:string;receiver:string;operation:string}[]}
+  expect(report.accesses.some(a => a.file==='src/data/secureStorage.ts' && a.receiver==='localStorage' && a.operation==='getItem')).toBe(true)
+  expect(report.accesses.some(a => a.receiver==='sessionStorage')).toBe(true)
+ })
  it('يطابق الاستثناءات والبدائل الفعلية في partialize وليس مجرد أسماء مفترضة', () => {
   const file = 'src/stores/app.store.ts'
   const source = ts.createSourceFile(file, readFileSync(resolve(root, file), 'utf8'), ts.ScriptTarget.Latest, true)

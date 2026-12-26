@@ -1,0 +1,614 @@
+{
+  "description": "Static direct storage call sites only; aliases, computed access, IPC, desktop files, key resolution and historical data need separate investigation. No runtime storage is read.",
+  "accesses": [
+    {
+      "file": "src/App.tsx",
+      "line": 833,
+      "receiver": "localStorage",
+      "operation": "getItem",
+      "keyExpression": "TAB_LOCK_KEY"
+    },
+    {
+      "file": "src/App.tsx",
+      "line": 837,
+      "receiver": "localStorage",
+      "operation": "setItem",
+      "keyExpression": "TAB_LOCK_KEY"
+    },
+    {
+      "file": "src/App.tsx",
+      "line": 843,
+      "receiver": "localStorage",
+      "operation": "getItem",
+      "keyExpression": "TAB_LOCK_KEY"
+    },
+    {
+      "file": "src/App.tsx",
+      "line": 844,
+      "receiver": "localStorage",
+      "operation": "removeItem",
+      "keyExpression": "TAB_LOCK_KEY"
+    },
+    {
+      "file": "src/App.tsx",
+      "line": 1001,
+      "receiver": "localStorage",
+      "operation": "setItem",
+      "keyExpression": "`shopsys-hourly-${slot}`"
+    },
+    {
+      "file": "src/core/applog.ts",
+      "line": 55,
+      "receiver": "localStorage",
+      "operation": "getItem",
+      "keyExpression": "LOG_KEY"
+    },
+    {
+      "file": "src/core/applog.ts",
+      "line": 74,
+      "receiver": "localStorage",
+      "operation": "setItem",
+      "keyExpression": "LOG_KEY"
+    },
+    {
+      "file": "src/data/persistentStorage.ts",
+      "line": 1069,
+      "receiver": "localStorage",
+      "operation": "getItem",
+      "keyExpression": "name"
+    },
+    {
+      "file": "src/data/persistentStorage.ts",
+      "line": 1070,
+      "receiver": "localStorage",
+      "operation": "setItem",
+      "keyExpression": "name"
+    },
+    {
+      "file": "src/data/persistentStorage.ts",
+      "line": 1071,
+      "receiver": "localStorage",
+      "operation": "removeItem",
+      "keyExpression": "name"
+    },
+    {
+      "file": "src/data/recentLogins.ts",
+      "line": 31,
+      "receiver": "localStorage",
+      "operation": "getItem",
+      "keyExpression": "RECENT_LOGINS_KEY"
+    },
+    {
+      "file": "src/data/recentLogins.ts",
+      "line": 48,
+      "receiver": "localStorage",
+      "operation": "setItem",
+      "keyExpression": "RECENT_LOGINS_KEY"
+    },
+    {
+      "file": "src/data/recentLogins.ts",
+      "line": 57,
+      "receiver": "localStorage",
+      "operation": "setItem",
+      "keyExpression": "RECENT_LOGINS_KEY"
+    },
+    {
+      "file": "src/data/recentLogins.ts",
+      "line": 68,
+      "receiver": "localStorage",
+      "operation": "removeItem",
+      "keyExpression": "'tahakam-saved-login'"
+    },
+    {
+      "file": "src/data/repo.ts",
+      "line": 4319,
+      "receiver": "localStorage",
+      "operation": "getItem",
+      "keyExpression": "'shopsys-app'"
+    },
+    {
+      "file": "src/data/repo.ts",
+      "line": 4331,
+      "receiver": "localStorage",
+      "operation": "getItem",
+      "keyExpression": "'shopsys-app'"
+    },
+    {
+      "file": "src/data/repo.ts",
+      "line": 4447,
+      "receiver": "localStorage",
+      "operation": "getItem",
+      "keyExpression": "'shopsys-app'"
+    },
+    {
+      "file": "src/data/secureStorage.ts",
+      "line": 14,
+      "receiver": "localStorage",
+      "operation": "getItem",
+      "keyExpression": "SECRET_KEY"
+    },
+    {
+      "file": "src/data/secureStorage.ts",
+      "line": 18,
+      "receiver": "localStorage",
+      "operation": "setItem",
+      "keyExpression": "SECRET_KEY"
+    },
+    {
+      "file": "src/data/secureStorage.ts",
+      "line": 63,
+      "receiver": "localStorage",
+      "operation": "setItem",
+      "keyExpression": "SECRET_KEY"
+    },
+    {
+      "file": "src/data/secureStorage.ts",
+      "line": 81,
+      "receiver": "localStorage",
+      "operation": "getItem",
+      "keyExpression": "name"
+    },
+    {
+      "file": "src/data/secureStorage.ts",
+      "line": 107,
+      "receiver": "localStorage",
+      "operation": "setItem",
+      "keyExpression": "name"
+    },
+    {
+      "file": "src/data/secureStorage.ts",
+      "line": 124,
+      "receiver": "localStorage",
+      "operation": "removeItem",
+      "keyExpression": "name"
+    },
+    {
+      "file": "src/data/sessionAuth.ts",
+      "line": 35,
+      "receiver": "sessionStorage",
+      "operation": "getItem",
+      "keyExpression": "SESSION_AUTH_KEY"
+    },
+    {
+      "file": "src/data/sessionAuth.ts",
+      "line": 60,
+      "receiver": "sessionStorage",
+      "operation": "setItem",
+      "keyExpression": "SESSION_AUTH_KEY"
+    },
+    {
+      "file": "src/data/sessionAuth.ts",
+      "line": 73,
+      "receiver": "sessionStorage",
+      "operation": "removeItem",
+      "keyExpression": "SESSION_AUTH_KEY"
+    },
+    {
+      "file": "src/data/supportAuth.ts",
+      "line": 34,
+      "receiver": "localStorage",
+      "operation": "getItem",
+      "keyExpression": "SUPPORT_TOKEN_KEY"
+    },
+    {
+      "file": "src/data/supportAuth.ts",
+      "line": 46,
+      "receiver": "localStorage",
+      "operation": "setItem",
+      "keyExpression": "SUPPORT_TOKEN_KEY"
+    },
+    {
+      "file": "src/data/supportAuth.ts",
+      "line": 52,
+      "receiver": "localStorage",
+      "operation": "setItem",
+      "keyExpression": "SUPPORT_TOKEN_KEY"
+    },
+    {
+      "file": "src/data/supportAuth.ts",
+      "line": 68,
+      "receiver": "localStorage",
+      "operation": "removeItem",
+      "keyExpression": "SUPPORT_TOKEN_KEY"
+    },
+    {
+      "file": "src/data/syncRunner.ts",
+      "line": 119,
+      "receiver": "localStorage",
+      "operation": "getItem",
+      "keyExpression": "CONFLICT_SNAPSHOTS_KEY"
+    },
+    {
+      "file": "src/data/syncRunner.ts",
+      "line": 127,
+      "receiver": "localStorage",
+      "operation": "setItem",
+      "keyExpression": "CONFLICT_SNAPSHOTS_KEY"
+    },
+    {
+      "file": "src/data/syncRunner.ts",
+      "line": 168,
+      "receiver": "localStorage",
+      "operation": "getItem",
+      "keyExpression": "CONFLICT_SNAPSHOTS_KEY"
+    },
+    {
+      "file": "src/data/syncRunner.ts",
+      "line": 180,
+      "receiver": "localStorage",
+      "operation": "getItem",
+      "keyExpression": "CONFLICT_SNAPSHOTS_KEY"
+    },
+    {
+      "file": "src/dev/DemoDataPanel.tsx",
+      "line": 22,
+      "receiver": "localStorage",
+      "operation": "getItem",
+      "keyExpression": "DEMO_PENDING_KEY"
+    },
+    {
+      "file": "src/dev/DemoDataPanel.tsx",
+      "line": 23,
+      "receiver": "localStorage",
+      "operation": "removeItem",
+      "keyExpression": "DEMO_PENDING_KEY"
+    },
+    {
+      "file": "src/dev/demoBoot.ts",
+      "line": 12,
+      "receiver": "localStorage",
+      "operation": "getItem",
+      "keyExpression": "DEMO_WIPE_KEY"
+    },
+    {
+      "file": "src/dev/demoBoot.ts",
+      "line": 13,
+      "receiver": "localStorage",
+      "operation": "removeItem",
+      "keyExpression": "DEMO_WIPE_KEY"
+    },
+    {
+      "file": "src/dev/demoBoot.ts",
+      "line": 14,
+      "receiver": "localStorage",
+      "operation": "removeItem",
+      "keyExpression": "'shopsys-data'"
+    },
+    {
+      "file": "src/dev/demoBoot.ts",
+      "line": 15,
+      "receiver": "localStorage",
+      "operation": "removeItem",
+      "keyExpression": "'shopsys-app'"
+    },
+    {
+      "file": "src/dev/demoDatabase.ts",
+      "line": 108,
+      "receiver": "localStorage",
+      "operation": "setItem",
+      "keyExpression": "DEMO_PENDING_KEY"
+    },
+    {
+      "file": "src/dev/demoDatabase.ts",
+      "line": 109,
+      "receiver": "localStorage",
+      "operation": "setItem",
+      "keyExpression": "DEMO_WIPE_KEY"
+    },
+    {
+      "file": "src/dev/demoDatabase.ts",
+      "line": 110,
+      "receiver": "localStorage",
+      "operation": "removeItem",
+      "keyExpression": "'shopsys-data'"
+    },
+    {
+      "file": "src/dev/demoDatabase.ts",
+      "line": 111,
+      "receiver": "localStorage",
+      "operation": "removeItem",
+      "keyExpression": "'shopsys-app'"
+    },
+    {
+      "file": "src/hooks/useScaleDevice.ts",
+      "line": 32,
+      "receiver": "localStorage",
+      "operation": "getItem",
+      "keyExpression": "BAUD_KEY"
+    },
+    {
+      "file": "src/hooks/useScaleDevice.ts",
+      "line": 42,
+      "receiver": "localStorage",
+      "operation": "setItem",
+      "keyExpression": "BAUD_KEY"
+    },
+    {
+      "file": "src/stores/app.store.ts",
+      "line": 491,
+      "receiver": "localStorage",
+      "operation": "getItem",
+      "keyExpression": "IDENTITY_ANCHOR_KEY"
+    },
+    {
+      "file": "src/stores/app.store.ts",
+      "line": 505,
+      "receiver": "localStorage",
+      "operation": "setItem",
+      "keyExpression": "IDENTITY_ANCHOR_KEY"
+    },
+    {
+      "file": "src/stores/app.store.ts",
+      "line": 1711,
+      "receiver": "localStorage",
+      "operation": "getItem",
+      "keyExpression": "'shopsys:menubar-default'"
+    },
+    {
+      "file": "src/stores/app.store.ts",
+      "line": 1713,
+      "receiver": "localStorage",
+      "operation": "setItem",
+      "keyExpression": "'shopsys:menubar-default'"
+    },
+    {
+      "file": "src/ui/components/InvoiceLinesTable.tsx",
+      "line": 366,
+      "receiver": "localStorage",
+      "operation": "getItem",
+      "keyExpression": "widthsKey"
+    },
+    {
+      "file": "src/ui/components/InvoiceLinesTable.tsx",
+      "line": 406,
+      "receiver": "localStorage",
+      "operation": "setItem",
+      "keyExpression": "widthsKey"
+    },
+    {
+      "file": "src/ui/components/InvoiceLinesTable.tsx",
+      "line": 411,
+      "receiver": "localStorage",
+      "operation": "removeItem",
+      "keyExpression": "widthsKey"
+    },
+    {
+      "file": "src/ui/components/SectionViewPreference.ts",
+      "line": 12,
+      "receiver": "window.localStorage",
+      "operation": "getItem",
+      "keyExpression": "`shopsys:section-view:${section}`"
+    },
+    {
+      "file": "src/ui/components/SectionViewPreference.ts",
+      "line": 20,
+      "receiver": "window.localStorage",
+      "operation": "setItem",
+      "keyExpression": "`shopsys:section-view:${section}`"
+    },
+    {
+      "file": "src/ui/layout/MainLayout.tsx",
+      "line": 38,
+      "receiver": "localStorage",
+      "operation": "getItem",
+      "keyExpression": "'shopsys-sidebar-collapsed'"
+    },
+    {
+      "file": "src/ui/layout/MainLayout.tsx",
+      "line": 46,
+      "receiver": "localStorage",
+      "operation": "setItem",
+      "keyExpression": "'shopsys-sidebar-collapsed'"
+    },
+    {
+      "file": "src/ui/pages/AdvancedPurchaseInvoicePage.tsx",
+      "line": 22,
+      "receiver": "localStorage",
+      "operation": "getItem",
+      "keyExpression": "'shopsys-show-line-notes'"
+    },
+    {
+      "file": "src/ui/pages/AdvancedPurchaseInvoicePage.tsx",
+      "line": 127,
+      "receiver": "localStorage",
+      "operation": "setItem",
+      "keyExpression": "'shopsys-show-line-notes'"
+    },
+    {
+      "file": "src/ui/pages/AdvancedSalesInvoicePage.tsx",
+      "line": 75,
+      "receiver": "localStorage",
+      "operation": "getItem",
+      "keyExpression": "'shopsys-show-line-notes'"
+    },
+    {
+      "file": "src/ui/pages/AdvancedSalesInvoicePage.tsx",
+      "line": 489,
+      "receiver": "localStorage",
+      "operation": "setItem",
+      "keyExpression": "'shopsys-show-line-notes'"
+    },
+    {
+      "file": "src/ui/pages/CompanyProfilePage.tsx",
+      "line": 70,
+      "receiver": "secureStorage",
+      "operation": "getItem",
+      "keyExpression": "draftStorageKey"
+    },
+    {
+      "file": "src/ui/pages/CompanyProfilePage.tsx",
+      "line": 96,
+      "receiver": "secureStorage",
+      "operation": "setItem",
+      "keyExpression": "draftStorageKey"
+    },
+    {
+      "file": "src/ui/pages/CompanyProfilePage.tsx",
+      "line": 130,
+      "receiver": "secureStorage",
+      "operation": "removeItem",
+      "keyExpression": "draftStorageKey"
+    },
+    {
+      "file": "src/ui/pages/DeliveryNotesPage.tsx",
+      "line": 132,
+      "receiver": "localStorage",
+      "operation": "getItem",
+      "keyExpression": "'shopsys-show-line-notes'"
+    },
+    {
+      "file": "src/ui/pages/DeliveryNotesPage.tsx",
+      "line": 542,
+      "receiver": "localStorage",
+      "operation": "setItem",
+      "keyExpression": "'shopsys-show-line-notes'"
+    },
+    {
+      "file": "src/ui/pages/GeneralSettingsPage.tsx",
+      "line": 845,
+      "receiver": "localStorage",
+      "operation": "getItem",
+      "keyExpression": "key"
+    },
+    {
+      "file": "src/ui/pages/GeneralSettingsPage.tsx",
+      "line": 872,
+      "receiver": "localStorage",
+      "operation": "removeItem",
+      "keyExpression": "draftStorageKey"
+    },
+    {
+      "file": "src/ui/pages/GeneralSettingsPage.tsx",
+      "line": 873,
+      "receiver": "localStorage",
+      "operation": "setItem",
+      "keyExpression": "draftStorageKey"
+    },
+    {
+      "file": "src/ui/pages/PartiesPages.tsx",
+      "line": 26,
+      "receiver": "window.localStorage",
+      "operation": "getItem",
+      "keyExpression": "storageKey"
+    },
+    {
+      "file": "src/ui/pages/PartiesPages.tsx",
+      "line": 30,
+      "receiver": "window.localStorage",
+      "operation": "setItem",
+      "keyExpression": "storageKey"
+    },
+    {
+      "file": "src/ui/pages/PosPage.tsx",
+      "line": 62,
+      "receiver": "localStorage",
+      "operation": "getItem",
+      "keyExpression": "HELD_KEY"
+    },
+    {
+      "file": "src/ui/pages/PosPage.tsx",
+      "line": 70,
+      "receiver": "localStorage",
+      "operation": "removeItem",
+      "keyExpression": "HELD_KEY"
+    },
+    {
+      "file": "src/ui/pages/PosPage.tsx",
+      "line": 71,
+      "receiver": "localStorage",
+      "operation": "setItem",
+      "keyExpression": "HELD_KEY"
+    },
+    {
+      "file": "src/ui/pages/ProcessingPage.tsx",
+      "line": 50,
+      "receiver": "localStorage",
+      "operation": "getItem",
+      "keyExpression": "'shopsys:manufacturing:allow-negative-stock'"
+    },
+    {
+      "file": "src/ui/pages/ProcessingPage.tsx",
+      "line": 406,
+      "receiver": "localStorage",
+      "operation": "setItem",
+      "keyExpression": "'shopsys:manufacturing:allow-negative-stock'"
+    },
+    {
+      "file": "src/ui/pages/PurchaseOrdersPage.tsx",
+      "line": 102,
+      "receiver": "localStorage",
+      "operation": "getItem",
+      "keyExpression": "'shopsys-show-line-notes'"
+    },
+    {
+      "file": "src/ui/pages/PurchaseOrdersPage.tsx",
+      "line": 427,
+      "receiver": "localStorage",
+      "operation": "setItem",
+      "keyExpression": "'shopsys-show-line-notes'"
+    },
+    {
+      "file": "src/ui/pages/RecipesPage.tsx",
+      "line": 43,
+      "receiver": "localStorage",
+      "operation": "getItem",
+      "keyExpression": "'shopsys:manufacturing:allow-negative-stock'"
+    },
+    {
+      "file": "src/ui/pages/RecipesPage.tsx",
+      "line": 297,
+      "receiver": "localStorage",
+      "operation": "setItem",
+      "keyExpression": "'shopsys:manufacturing:allow-negative-stock'"
+    },
+    {
+      "file": "src/ui/pages/VouchersPage.tsx",
+      "line": 146,
+      "receiver": "window.localStorage",
+      "operation": "removeItem",
+      "keyExpression": "`shopsys.voucher-draft.${voucherKind}`"
+    },
+    {
+      "file": "src/ui/pages/VouchersPage.tsx",
+      "line": 169,
+      "receiver": "window.localStorage",
+      "operation": "getItem",
+      "keyExpression": "`shopsys.voucher-draft.${k}`"
+    },
+    {
+      "file": "src/ui/pages/VouchersPage.tsx",
+      "line": 262,
+      "receiver": "window.localStorage",
+      "operation": "setItem",
+      "keyExpression": "`shopsys.voucher-draft.${kind}`"
+    },
+    {
+      "file": "src/ui/windows/windowStore.ts",
+      "line": 929,
+      "receiver": "localStorage",
+      "operation": "removeItem",
+      "keyExpression": "SESSION_KEY"
+    },
+    {
+      "file": "src/ui/windows/windowStore.ts",
+      "line": 933,
+      "receiver": "localStorage",
+      "operation": "setItem",
+      "keyExpression": "SESSION_KEY"
+    },
+    {
+      "file": "src/ui/windows/windowStore.ts",
+      "line": 934,
+      "receiver": "localStorage",
+      "operation": "removeItem",
+      "keyExpression": "SESSION_KEY"
+    },
+    {
+      "file": "src/ui/windows/windowStore.ts",
+      "line": 942,
+      "receiver": "localStorage",
+      "operation": "getItem",
+      "keyExpression": "SESSION_KEY"
+    }
+  ]
+}
