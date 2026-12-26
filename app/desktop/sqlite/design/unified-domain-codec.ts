@@ -9,6 +9,7 @@ import { importStateTreeDraft,exportStateTreeDraft,parseLosslessStateJson } from
 import { importEmbeddedAssetDraft,verifyEmbeddedAssetDraft } from './embedded-asset-domain-codec.ts'
 import { importOwnershipDraft,verifyOwnershipDraft } from './ownership-domain-codec.ts'
 import { importBusinessAccessDraft,verifyBusinessAccessDraft } from './business-access-domain-codec.ts'
+import { importJournalLineBranchHistoryDraft,verifyJournalLineBranchHistoryDraft } from './journal-line-branch-history-codec.ts'
 
 type Store='shopsys-data'|'shopsys-app'
 type Row=Record<string,unknown>
@@ -36,6 +37,7 @@ export function importUnifiedDomainDraft(db:Database.Database,raw:Record<Store,s
   importBusinessAccessDraft(db)
   importCoreDomainDraft(db,JSON.stringify(data))
   importAccountingDomainDraft(db,data.journal,app.fiscalYears)
+  importJournalLineBranchHistoryDraft(db)
   importInventoryDomainDraft(db,subset(data,inventory))
   importProjectFinanceDraft(db,subset(data,finance))
   exportUnifiedDomainDraft(db)
@@ -49,6 +51,7 @@ export function exportUnifiedDomainDraft(db:Database.Database):Record<Store,unkn
   verifyEmbeddedAssetDraft(db)
   verifyOwnershipDraft(db)
   verifyBusinessAccessDraft(db)
+  verifyJournalLineBranchHistoryDraft(db)
   const core=exportCoreDomainDraft(db)
   for(const [key,value] of Object.entries(core))if(!same(value,data[key]))throw new Error(`اختلاف تصميم مجموعة ${key}`)
   const accounting=exportAccountingDomainDraft(db)

@@ -5,7 +5,7 @@ import { describe,expect,it } from 'vitest'
 import { useRawDataStore } from '../src/data/repo.ts'
 import { useAppStore } from '../src/stores/app.store.ts'
 import { importUnifiedDomainDraft,exportUnifiedDomainDraft } from '../desktop/sqlite/design/unified-domain-codec.ts'
-const names=['core-domain-draft.sql','accounting-domain-draft.sql','inventory-domain-draft.sql','project-finance-domain-draft.sql','state-tree-domain.sql','embedded-asset-domain.sql','ownership-domain.sql','business-access-domain.sql']
+const names=['core-domain-draft.sql','accounting-domain-draft.sql','inventory-domain-draft.sql','project-finance-domain-draft.sql','state-tree-domain.sql','embedded-asset-domain.sql','ownership-domain.sql','business-access-domain.sql','journal-line-branch-history.sql']
 describe('تصميم اللقطتين الافتراضيتين الفعليتين، دون قاعدة مستخدم',()=>{
  it('يحفظ ويسترجع كل القيم القابلة للكتابة من الحالة الافتراضية للمخزنين',()=>{
   const data=useRawDataStore.getState(),app=useAppStore.getState(),partialize=useAppStore.persist.getOptions().partialize

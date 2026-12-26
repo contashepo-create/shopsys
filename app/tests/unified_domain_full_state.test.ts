@@ -5,7 +5,7 @@ import { describe,expect,it } from 'vitest'
 import { importUnifiedDomainDraft,exportUnifiedDomainDraft } from '../desktop/sqlite/design/unified-domain-codec.ts'
 type Store='shopsys-data'|'shopsys-app'
 const inventory=JSON.parse(readFileSync(new URL('../../docs/جرد-حقول-مخازن-البيانات.json',import.meta.url),'utf8')) as {stores:{store:Store;fields:{key:string;type:string;disposition:string}[]}[]}
-const ddl=['core-domain-draft.sql','accounting-domain-draft.sql','inventory-domain-draft.sql','project-finance-domain-draft.sql','state-tree-domain.sql','embedded-asset-domain.sql','ownership-domain.sql','business-access-domain.sql'].map(name=>readFileSync(new URL(`../desktop/sqlite/design/${name}`,import.meta.url),'utf8'))
+const ddl=['core-domain-draft.sql','accounting-domain-draft.sql','inventory-domain-draft.sql','project-finance-domain-draft.sql','state-tree-domain.sql','embedded-asset-domain.sql','ownership-domain.sql','business-access-domain.sql','journal-line-branch-history.sql'].map(name=>readFileSync(new URL(`../desktop/sqlite/design/${name}`,import.meta.url),'utf8'))
 function memory(){const db=new Database(':memory:');db.pragma('foreign_keys=ON');for(const sql of ddl)db.exec(sql);return db}
 function snapshots():Record<Store,string>{
  const states={} as Record<Store,Record<string,unknown>>
@@ -18,7 +18,7 @@ function snapshots():Record<Store,string>{
   projects:[{id:6,branchId:1,clientId:3,code:'P',nameAr:'مشروع',clientName:'عميل',contractValueMinor:1000,retentionPercent:5,startDate:'2026-01-01',status:'active',notes:''}],
   sales:[{id:7,branchId:1,customerId:3,warehouseId:2,date:'2026-01-01',lines:[{itemId:5,warehouseId:2,qty:1.25,unitPriceMinor:100}],totals:{totalMinor:125}}],
   purchases:[{id:8,branchId:1,supplierId:0,warehouseId:2,date:'2026-01-01',lines:[{itemId:5,qty:1.25,unitPriceMinor:100}]}],
-  journal:[{id:9,branchId:1,entryNumber:1,date:'2026-01-01',description:'قيد',sourceType:'manual',sourceId:null,createdBy:'مالك',createdAt:'2026-01-01',reversedByEntryId:null,reversesEntryId:null,lines:[{accountCode:'1101',debit:100,credit:0},{accountCode:'3101',debit:0,credit:100}]}],
+  journal:[{id:9,branchId:1,entryNumber:1,date:'2026-01-01',description:'قيد',sourceType:'manual',sourceId:null,createdBy:'مالك',createdAt:'2026-01-01',reversedByEntryId:null,reversesEntryId:null,lines:[{accountCode:'1101',debit:100,credit:0,branchId:101},{accountCode:'3101',debit:0,credit:100,branchId:null}]}],
   stockMoves:[{id:10,itemId:5,date:'2026-01-01',qtyDelta:1.25,balanceAfter:1.25,reason:'افتتاحي',docType:'opening',docId:0,byUser:'مالك'}],batches:[],serials:[],variantStocks:[],
   projectExtracts:[{id:11,projectId:6,journalEntryId:9,extractNumber:'EX',date:'2026-01-01',description:'مستخلص',payment:'credit',totals:{grossMinor:100,vatMinor:15,retentionMinor:5,dueMinor:110}}],
   projectCosts:[],retentionReleases:[],clientAdvances:[],clientAdvanceRefunds:[],
@@ -35,10 +35,17 @@ describe('تركيب تصميم اللقطتين كاملاً في ذاكرة SQ
    importUnifiedDomainDraft(db,raw);const result=exportUnifiedDomainDraft(db)
    for(const store of ['shopsys-data','shopsys-app'] as const)expect(JSON.parse(JSON.stringify(result[store]))).toEqual(JSON.parse(raw[store]))
    expect(db.pragma('foreign_key_check')).toEqual([])
+   expect(db.prepare('SELECT entry_id,line_position,presence,branch_id FROM domain_journal_line_branch_history ORDER BY entry_id,line_position').all()).toEqual([{entry_id:9,line_position:0,presence:2,branch_id:101},{entry_id:9,line_position:1,presence:1,branch_id:null}])
   }finally{db.close()}
  })
+ it('يميّز فرع السطر الغائب وnull والرقم التاريخي، ويرفض قيمة غير قابلة للتمثيل',()=>{
+  for(const value of ['absent',null,101,'invalid'] as const){
+   const raw=snapshots(),data=JSON.parse(raw['shopsys-data']);if(value==='absent')delete data.state.journal[0].lines[0].branchId;else data.state.journal[0].lines[0].branchId=value;raw['shopsys-data']=JSON.stringify(data);const db=memory()
+   try {if(value==='invalid'){expect(()=>importUnifiedDomainDraft(db,raw)).toThrow();expect(db.prepare('SELECT count(*) n FROM domain_state_tree_nodes').get()).toEqual({n:0})}else{importUnifiedDomainDraft(db,raw);expect(db.prepare('SELECT presence,branch_id FROM domain_journal_line_branch_history WHERE entry_id=9 AND line_position=0').get()).toEqual({presence:value==='absent'?0:value===null?1:2,branch_id:typeof value==='number'?value:null})}}finally{db.close()}
+  }
+ })
  it('يرفض فساد فهارس الإيجار والصلاحيات والضريبة',()=>{
-  for(const sql of ["UPDATE domain_rental_invoice_index SET vat_minor=999", "UPDATE domain_app_user_index SET active=0", "DELETE FROM domain_quotation_index", "UPDATE domain_tax_config_index SET enabled=0 WHERE field_name='einvoice'", "UPDATE domain_custom_role_index SET branch_id=44"]){const db=memory();try{importUnifiedDomainDraft(db,snapshots());db.exec(sql);expect(()=>exportUnifiedDomainDraft(db)).toThrow()}finally{db.close()}}
+  for(const sql of ["UPDATE domain_rental_invoice_index SET vat_minor=999", "UPDATE domain_app_user_index SET active=0", "DELETE FROM domain_quotation_index", "UPDATE domain_tax_config_index SET enabled=0 WHERE field_name='einvoice'", "UPDATE domain_custom_role_index SET branch_id=44", "UPDATE domain_journal_line_branch_history SET branch_id=102 WHERE presence=2"]){const db=memory();try{importUnifiedDomainDraft(db,snapshots());db.exec(sql);expect(()=>exportUnifiedDomainDraft(db)).toThrow()}finally{db.close()}}
  })
  it('يرجع كل المخطط عند فشل فهرسة مستند غير صالح',()=>{
   const raw=snapshots(),bad=JSON.parse(raw['shopsys-data']);bad.state.rentalInvoices[0].vatMinor='not-a-number';raw['shopsys-data']=JSON.stringify(bad);const db=memory()
