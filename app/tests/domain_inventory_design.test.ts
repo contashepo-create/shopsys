@@ -27,6 +27,16 @@ describe('جرد تصميم ملكية المخزنين', () => {
   expect(report.accesses.some(a => a.file==='src/data/secureStorage.ts' && a.receiver==='localStorage' && a.operation==='getItem')).toBe(true)
   expect(report.accesses.some(a => a.receiver==='sessionStorage')).toBe(true)
  })
+ it('يمنح كل خاصية حالية مجموعة تصميم واحدة دون تداخل أو مفاتيح مجهولة', () => {
+  const proposed=JSON.parse(readFileSync(resolve(root, 'desktop/sqlite/design/domain-ownership-draft.json'), 'utf8')) as Record<string, Record<string,string>>
+  for (const store of inventory.stores) {
+   const groups=proposed[store.store]
+   expect(groups).toBeDefined()
+   const keys=Object.values(groups).flatMap(value=>value.split(/\s+/).filter(Boolean))
+   expect(new Set(keys).size).toBe(keys.length)
+   expect([...keys].sort()).toEqual(store.fields.map(field=>field.key).sort())
+  }
+ })
  it('يطابق الاستثناءات والبدائل الفعلية في partialize وليس مجرد أسماء مفترضة', () => {
   const file = 'src/stores/app.store.ts'
   const source = ts.createSourceFile(file, readFileSync(resolve(root, file), 'utf8'), ts.ScriptTarget.Latest, true)

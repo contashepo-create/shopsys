@@ -77,7 +77,7 @@ describe('وصول ومعاينة العروض لكل الأنشطة', () => {
     // QuickSelect mirrors a native select for keyboard/accessibility.
     fireEvent.change(screen.getByLabelText('حالة عرض السعر'), { target: { value: 'draft' } })
     expect(document.querySelectorAll('[data-quotation-preview]')).toHaveLength(0)
-    expect(screen.getByRole('status').textContent).toContain('لا عروض مطابقة')
+    expect(screen.getByText('لا عروض مطابقة للبحث أو الحالة المحددة').getAttribute('role')).toBe('status')
   })
   it('تحويل المشروع لا يظهر لنشاط غير مفعل للمقاولات', () => {
     const setup = { ...useAppStore.getState().setup, modules: ['pos', 'inventory', 'purchases'] as typeof app.setup.modules, activityId: 'grocery' }

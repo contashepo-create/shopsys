@@ -1,0 +1,27 @@
+{
+  "description": "Proposed top-level responsibility groups for design review. They are not tables, migration rules, or proof of legacy ownership.",
+  "shopsys-data": {
+    "business-identity-and-branches": "seeded branches activeBranchId financialEntityProfiles branchWipeRecords idFloors",
+    "catalog-inventory-and-pricing": "items categories warehouses stockMoves stocktakes batches serials variantStocks transfers priceLists priceListEntries priceListCategoryRules promotions marketPrices consumptions wastages controlledDispenses coldChainReadings",
+    "contacts-and-personnel": "customers suppliers employees employeeShifts employeeAdvances employeeDeductions attendanceImports attendanceRecords leaveRequests leaveTypes payrollRuns payrollSlips branchHrSettings hrRules dailyWorkers dailyWorkRecords advanceRepayments",
+    "ledger-treasury-and-controls": "journal vouchers treasuries paymentTerminals paymentTerminalTransactions paymentTerminalSettlements costCenters costCenterBudgets expenseTemplates openingBalances openingItems openingDeclaredCapitalMinor branchOpeningBalances customAccounts shifts settlements custodyFiles custodyTxs ownerTxns partyOffsets partyNotes fxConversions cheques bonds",
+    "sales-and-procurement": "sales saleReturns purchases purchaseReturns purchaseOrders purchaseExpensePayables purchaseExpenseReversals pendingPartOrders deliveryNotes deliveryJobs quotations quotationDeletionRecords advancedInvoiceDrafts installmentPlans loyaltyRedemptions tradeIns exchanges",
+    "projects-and-contracting": "projects projectBudgets projectCloseouts projectCosts projectDeletionRecords projectExpenseCategories projectExtractDrafts projectExtracts projectFinalSettlements projectSurveys projectTasks boqItems changeOrders materialRequisitions subContracts subCertificates subPayments subAdvances clientAdvances clientAdvanceRefunds clientSettlements retentionReleases finalExtractReopenEnabled finalExtractReopens surveyDeletionRecords",
+    "access-and-audit": "appUsers customRoles roleOverrides branchRoleOverrides currentUserId loggedOut loginGuard ownerPinHash ownerProfile ownerTempPin pinResetRequests auditLog issues userPrefs readNotificationIds approvalFlows approvalRequests docApprovals",
+    "insurance-and-provisions": "insuranceClaims insuranceProviders badDebtWriteOffs eclAdjustments eclRates onerousEstimates contractCostAssets",
+    "assets-vehicles-and-logistics": "assets vehicles vehicleCostEntries vehicleParts trips tripExpenses driverDues equipment equipmentCosts equipmentParts rentalContracts rentalInvoices operatorShifts",
+    "medical-and-laboratory": "labTests labReferrers labPatients labOrders clinicAppointments clinicCollections clinicPatients clinicVisits treatmentPlans patientAttachments",
+    "services-and-industry": "bookings maintenanceServices tickets laundryOrders restaurantOrders walletOps recipes productionOrders processingOrders jewelryProfiles gramPrices goldTradeIns scrapLots scrapSales",
+    "cars-and-property": "cars carPrepCosts carPurchaseInvoices consignmentCars properties propertySales propertyUnits leases",
+    "commissions-and-correspondence": "commissionParties externalCommissions staffCommissions letters letterDefaultTemplates letterNumberCounters letterTemplates",
+    "files": "documentFiles"
+  },
+  "shopsys-app": {
+    "company-settings": "legal setup companySetup activeBranchContext branchBusinessProfiles fiscalYears loyalty approvals baseApprovals warehouseReceipt",
+    "presentation-and-printing": "theme appearance receipt baseReceipt autoPrintAfterSale printerProfiles invoiceColumns labelSettings quotationTerms reportPrint baseReportPrint printAssets scaleRules",
+    "tax-and-currency": "einvoice baseEinvoice fxRates fxRatesSettings",
+    "synchronization-and-network": "sync lanClient lanHost cloudAbout cloudAccountMessage cloudNotifications cloudSyncedAt telegram",
+    "device-license-and-session": "activatedKey activatedPayload licenseAudit deviceFlags deviceId revokedKeys trialStartedAt registrationReportedAt renewalDismissedDay lastSeenAt ackedNoticeIds",
+    "backup-and-scheduling": "backupIntervalMinutes lastHourlyBackupAt lastDailySentDay schedule"
+  }
+}
