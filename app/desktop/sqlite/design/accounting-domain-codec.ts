@@ -8,6 +8,14 @@ const field = (key: string, column: string, type: Field['type'], required = fals
 const yearFields: Field[] = [field('id','id','int',true),field('branchId','branch_id','int',false,true),field('nameAr','name_ar','text',true),field('startDate','start_date','text',true),field('endDate','end_date','text',true),field('status','status','text',true)]
 const entryFields: Field[] = [field('id','id','int',true),field('branchId','branch_id','int',false,true),field('interBranchTransferId','inter_branch_transfer_id','int',false,true),field('entryNumber','entry_number','int',true),field('date','date','text',true),field('description','description','text',true),field('sourceType','source_type','text',true),field('sourceId','source_id','int',true,true),field('sourceCollection','source_collection','text',false,true),field('createdBy','created_by','text',true),field('createdAt','created_at','text',true),field('reversedByEntryId','reversed_by_entry_id','int',true,true),field('reversesEntryId','reverses_entry_id','int',true,true),field('memoOnly','memo_only','bool',false,true)]
 const lineFields: Field[] = [field('accountCode','account_code','text',true),field('debit','debit','int',true),field('credit','credit','int',true),field('note','note','text',false,true),field('costCenterId','cost_center_id','int',false,true),field('partyKind','party_kind','text',false,true),field('partyId','party_id','int',false,true),field('relatedBranchId','related_branch_id','int',false,true)]
+/** الأدلة المعروفة التي لا تزال مركبة في الامتدادات، وتحتاج تفكيكاً قبل الاعتماد. */
+export function accountingDraftKnownFieldGroups(): Record<string, { columns: string[]; extra: string[] }> {
+ return {
+  fiscalYears:{columns:yearFields.map(field=>field.key),extra:[]},
+  journal:{columns:[...entryFields.map(field=>field.key),'lines'],extra:['purchaseExpenseCancellation','custodyInputVatMinor','saleRepresentativeId','receiptCollectorId','saleCollectionAllocations','saleReturnOriginalSaleId','saleReturnRepresentativeId','saleRoundingVersion','saleLineKinds','saleExpiryBatches','saleExpiryItemIds','saleReturnExpiryBatches','purchaseExpiryBatches','purchaseReturnExpiryBatches','purchaseReturnSerials','insuredShift']},
+  journalLines:{columns:lineFields.map(field=>field.key),extra:[]},
+ }
+}
 const object = (value: unknown): value is Row => value !== null && typeof value === 'object' && !Array.isArray(value)
 function isolated(db: Database.Database): void {
  if(db.name !== ':memory:' || db.readonly || db.pragma('foreign_keys',{simple:true}) !== 1) throw new Error('يتطلب التصميم قاعدة ذاكرة مستقلة ومفاتيح خارجية مفعلة')
@@ -49,13 +57,15 @@ export function importAccountingDomainDraft(db: Database.Database, journal: unkn
  isolated(db)
  if(!Array.isArray(journal) || !journal.every(object) || !Array.isArray(fiscalYears) || !fiscalYears.every(object)) throw new Error('مجموعات اليومية والفترات غير صالحة')
  db.transaction(()=>{
-  for(const table of ['domain_journal_lines','domain_journal_entries','domain_fiscal_years']) if((db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get() as {n:number}).n!==0) throw new Error('هدف التصميم ليس فارغاً')
+  for(const table of ['domain_journal_lines','domain_journal_entries','domain_fiscal_years','domain_accounting_manifest']) if((db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get() as {n:number}).n!==0) throw new Error('هدف التصميم ليس فارغاً')
   fiscalYears.forEach((year,position)=>insertRow(db,'domain_fiscal_years',year,yearFields,{position}))
   journal.forEach((entry,position)=>{
    if(!Array.isArray(entry.lines) || !entry.lines.every(object)) throw new Error('أسطر اليومية غير صالحة')
    insertRow(db,'domain_journal_entries',entry,entryFields,{position,line_count:entry.lines.length},new Set(['lines']))
    entry.lines.forEach((line: Row,index: number)=>insertRow(db,'domain_journal_lines',line,lineFields,{entry_id:entry.id,position:index}))
   })
+  const addManifest=db.prepare('INSERT INTO domain_accounting_manifest(collection,row_count) VALUES(?,?)')
+  addManifest.run('journal',journal.length);addManifest.run('fiscalYears',fiscalYears.length)
   const result=exportAccountingDomainDraft(db)
   if(!isDeepStrictEqual(result.journal,journal) || !isDeepStrictEqual(result.fiscalYears,fiscalYears)) throw new Error('نتيجة التصميم لا تطابق المصدر')
  })()
@@ -65,6 +75,8 @@ export function exportAccountingDomainDraft(db: Database.Database): {journal: Ro
  return db.transaction(()=>{
   const years=db.prepare('SELECT * FROM domain_fiscal_years ORDER BY position').all() as Row[]
   const entries=db.prepare('SELECT * FROM domain_journal_entries ORDER BY position').all() as Row[]
+  const manifest=db.prepare('SELECT collection,row_count FROM domain_accounting_manifest').all() as {collection:string;row_count:number}[]
+  if(manifest.length!==2 || manifest.find(item=>item.collection==='journal')?.row_count!==entries.length || manifest.find(item=>item.collection==='fiscalYears')?.row_count!==years.length) throw new Error('عدد سجلات المحاسبة لا يطابق الدليل')
   const fiscalYears=years.map((row,index)=>{if(row.position!==index) throw new Error('ترتيب السنوات غير متصل');return decode(row,yearFields)})
   const journal=entries.map((row,index)=>{
    if(row.position!==index) throw new Error('ترتيب اليومية غير متصل')

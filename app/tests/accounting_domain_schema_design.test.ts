@@ -42,7 +42,8 @@ describe('مسودة اليومية والفترات — تجريبية فقط',
  })
 })
 
-import { importAccountingDomainDraft, exportAccountingDomainDraft } from '../desktop/sqlite/design/accounting-domain-codec.ts'
+import { importAccountingDomainDraft, exportAccountingDomainDraft, accountingDraftKnownFieldGroups } from '../desktop/sqlite/design/accounting-domain-codec.ts'
+import ts from 'typescript'
 const accountingState = () => ({
  journal: [
   { id:1, branchId:1, entryNumber:10, date:'2026-01-01', description:'قيد', sourceType:'sale', sourceId:7, createdBy:'مالك', createdAt:'2026-01-01', reversedByEntryId:2, reversesEntryId:null, saleExpiryBatches:[{itemId:5, legacy:null}], futureEvidence:{a:1}, lines:[{accountCode:'1104',debit:100,credit:0,partyKind:'customer',partyId:9,oldFlag:true},{accountCode:'4101',debit:0,credit:100,note:null}] },
@@ -74,4 +75,27 @@ it('يرجع كل المحاسبة عند نوع غير ممثل أو علاقة
   } finally {db.close()}
  }
  const fileDb=new Database(''); try {fileDb.pragma('foreign_keys=ON');expect(()=>importAccountingDomainDraft(fileDb,[],[])).toThrow(/قاعدة ذاكرة/)} finally {fileDb.close()}
+})
+
+it('يحصي صراحة حقول القيود والأسطر والسنوات الحالية، بما في ذلك الأدلة المركبة غير المفككة',()=>{
+ const entries=[['journal','../src/core/ledger.ts','JournalEntry'],['journalLines','../src/core/ledger.ts','JournalLine'],['fiscalYears','../src/core/fiscal.ts','FiscalYear']] as const
+ const coverage=accountingDraftKnownFieldGroups()
+ for(const [group,path,name] of entries) {
+  const file=ts.createSourceFile(path,readFileSync(new URL(path,import.meta.url),'utf8'),ts.ScriptTarget.Latest,true)
+  const declaration=file.statements.find(node=>ts.isInterfaceDeclaration(node) && node.name.text===name)
+  if(!declaration || !ts.isInterfaceDeclaration(declaration)) throw new Error(`واجهة مفقودة: ${name}`)
+  const keys=declaration.members.map(member=>{if(!ts.isPropertySignature(member) || !ts.isIdentifier(member.name)) throw new Error(`حقل غير مدعوم: ${name}`);return member.name.text})
+  const mapped=[...coverage[group].columns,...coverage[group].extra]
+  expect(new Set(mapped).size).toBe(mapped.length)
+  expect(mapped.sort()).toEqual(keys.sort())
+ }
+})
+
+it('يكتشف فقد آخر قيد أو سنة أو دليل المجموعة ولا يستعيد التاريخ منقوصاً',()=>{
+ for(const sql of ["UPDATE domain_journal_entries SET reversed_by_entry_id=NULL WHERE id=1; DELETE FROM domain_journal_entries WHERE id=2", "DELETE FROM domain_fiscal_years WHERE id=2", "DELETE FROM domain_accounting_manifest WHERE collection='journal'"]) {
+  const db=database(), input=accountingState();try{
+   db.exec(branch);importAccountingDomainDraft(db,input.journal,input.fiscalYears)
+   db.exec(sql);expect(()=>exportAccountingDomainDraft(db)).toThrow(/عدد سجلات المحاسبة/)
+  } finally {db.close()}
+ }
 })

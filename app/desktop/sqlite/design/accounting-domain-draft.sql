@@ -58,3 +58,8 @@ CREATE TABLE domain_journal_lines (
 CREATE INDEX domain_journal_lines_account ON domain_journal_lines(account_code, entry_id);
 CREATE INDEX domain_journal_lines_party ON domain_journal_lines(party_kind, party_id, entry_id);
 CREATE INDEX domain_journal_lines_cost_center ON domain_journal_lines(cost_center_id, entry_id);
+-- يكتشف نقص آخر قيد أو سنة عرضياً؛ لا يحمي من تغيير البيانات والدليل معاً.
+CREATE TABLE domain_accounting_manifest (
+ collection TEXT PRIMARY KEY CHECK(collection IN ('journal','fiscalYears')),
+ row_count INTEGER NOT NULL CHECK(row_count >= 0)
+) STRICT;
