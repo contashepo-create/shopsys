@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import Database from 'better-sqlite3'
 import { describe, expect, it, vi } from 'vitest'
 import { MIGRATIONS } from '../desktop/sqlite/schema.ts'
-import { applyMigrationsTo } from '../desktop/sqlite/storage.ts'
+import { applyMigrationsTo, verifiedMigrationBackup } from '../desktop/sqlite/storage.ts'
 
 async function oldDatabase() {
  const dir=mkdtempSync(join(tmpdir(),'verified-migration-')), path=join(dir,'db.sqlite'), db=new Database(path), backups=join(dir,'backups')
@@ -115,4 +115,17 @@ it('يفحص جدول FTS5 وجداوله التابعة في النسخة ال�
  db.exec("CREATE VIRTUAL TABLE docs USING fts5(content); INSERT INTO docs(content) VALUES('example')")
  try {await applyMigrationsTo(db,backups);expect(db.prepare('SELECT content FROM docs').get()).toEqual({content:'example'})}
  finally {db.close();rmSync(dir,{recursive:true,force:true})}
+})
+
+it('ينشئ نسخة متحققة قابلة للاستدعاء دون تغيير الأصل أو تسجيل ترحيل', async () => {
+ const {dir,db,backups}=await oldDatabase()
+ try {
+  const path=await verifiedMigrationBackup(db,backups,99)
+  expect(readdirSync(backups)).toEqual([path.split(/[\\/]/).pop()])
+  const copy=new Database(path,{readonly:true,fileMustExist:true})
+  try {expect(copy.pragma('integrity_check',{simple:true})).toBe('ok');expect(copy.prepare('SELECT revision,payload_json FROM snapshots').all()).toEqual(db.prepare('SELECT revision,payload_json FROM snapshots').all())}finally{copy.close()}
+  expect(db.prepare('SELECT id FROM migrations').all()).toEqual([{id:1}])
+  await expect(verifiedMigrationBackup(db,backups,-1)).rejects.toThrow(/معرّف/)
+  expect(readdirSync(backups)).toHaveLength(1)
+ }finally{db.close();rmSync(dir,{recursive:true,force:true})}
 })

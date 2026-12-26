@@ -643,8 +643,11 @@ function migrationBackupDigest(db: Database.Database): string {
   return hash.digest('hex')
 }
 
-/** نسخة مستقلة قبل الترحيل، تُنشر فقط بعد فحص سلامتها ومطابقة كل الجداول. */
-async function verifiedMigrationBackup(db: Database.Database, backupsDir: string, migrationId: number): Promise<void> {
+/** نسخة مستقلة قبل الترحيل، تُنشر فقط بعد فحص سلامتها ومطابقة كل الجداول.
+ * المسار المُعاد خاص بالنسخة فقط؛ لا يضمن تجميد الكتّاب بعد إتمام النسخ.
+ */
+export async function verifiedMigrationBackup(db: Database.Database, backupsDir: string, migrationId: number): Promise<string> {
+  if (!Number.isSafeInteger(migrationId) || migrationId < 1) throw new Error('معرّف نسخة الترحيل غير صالح')
   mkdirSync(backupsDir, { recursive: true })
   const base = `pre-migration-${migrationId}-${stamp()}-${randomUUID()}`
   const temporary = join(backupsDir, `${base}.tmp`), destination = join(backupsDir, `${base}.db`)
@@ -669,9 +672,30 @@ async function verifiedMigrationBackup(db: Database.Database, backupsDir: string
     }
     // نفس القرص ونشر حصري: لا تظهر نسخة جزئية باسم db ولا نكتب فوق نسخة أخرى.
     linkSync(temporary, destination)
+    return destination
   } finally {
     for (const suffix of ['', '-wal', '-shm']) { try { unlinkSync(temporary + suffix) } catch { /* ملفات النسخة المؤقتة فقط */ } }
   }
+}
+
+/** تحضير آلية كتابة ذرية بعد نسخة موثقة؛ لا توقف نوافذ Zustand أو تصرّف طوابيرها.
+ * على المستدعي تنسيق كل الكتّاب قبل استخدامها؛ لا تُعد أداة ترحيل قائمة بذاتها.
+ * يمنع BEGIN IMMEDIATE كاتب SQLite آخر حتى نهاية callback ويرفض المصدر المتغير بعد النسخة.
+ */
+export async function withVerifiedMigrationReservation<T>(db: Database.Database, backupsDir: string, migrationId: number, work: () => T): Promise<{ backupPath: string; result: T }> {
+  if (db.inTransaction || db.readonly || db.name === ':memory:') throw new Error('حجز الترحيل يتطلب قاعدة ملف مفتوحة للكتابة خارج معاملة')
+  const backupPath = await verifiedMigrationBackup(db, backupsDir, migrationId)
+  const backup = new Database(backupPath, { readonly: true, fileMustExist: true })
+  try {
+    const digest = migrationBackupDigest(backup)
+    const result = db.transaction(() => {
+      if (migrationBackupDigest(db) !== digest) throw new Error('تغيرت القاعدة بعد النسخ وقبل الحجز؛ أُلغي الترحيل')
+      const value = work()
+      if (value !== null && (typeof value === 'object' || typeof value === 'function') && typeof (value as { then?: unknown }).then === 'function') throw new Error('عملية الترحيل يجب أن تكون متزامنة داخل المعاملة')
+      return value
+    }).immediate()
+    return { backupPath, result }
+  } finally { backup.close() }
 }
 
 export async function applyMigrationsTo(db: Database.Database, backupsDir: string, migrations: readonly { id: number; name: string; sql: string; apply?: (db: Database.Database) => void }[] = MIGRATIONS): Promise<void> {
