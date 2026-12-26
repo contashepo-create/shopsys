@@ -1,0 +1,54 @@
+// @vitest-environment node
+import { readFileSync } from 'node:fs'
+import Database from 'better-sqlite3'
+import { describe,expect,it } from 'vitest'
+import { importUnifiedDomainDraft,exportUnifiedDomainDraft } from '../desktop/sqlite/design/unified-domain-codec.ts'
+type Store='shopsys-data'|'shopsys-app'
+const inventory=JSON.parse(readFileSync(new URL('../../docs/جرد-حقول-مخازن-البيانات.json',import.meta.url),'utf8')) as {stores:{store:Store;fields:{key:string;type:string;disposition:string}[]}[]}
+const ddl=['core-domain-draft.sql','accounting-domain-draft.sql','inventory-domain-draft.sql','project-finance-domain-draft.sql','state-tree-domain.sql','embedded-asset-domain.sql','ownership-domain.sql','business-access-domain.sql'].map(name=>readFileSync(new URL(`../desktop/sqlite/design/${name}`,import.meta.url),'utf8'))
+function memory(){const db=new Database(':memory:');db.pragma('foreign_keys=ON');for(const sql of ddl)db.exec(sql);return db}
+function snapshots():Record<Store,string>{
+ const states={} as Record<Store,Record<string,unknown>>
+ for(const store of inventory.stores){const state:Record<string,unknown>={};for(const field of store.fields)if(field.disposition!=='session-only')state[field.key]=field.type.includes('[]')?[]:null;states[store.store]=state}
+ Object.assign(states['shopsys-data'],{
+  branches:[{id:1,nameAr:'فرع',isMain:true,warehouseId:2,treasuryCode:'1101',active:true,enabledModules:['sales']}],warehouses:[{id:2,nameAr:'مخزن',isMain:true,branchId:1}],
+  customers:[{id:3,nameAr:'عميل',phone:'',creditLimitMinor:100,notes:'',taxNumber:'',commercialReg:'',email:'',address:'',city:'',postalCode:'',buildingNo:'',nationalId:''}],
+  suppliers:[{id:4,nameAr:'مورد',phone:'',notes:'',taxNumber:'',commercialReg:'',email:'',address:'',city:'',postalCode:'',buildingNo:'',nationalId:''}],
+  items:[{id:5,nameAr:'صنف',branchId:1,warehouseId:2,stockQty:1.25}],
+  projects:[{id:6,branchId:1,clientId:3,code:'P',nameAr:'مشروع',clientName:'عميل',contractValueMinor:1000,retentionPercent:5,startDate:'2026-01-01',status:'active',notes:''}],
+  sales:[{id:7,branchId:1,customerId:3,warehouseId:2,date:'2026-01-01',lines:[{itemId:5,warehouseId:2,qty:1.25,unitPriceMinor:100}],totals:{totalMinor:125}}],
+  purchases:[{id:8,branchId:1,supplierId:0,warehouseId:2,date:'2026-01-01',lines:[{itemId:5,qty:1.25,unitPriceMinor:100}]}],
+  journal:[{id:9,branchId:1,entryNumber:1,date:'2026-01-01',description:'قيد',sourceType:'manual',sourceId:null,createdBy:'مالك',createdAt:'2026-01-01',reversedByEntryId:null,reversesEntryId:null,lines:[{accountCode:'1101',debit:100,credit:0},{accountCode:'3101',debit:0,credit:100}]}],
+  stockMoves:[{id:10,itemId:5,date:'2026-01-01',qtyDelta:1.25,balanceAfter:1.25,reason:'افتتاحي',docType:'opening',docId:0,byUser:'مالك'}],batches:[],serials:[],variantStocks:[],
+  projectExtracts:[{id:11,projectId:6,journalEntryId:9,extractNumber:'EX',date:'2026-01-01',description:'مستخلص',payment:'credit',totals:{grossMinor:100,vatMinor:15,retentionMinor:5,dueMinor:110}}],
+  projectCosts:[],retentionReleases:[],clientAdvances:[],clientAdvanceRefunds:[],
+  rentalInvoices:[{id:12,invoiceNumber:'RI-12',contractId:13,date:'2026-01-01',netMinor:100,vatMinor:20,totalMinor:120,journalEntryId:9}],documentFiles:[{id:14,documentId:7,dataUrl:'data:application/pdf;base64,AQID'}],
+  appUsers:[{id:15,nameAr:'مالك',roleId:'owner',active:true}],customRoles:[{id:'manager',nameAr:'مدير',permissions:['sales']}],quotations:[{id:16,quoteNumber:'QT-16',kind:'quotation',status:'draft',clientId:3,projectId:null,date:'2026-01-01',validUntil:'2026-02-01',lines:[{qty:1}]}],
+  unknownLegacy:{nested:[null,true,false,'\ud800',{unknown:'محفوظ'}]}
+ })
+ Object.assign(states['shopsys-app'],{einvoice:{enabled:true,taxNumber:'123',address:'عنوان',printZatcaQr:true},baseEinvoice:{enabled:true,taxNumber:'123',address:'عنوان',printZatcaQr:true},fiscalYears:[{id:1,branchId:1,nameAr:'2026',startDate:'2026-01-01',endDate:'2026-12-31',status:'open'}],companySetup:{shopName:'متجر',vatPercent:15},branchBusinessProfiles:{'1':{receipt:{header:'قديم'}}},printAssets:[{id:'a',dataUrl:'data:image/png;base64,AQID'}]})
+ return {'shopsys-data':JSON.stringify({state:states['shopsys-data'],version:3}),'shopsys-app':JSON.stringify({state:states['shopsys-app'],version:1})}
+}
+describe('تركيب تصميم اللقطتين كاملاً في ذاكرة SQLite',()=>{
+ it('يعيد كل مفاتيح المخزنين وحقول المجالات الممثلة والمرفقات المضمنة دون إسقاط',()=>{
+  const db=memory(),raw=snapshots();try{
+   importUnifiedDomainDraft(db,raw);const result=exportUnifiedDomainDraft(db)
+   for(const store of ['shopsys-data','shopsys-app'] as const)expect(JSON.parse(JSON.stringify(result[store]))).toEqual(JSON.parse(raw[store]))
+   expect(db.pragma('foreign_key_check')).toEqual([])
+  }finally{db.close()}
+ })
+ it('يرفض فساد فهارس الإيجار والصلاحيات والضريبة',()=>{
+  for(const sql of ["UPDATE domain_rental_invoice_index SET vat_minor=999", "UPDATE domain_app_user_index SET active=0", "DELETE FROM domain_quotation_index", "UPDATE domain_tax_config_index SET enabled=0 WHERE field_name='einvoice'", "UPDATE domain_custom_role_index SET branch_id=44"]){const db=memory();try{importUnifiedDomainDraft(db,snapshots());db.exec(sql);expect(()=>exportUnifiedDomainDraft(db)).toThrow()}finally{db.close()}}
+ })
+ it('يرجع كل المخطط عند فشل فهرسة مستند غير صالح',()=>{
+  const raw=snapshots(),bad=JSON.parse(raw['shopsys-data']);bad.state.rentalInvoices[0].vatMinor='not-a-number';raw['shopsys-data']=JSON.stringify(bad);const db=memory()
+  try{expect(()=>importUnifiedDomainDraft(db,raw)).toThrow();expect(db.prepare('SELECT COUNT(*) n FROM domain_state_tree_nodes').get()).toEqual({n:0});expect(db.prepare('SELECT COUNT(*) n FROM domain_rental_invoice_index').get()).toEqual({n:0})}finally{db.close()}
+ })
+ it('يرفض اختلاف عمود عن شجرة القيم بدلاً من تأكيد حالة متناقضة',()=>{
+  const db=memory();try{importUnifiedDomainDraft(db,snapshots());db.exec("UPDATE domain_items SET name_ar='مختلف' WHERE id=5");expect(()=>exportUnifiedDomainDraft(db)).toThrow(/اختلاف/)}finally{db.close()}
+ })
+ it('يرجع الشجرة والمجالات كلها إذا تعذرت علاقة مشروع أو بيانات لقطة',()=>{
+  const db=memory(),raw=snapshots(),data=JSON.parse(raw['shopsys-data']);data.state.projectExtracts[0].projectId=999;raw['shopsys-data']=JSON.stringify(data)
+  try{expect(()=>importUnifiedDomainDraft(db,raw)).toThrow();for(const table of ['domain_state_tree_nodes','domain_state_tree_manifest','domain_core_manifest','domain_journal_entries','domain_inventory_manifest','domain_project_finance_manifest'])expect(db.prepare(`SELECT COUNT(*) n FROM ${table}`).get()).toEqual({n:0})}finally{db.close()}
+ })
+})
