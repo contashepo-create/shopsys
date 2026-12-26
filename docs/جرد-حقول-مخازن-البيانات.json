@@ -1,0 +1,1435 @@
+{
+  "description": "Static top-level TypeScript inventory, not evidence of actual persisted records or a migration mapping. Unknown legacy fields and nested types require separate investigation.",
+  "stores": [
+    {
+      "store": "shopsys-data",
+      "interface": "DataState",
+      "source": "src/data/repo.ts",
+      "fields": [
+        {
+          "key": "activeBranchId",
+          "type": "number | null",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "advanceRepayments",
+          "type": "AdvanceRepayment[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "advancedInvoiceDrafts",
+          "type": "AdvancedInvoiceDraft[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "appUsers",
+          "type": "AppUser[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "approvalFlows",
+          "type": "ApprovalFlow[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "approvalRequests",
+          "type": "ApprovalRequest[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "assets",
+          "type": "FixedAsset[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "attendanceImports",
+          "type": "{ id: number; at: string; fileName: string; rows: number; matched: number; unmatched: number; inserted: number; updated: number; by: string }[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "attendanceRecords",
+          "type": "AttendanceRecord[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "auditLog",
+          "type": "AuditEvent[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "badDebtWriteOffs",
+          "type": "BadDebtWriteOff[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "batches",
+          "type": "StockBatch[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "bonds",
+          "type": "Bond[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "bookings",
+          "type": "Booking[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "boqItems",
+          "type": "BoqItem[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "branchHrSettings",
+          "type": "Record<number, { hrRules: HrRules; leaveTypes: LeaveTypeDef[] }>",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "branchOpeningBalances",
+          "type": "Record<number, { openingBalances: Record<string, number>; openingItems: Record<number, OpeningItemDetail>; declaredCapitalMinor: number | null }>",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "branchRoleOverrides",
+          "type": "Record<number, Record<string, string[]>>",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "branchWipeRecords",
+          "type": "BranchWipeRecord[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "branches",
+          "type": "Branch[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "carPrepCosts",
+          "type": "CarPrepCost[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "carPurchaseInvoices",
+          "type": "CarPurchaseInvoice[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "cars",
+          "type": "Car[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "categories",
+          "type": "Category[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "changeOrders",
+          "type": "ChangeOrder[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "cheques",
+          "type": "Cheque[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "clientAdvanceRefunds",
+          "type": "{ id: number; number: string; advanceId: number; projectId: number; date: string; amountMinor: number; netMinor: number; vatMinor: number; treasury: string; evidenceReference: string; taxNoticeReference: string | null; reason: string; journalEntryId: number; originEntryId: number; taxEvidenceSnapshot: ProjectAdvanceTaxEvidence | null; confirmed: boolean; createdBy: string; createdAt: string }[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "clientAdvances",
+          "type": "{ id: number; projectId: number; date: string; amountMinor: number; recoveredMinor: number; journalEntryId: number; createdAt?: string; paymentEvidence?: { version: 1; treasuryCode: string; terminalCharge?: PaymentTerminalTransaction }; tax?: ProjectAdvanceTaxEvidence | null; refundedMinor?: number; recoveredVatMinor?: number; refundedVatMinor?: number }[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "clientSettlements",
+          "type": "{ id: number; settlementNumber: string; customerId: number; date: string; amountMinor: number; treasury: string; allocations: FifoAllocation[]; unallocatedMinor: number; notes: string; journalEntryId: number }[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "clinicAppointments",
+          "type": "ClinicAppointment[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "clinicCollections",
+          "type": "ClinicCollection[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "clinicPatients",
+          "type": "ClinicPatient[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "clinicVisits",
+          "type": "ClinicVisit[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "coldChainReadings",
+          "type": "ColdChainReading[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "commissionParties",
+          "type": "CommissionParty[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "consignmentCars",
+          "type": "ConsignmentCar[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "consumptions",
+          "type": "ConsumptionDoc[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "contractCostAssets",
+          "type": "ContractCostAsset[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "controlledDispenses",
+          "type": "ControlledDispense[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "costCenterBudgets",
+          "type": "CostCenterBudget[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "costCenters",
+          "type": "CostCenter[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "currentUserId",
+          "type": "number | null",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "custodyFiles",
+          "type": "CustodyFile[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "custodyTxs",
+          "type": "CustodyTx[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "customAccounts",
+          "type": "CustomAccount[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "customRoles",
+          "type": "{ id: string; nameAr: string; branchId?: number | null }[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "customers",
+          "type": "Customer[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "dailyWorkRecords",
+          "type": "DailyWorkRecord[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "dailyWorkers",
+          "type": "DailyWorker[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "deliveryJobs",
+          "type": "DeliveryJob[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "deliveryNotes",
+          "type": "DeliveryNote[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "docApprovals",
+          "type": "DocApprovalRequest[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "documentFiles",
+          "type": "DocumentFile[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "driverDues",
+          "type": "DriverDue[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "eclAdjustments",
+          "type": "EclAdjustment[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "eclRates",
+          "type": "EclRates | null",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "employeeAdvances",
+          "type": "EmployeeAdvance[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "employeeDeductions",
+          "type": "EmployeeDeduction[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "employeeShifts",
+          "type": "{ employeeId: number; startMin: number; endMin: number; graceMinutes: number }[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "employees",
+          "type": "Employee[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "equipment",
+          "type": "Equipment[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "equipmentCosts",
+          "type": "EquipmentCost[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "equipmentParts",
+          "type": "EquipmentPart[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "exchanges",
+          "type": "ExchangeDoc[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "expenseTemplates",
+          "type": "ExpenseTemplate[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "externalCommissions",
+          "type": "ExternalCommission[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "finalExtractReopenEnabled",
+          "type": "boolean",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "finalExtractReopens",
+          "type": "FinalExtractReopen[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "financialEntityProfiles",
+          "type": "FinancialEntityProfile[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "fxConversions",
+          "type": "FxConversionDoc[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "goldTradeIns",
+          "type": "GoldTradeInDoc[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "gramPrices",
+          "type": "GramPrices",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "hrRules",
+          "type": "HrRules",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "idFloors",
+          "type": "Record<string, number>",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "installmentPlans",
+          "type": "InstallmentPlan[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "insuranceClaims",
+          "type": "InsuranceClaim[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "insuranceProviders",
+          "type": "InsuranceProvider[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "issues",
+          "type": "IssueReport[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "items",
+          "type": "Item[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "jewelryProfiles",
+          "type": "JewelryProfile[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "journal",
+          "type": "JournalEntry[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "labOrders",
+          "type": "LabOrder[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "labPatients",
+          "type": "LabPatient[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "labReferrers",
+          "type": "Referrer[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "labTests",
+          "type": "LabTest[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "laundryOrders",
+          "type": "LaundryOrder[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "leases",
+          "type": "Lease[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "leaveRequests",
+          "type": "LeaveRequest[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "leaveTypes",
+          "type": "LeaveTypeDef[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "letterDefaultTemplates",
+          "type": "Record<string, string>",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "letterNumberCounters",
+          "type": "Record<string, number>",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "letterTemplates",
+          "type": "SavedLetterTemplate[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "letters",
+          "type": "Letter[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "loggedOut",
+          "type": "boolean",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "loginGuard",
+          "type": "LoginGuard",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "loyaltyRedemptions",
+          "type": "{ id: number; date: string; customerId: number; points: number; valueMinor: number; journalEntryId: number; legacyResolution?: { action: 'restore' | 'already_corrected'; at: string; by: string; reason: string } }[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "maintenanceServices",
+          "type": "MaintenanceService[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "marketPrices",
+          "type": "MarketPriceEntry[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "materialRequisitions",
+          "type": "MaterialRequisition[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "onerousEstimates",
+          "type": "OnerousEstimate[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "openingBalances",
+          "type": "Record<string, number>",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "openingDeclaredCapitalMinor",
+          "type": "number | null",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "openingItems",
+          "type": "Record<number, OpeningItemDetail>",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "operatorShifts",
+          "type": "OperatorShift[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "ownerPinHash",
+          "type": "string | null",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "ownerProfile",
+          "type": "OwnerProfile",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "ownerTempPin",
+          "type": "OwnerTempPin | null",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "ownerTxns",
+          "type": "{ id: number; propertyId: number; kind: 'collection' | 'payout' | 'maintenance'; amountMinor: number; date: string; note: string; journalEntryId: number }[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "partyNotes",
+          "type": "PartyNote[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "partyOffsets",
+          "type": "PartyOffsetDoc[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "patientAttachments",
+          "type": "PatientAttachment[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "paymentTerminalSettlements",
+          "type": "PaymentTerminalSettlement[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "paymentTerminalTransactions",
+          "type": "PaymentTerminalTransaction[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "paymentTerminals",
+          "type": "PaymentTerminal[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "payrollRuns",
+          "type": "PayrollRun[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "payrollSlips",
+          "type": "PayrollSlip[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "pendingPartOrders",
+          "type": "PendingPartOrder[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "pinResetRequests",
+          "type": "PinResetRequest[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "priceListCategoryRules",
+          "type": "PriceListCategoryRule[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "priceListEntries",
+          "type": "PriceListEntry[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "priceLists",
+          "type": "PriceList[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "processingOrders",
+          "type": "ProcessingOrder[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "productionOrders",
+          "type": "ProductionOrder[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "projectBudgets",
+          "type": "{ id: number; projectId: number; kind: CostKind; amountMinor: number; notes: string }[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "projectCloseouts",
+          "type": "ProjectCloseout[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "projectCosts",
+          "type": "ProjectCost[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "projectDeletionRecords",
+          "type": "{ id: number; code: string; nameAr: string; reason: string; at: string; by: string; branchId?: number | null }[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "projectExpenseCategories",
+          "type": "ProjectExpenseCategory[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "projectExtractDrafts",
+          "type": "ProjectExtractDraft[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "projectExtracts",
+          "type": "ProjectExtract[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "projectFinalSettlements",
+          "type": "ProjectFinalSettlement[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "projectSurveys",
+          "type": "ProjectSurvey[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "projectTasks",
+          "type": "ProjectTask[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "projects",
+          "type": "Project[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "promotions",
+          "type": "Promotion[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "properties",
+          "type": "Property[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "propertySales",
+          "type": "PropertySaleDoc[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "propertyUnits",
+          "type": "PropertyUnit[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "purchaseExpensePayables",
+          "type": "PurchaseExpensePayable[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "purchaseExpenseReversals",
+          "type": "PurchaseExpenseReversal[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "purchaseOrders",
+          "type": "PurchaseOrder[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "purchaseReturns",
+          "type": "PurchaseReturn[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "purchases",
+          "type": "PurchaseInvoice[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "quotationDeletionRecords",
+          "type": "{ id: number; quoteNumber: string; projectId: number | null; reason: string; at: string; by: string; branchId?: number | null }[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "quotations",
+          "type": "Quotation[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "readNotificationIds",
+          "type": "string[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "recipes",
+          "type": "Recipe[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "rentalContracts",
+          "type": "RentalContract[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "rentalInvoices",
+          "type": "RentalInvoice[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "restaurantOrders",
+          "type": "RestaurantOrder[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "retentionReleases",
+          "type": "RetentionRelease[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "roleOverrides",
+          "type": "Record<string, string[]>",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "saleReturns",
+          "type": "SaleReturn[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "sales",
+          "type": "SaleInvoice[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "scrapLots",
+          "type": "ScrapLot[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "scrapSales",
+          "type": "ScrapSale[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "seeded",
+          "type": "boolean",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "serials",
+          "type": "SerialUnit[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "settlements",
+          "type": "SettlementDoc[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "shifts",
+          "type": "Shift[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "staffCommissions",
+          "type": "StaffCommission[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "stockMoves",
+          "type": "StockMove[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "stocktakes",
+          "type": "Stocktake[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "subAdvances",
+          "type": "SubAdvance[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "subCertificates",
+          "type": "SubCertificate[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "subContracts",
+          "type": "SubContract[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "subPayments",
+          "type": "SubPayment[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "suppliers",
+          "type": "Supplier[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "surveyDeletionRecords",
+          "type": "{ id: number; projectId: number; reason: string; at: string; by: string; branchId?: number | null }[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "tickets",
+          "type": "MaintenanceTicket[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "tradeIns",
+          "type": "TradeInRecord[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "transfers",
+          "type": "StockTransfer[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "treasuries",
+          "type": "TreasuryDef[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "treatmentPlans",
+          "type": "TreatmentPlan[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "tripExpenses",
+          "type": "TripExpenseRecord[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "trips",
+          "type": "Trip[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "userPrefs",
+          "type": "Record<string, UserPreferences>",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "variantStocks",
+          "type": "VariantStock[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "vehicleCostEntries",
+          "type": "VehicleCostCenterEntry[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "vehicleParts",
+          "type": "VehiclePart[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "vehicles",
+          "type": "Vehicle[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "vouchers",
+          "type": "Voucher[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "walletOps",
+          "type": "WalletServiceOp[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "warehouses",
+          "type": "Warehouse[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "wastages",
+          "type": "WastageDoc[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        }
+      ]
+    },
+    {
+      "store": "shopsys-app",
+      "interface": "AppState",
+      "source": "src/stores/app.store.ts",
+      "fields": [
+        {
+          "key": "ackedNoticeIds",
+          "type": "string[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "activatedKey",
+          "type": "string | null",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "activatedPayload",
+          "type": "LicensePayload | null",
+          "optional": false,
+          "disposition": "session-only"
+        },
+        {
+          "key": "activeBranchContext",
+          "type": "AppBranchContext | null",
+          "optional": false,
+          "disposition": "session-only"
+        },
+        {
+          "key": "appearance",
+          "type": "AppearanceSettings",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "approvals",
+          "type": "ApprovalSettings",
+          "optional": false,
+          "disposition": "persisted-alias",
+          "sourceExpression": "baseApprovals"
+        },
+        {
+          "key": "autoPrintAfterSale",
+          "type": "boolean",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "backupIntervalMinutes",
+          "type": "number",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "baseApprovals",
+          "type": "ApprovalSettings",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "baseEinvoice",
+          "type": "EinvoiceSettings",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "baseReceipt",
+          "type": "ReceiptSettings",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "baseReportPrint",
+          "type": "ReportPrintSettings",
+          "optional": false,
+          "disposition": "persisted-alias",
+          "sourceExpression": "baseReportPrint ?? reportPrint"
+        },
+        {
+          "key": "branchBusinessProfiles",
+          "type": "Record<number, BranchBusinessProfile>",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "cloudAbout",
+          "type": "AboutContent | null",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "cloudAccountMessage",
+          "type": "string",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "cloudNotifications",
+          "type": "CloudNotice[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "cloudSyncedAt",
+          "type": "string | null",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "companySetup",
+          "type": "SetupState",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "deviceFlags",
+          "type": "DeviceFlags | null",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "deviceId",
+          "type": "string",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "einvoice",
+          "type": "EinvoiceSettings",
+          "optional": false,
+          "disposition": "persisted-alias",
+          "sourceExpression": "baseEinvoice"
+        },
+        {
+          "key": "fiscalYears",
+          "type": "FiscalYear[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "fxRates",
+          "type": "FxRatesMap",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "fxRatesSettings",
+          "type": "FxRatesSettings",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "invoiceColumns",
+          "type": "InvoiceColumnPrefs",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "labelSettings",
+          "type": "LabelSettings",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "lanClient",
+          "type": "LanClientSettings",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "lanHost",
+          "type": "LanHostSettings",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "lastDailySentDay",
+          "type": "string | null",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "lastHourlyBackupAt",
+          "type": "string | null",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "lastSeenAt",
+          "type": "string",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "legal",
+          "type": "{ version: string; acceptedAt: string } | null",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "licenseAudit",
+          "type": "{ status: 'checking' | 'verified' | 'no_key' | 'tampered' | 'unverifiable'; reason?: string; at?: string }",
+          "optional": false,
+          "disposition": "session-only"
+        },
+        {
+          "key": "loyalty",
+          "type": "LoyaltySettings",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "printAssets",
+          "type": "PrintAsset[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "printerProfiles",
+          "type": "PrinterProfiles",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "quotationTerms",
+          "type": "QuotationTermsTemplate[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "receipt",
+          "type": "ReceiptSettings",
+          "optional": false,
+          "disposition": "persisted-alias",
+          "sourceExpression": "baseReceipt"
+        },
+        {
+          "key": "registrationReportedAt",
+          "type": "string | null",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "renewalDismissedDay",
+          "type": "string | null",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "reportPrint",
+          "type": "ReportPrintSettings",
+          "optional": false,
+          "disposition": "persisted-alias",
+          "sourceExpression": "baseReportPrint ?? reportPrint"
+        },
+        {
+          "key": "revokedKeys",
+          "type": "string[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "scaleRules",
+          "type": "ScaleRule[]",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "schedule",
+          "type": "ScheduleSettings",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "setup",
+          "type": "SetupState",
+          "optional": false,
+          "disposition": "persisted-alias",
+          "sourceExpression": "companySetup"
+        },
+        {
+          "key": "sync",
+          "type": "SyncSettings",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "telegram",
+          "type": "TelegramSettings",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "theme",
+          "type": "ThemeMode",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "trialStartedAt",
+          "type": "string",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        },
+        {
+          "key": "warehouseReceipt",
+          "type": "WarehouseReceiptSettings",
+          "optional": false,
+          "disposition": "persisted-candidate"
+        }
+      ]
+    }
+  ]
+}
