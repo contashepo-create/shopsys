@@ -12,7 +12,7 @@ const input = () => ({
  core:{branches:[{id:1,nameAr:'فرع',isMain:true,warehouseId:2,treasuryCode:'1101',active:true}],warehouses:[{id:2,nameAr:'مخزن',isMain:true,branchId:1}],items:[{id:3,nameAr:'صنف',branchId:1,warehouseId:2,stockQty:3}],customers:[],suppliers:[],projects:[{id:6,branchId:1,clientId:null,code:'P',nameAr:'مشروع',clientName:'عميل',contractValueMinor:1000,retentionPercent:5,startDate:'2026-01-01',status:'active',notes:''}],sales:[],purchases:[]},
  journal:[{id:4,branchId:1,entryNumber:1,date:'2026-01-01',description:'قيد',sourceType:'manual',sourceId:null,createdBy:'مالك',createdAt:'2026-01-01',reversedByEntryId:null,reversesEntryId:null,lines:[{accountCode:'1101',debit:100,credit:0},{accountCode:'3101',debit:0,credit:100}]}],
  fiscalYears:[{id:1,branchId:1,nameAr:'سنة',startDate:'2026-01-01',endDate:'2026-12-31',status:'open'}],
- projectFinance:{projectExtracts:[{id:7,projectId:6,journalEntryId:4,extractNumber:'EX',date:'2026-01-01',description:'مستخلص',payment:'credit',totals:{grossMinor:100,vatMinor:15,retentionMinor:5,dueMinor:110}}],projectCosts:[],retentionReleases:[]},
+ projectFinance:{projectExtracts:[{id:7,projectId:6,journalEntryId:4,extractNumber:'EX',date:'2026-01-01',description:'مستخلص',payment:'credit',totals:{grossMinor:100,vatMinor:15,retentionMinor:5,dueMinor:110}}],projectCosts:[],retentionReleases:[],clientAdvances:[],clientAdvanceRefunds:[]},
  inventory:{stockMoves:[{id:5,itemId:3,date:'2026-01-01',qtyDelta:3,balanceAfter:3,reason:'افتتاحي',docType:'opening',docId:0,byUser:'مالك'}],batches:[],serials:[],variantStocks:[]},
 })
 describe('تركيب مسودات المجالات داخل معاملة ذاكرة مستقلة',()=>{

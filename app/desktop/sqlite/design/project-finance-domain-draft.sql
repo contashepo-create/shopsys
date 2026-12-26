@@ -58,6 +58,34 @@ CREATE TABLE domain_retention_releases (
 ) STRICT;
 CREATE INDEX domain_retention_releases_project_date ON domain_retention_releases(project_id,date,position);
 CREATE TABLE domain_project_finance_manifest (
- collection TEXT PRIMARY KEY CHECK(collection IN ('projectExtracts','projectCosts','retentionReleases')),
+ collection TEXT PRIMARY KEY CHECK(collection IN ('projectExtracts','projectCosts','retentionReleases','clientAdvances','clientAdvanceRefunds')),
  row_count INTEGER NOT NULL CHECK(row_count >= 0)
 ) STRICT;
+-- الدفعة وردها وثيقتان مستقلتان؛ الأدلة الضريبية لا تُستنتج للسجلات القديمة.
+CREATE TABLE domain_client_advances (
+ id INTEGER PRIMARY KEY, position INTEGER NOT NULL UNIQUE CHECK(position >= 0),
+ project_id INTEGER NOT NULL REFERENCES domain_projects(id) DEFERRABLE INITIALLY DEFERRED,
+ journal_entry_id INTEGER NOT NULL REFERENCES domain_journal_entries(id) DEFERRABLE INITIALLY DEFERRED,
+ date TEXT NOT NULL, created_at TEXT, amount_minor INTEGER NOT NULL, recovered_minor INTEGER NOT NULL,
+ refunded_minor INTEGER, recovered_vat_minor INTEGER, refunded_vat_minor INTEGER,
+ present_keys_json TEXT NOT NULL CHECK(json_valid(present_keys_json) AND json_type(present_keys_json)='array'),
+ extension_json TEXT NOT NULL CHECK(json_valid(extension_json) AND json_type(extension_json)='object'),
+ revision INTEGER NOT NULL DEFAULT 1 CHECK(revision > 0)
+) STRICT;
+CREATE INDEX domain_client_advances_project_date ON domain_client_advances(project_id,date,position);
+CREATE TABLE domain_client_advance_refunds (
+ id INTEGER PRIMARY KEY, position INTEGER NOT NULL UNIQUE CHECK(position >= 0),
+ advance_id INTEGER NOT NULL REFERENCES domain_client_advances(id) DEFERRABLE INITIALLY DEFERRED,
+ project_id INTEGER NOT NULL REFERENCES domain_projects(id) DEFERRABLE INITIALLY DEFERRED,
+ journal_entry_id INTEGER NOT NULL REFERENCES domain_journal_entries(id) DEFERRABLE INITIALLY DEFERRED,
+ origin_entry_id INTEGER NOT NULL REFERENCES domain_journal_entries(id) DEFERRABLE INITIALLY DEFERRED,
+ document_number TEXT NOT NULL, date TEXT NOT NULL, amount_minor INTEGER NOT NULL,
+ net_minor INTEGER NOT NULL, vat_minor INTEGER NOT NULL, treasury TEXT NOT NULL,
+ evidence_reference TEXT NOT NULL, tax_notice_reference TEXT, reason TEXT NOT NULL,
+ confirmed INTEGER NOT NULL CHECK(confirmed IN (0,1)), created_by TEXT NOT NULL, created_at TEXT NOT NULL,
+ present_keys_json TEXT NOT NULL CHECK(json_valid(present_keys_json) AND json_type(present_keys_json)='array'),
+ extension_json TEXT NOT NULL CHECK(json_valid(extension_json) AND json_type(extension_json)='object'),
+ revision INTEGER NOT NULL DEFAULT 1 CHECK(revision > 0)
+) STRICT;
+CREATE INDEX domain_client_advance_refunds_project_date ON domain_client_advance_refunds(project_id,date,position);
+CREATE INDEX domain_client_advance_refunds_advance ON domain_client_advance_refunds(advance_id);
