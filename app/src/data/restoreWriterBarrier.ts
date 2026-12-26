@@ -77,3 +77,13 @@ export async function acquireRestoreWriterBarrier(timeoutMs = 30_000): Promise<(
   let released = false
   return () => { if (!released) { released = true; localWritesSealed = false; exclusive = false } }
 }
+
+/** حاجز لعملية ترحيل ذرية في هذا المُصيّر وحده، بعد تصريف الكتابات المقبولة.
+ * لا يحل محل تنسيق النوافذ الأخرى أو ضمان ذرية عملية الترحيل نفسها. */
+export async function withLocalMigrationWriterBarrier<T>(work: () => Promise<T>, timeoutMs = 30_000): Promise<T> {
+  const release = await acquireRestoreWriterBarrier(timeoutMs)
+  try {
+    sealRestoreLocalWrites()
+    return await work()
+  } finally { release() }
+}

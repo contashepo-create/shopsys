@@ -10,6 +10,7 @@ import { importEmbeddedAssetDraft,verifyEmbeddedAssetDraft } from './embedded-as
 import { importOwnershipDraft,verifyOwnershipDraft } from './ownership-domain-codec.ts'
 import { importBusinessAccessDraft,verifyBusinessAccessDraft } from './business-access-domain-codec.ts'
 import { importJournalLineBranchHistoryDraft,verifyJournalLineBranchHistoryDraft } from './journal-line-branch-history-codec.ts'
+import { verifyUnifiedMigrationEvidence } from './unified-migration-verification.ts'
 
 type Store='shopsys-data'|'shopsys-app'
 type Row=Record<string,unknown>
@@ -52,6 +53,7 @@ export function exportUnifiedDomainDraft(db:Database.Database):Record<Store,unkn
   verifyOwnershipDraft(db)
   verifyBusinessAccessDraft(db)
   verifyJournalLineBranchHistoryDraft(db)
+  verifyUnifiedMigrationEvidence(db,data,app)
   const core=exportCoreDomainDraft(db)
   for(const [key,value] of Object.entries(core))if(!same(value,data[key]))throw new Error(`اختلاف تصميم مجموعة ${key}`)
   const accounting=exportAccountingDomainDraft(db)

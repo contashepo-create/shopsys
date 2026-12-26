@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs'
 import Database from 'better-sqlite3'
 import { describe,expect,it } from 'vitest'
 import { importUnifiedDomainDraft,exportUnifiedDomainDraft } from '../desktop/sqlite/design/unified-domain-codec.ts'
+import { verifyUnifiedMigrationEvidence } from '../desktop/sqlite/design/unified-migration-verification.ts'
 type Store='shopsys-data'|'shopsys-app'
 const inventory=JSON.parse(readFileSync(new URL('../../docs/جرد-حقول-مخازن-البيانات.json',import.meta.url),'utf8')) as {stores:{store:Store;fields:{key:string;type:string;disposition:string}[]}[]}
 const ddl=['core-domain-draft.sql','accounting-domain-draft.sql','inventory-domain-draft.sql','project-finance-domain-draft.sql','state-tree-domain.sql','embedded-asset-domain.sql','ownership-domain.sql','business-access-domain.sql','journal-line-branch-history.sql'].map(name=>readFileSync(new URL(`../desktop/sqlite/design/${name}`,import.meta.url),'utf8'))
@@ -50,6 +51,16 @@ describe('تركيب تصميم اللقطتين كاملاً في ذاكرة SQ
  it('يرجع كل المخطط عند فشل فهرسة مستند غير صالح',()=>{
   const raw=snapshots(),bad=JSON.parse(raw['shopsys-data']);bad.state.rentalInvoices[0].vatMinor='not-a-number';raw['shopsys-data']=JSON.stringify(bad);const db=memory()
   try{expect(()=>importUnifiedDomainDraft(db,raw)).toThrow();expect(db.prepare('SELECT COUNT(*) n FROM domain_state_tree_nodes').get()).toEqual({n:0});expect(db.prepare('SELECT COUNT(*) n FROM domain_rental_invoice_index').get()).toEqual({n:0})}finally{db.close()}
+ })
+ it('يرفض التحقق المستقل اختلاف العدد أو أرصدة القيود أو كمية المخزون',()=>{
+  for(const sql of ["DELETE FROM domain_sale_lines; DELETE FROM domain_sales","UPDATE domain_journal_lines SET debit=101 WHERE entry_id=9 AND position=0","UPDATE domain_items SET stock_qty=8 WHERE id=5"]){
+   const db=memory(),raw=snapshots(),data=JSON.parse(raw['shopsys-data']).state,app=JSON.parse(raw['shopsys-app']).state
+   try{importUnifiedDomainDraft(db,raw);db.exec(sql);expect(()=>verifyUnifiedMigrationEvidence(db,data,app)).toThrow()}finally{db.close()}
+  }
+ })
+ it('يرفض مرجعاً مؤجلاً غير موجود قبل الالتزام ويرجع المعاملة',()=>{
+  const db=memory(),raw=snapshots(),data=JSON.parse(raw['shopsys-data']).state,app=JSON.parse(raw['shopsys-app']).state
+  try{importUnifiedDomainDraft(db,raw);expect(()=>db.transaction(()=>{db.exec('UPDATE domain_stock_moves SET item_id=999 WHERE id=10');verifyUnifiedMigrationEvidence(db,data,app)})()).toThrow(/مراجع/);expect(db.prepare('SELECT item_id FROM domain_stock_moves WHERE id=10').get()).toEqual({item_id:5})}finally{db.close()}
  })
  it('يرفض اختلاف عمود عن شجرة القيم بدلاً من تأكيد حالة متناقضة',()=>{
   const db=memory();try{importUnifiedDomainDraft(db,snapshots());db.exec("UPDATE domain_items SET name_ar='مختلف' WHERE id=5");expect(()=>exportUnifiedDomainDraft(db)).toThrow(/اختلاف/)}finally{db.close()}

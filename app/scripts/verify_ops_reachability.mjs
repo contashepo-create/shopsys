@@ -122,6 +122,7 @@ const DOCUMENTED_DEAD_FILES = new Map([
   ['desktop/sqlite/design/ownership-domain-codec.ts', 'تصنيف ملكية الحالة بالذاكرة فقط — غير موصل بالترحيل أو التشغيل'],
   ['desktop/sqlite/design/business-access-domain-codec.ts', 'فهارس مستندات وصلاحيات وضريبة بالذاكرة فقط — غير موصلة بالإنتاج'],
   ['desktop/sqlite/design/journal-line-branch-history-codec.ts', 'فهرس فرع السطر التاريخي بالذاكرة فقط — غير موصل بالإنتاج'],
+  ['desktop/sqlite/design/unified-migration-verification.ts', 'مطابقة الأرصدة والمراجع في تصميم الذاكرة فقط — غير موصلة بالإنتاج'],
   ['desktop/sqlite/businessMigrationTrial.ts', 'تجربة ترحيل أعمال معزولة — مختبرة وغير موصلة بالإنتاج'],
   ['desktop/sqlite/inventoryMigrationTrial.ts', 'تجربة مخزون ومشتريات معزولة — مختبرة وغير موصلة بالإنتاج'],
   ['desktop/sqlite/journalMigrationTrial.ts', 'تجربة اليومية المعزولة — مختبرة وغير موصلة بالإنتاج'],
