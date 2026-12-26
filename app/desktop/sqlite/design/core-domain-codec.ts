@@ -45,6 +45,7 @@ export function importCoreDomainDraft(db: Database.Database, snapshot: string): 
  const state=own(parsed,'state') ? parsed.state : parsed
  if (!object(state)) throw new Error('حالة غير صالحة')
  db.transaction(()=>{
+  if ((db.prepare('SELECT COUNT(*) AS n FROM domain_core_manifest').get() as {n:number}).n !== 0) throw new Error('هدف التصميم ليس فارغاً')
   for (const spec of specs) {
    if ((db.prepare(`SELECT COUNT(*) AS n FROM ${spec.table}`).get() as {n:number}).n !== 0) throw new Error('هدف التصميم ليس فارغاً')
    const list=state[spec.source]
@@ -75,6 +76,8 @@ export function importCoreDomainDraft(db: Database.Database, snapshot: string): 
     if(modules) {const add=db.prepare('INSERT INTO domain_branch_modules(branch_id,position,module) VALUES(?,?,?)'); modules.forEach((module,index)=>add.run(row.id,index,module))}
    }
   }
+  const insertManifest = db.prepare('INSERT INTO domain_core_manifest(collection,row_count) VALUES(?,?)')
+  for (const spec of specs) insertManifest.run(spec.source,(state[spec.source] as Obj[]).length)
   const roundTrip = exportCoreDomainDraft(db)
   if (specs.some(spec => !isDeepStrictEqual(roundTrip[spec.source], state[spec.source]))) throw new Error('استعادة سجلات التصميم غير مطابقة للمصدر')
  })()
@@ -82,8 +85,12 @@ export function importCoreDomainDraft(db: Database.Database, snapshot: string): 
 /** استرجاع تجريبي يحافظ على الترتيب وغياب الحقل مقابل null والحقول غير المعروفة. */
 export function exportCoreDomainDraft(db: Database.Database): Record<string, Obj[]> {
  assertIsolated(db)
- return db.transaction(()=>Object.fromEntries(specs.map(spec=>{
+ return db.transaction(()=>{
+  const manifest=db.prepare('SELECT collection,row_count FROM domain_core_manifest').all() as {collection:string;row_count:number}[]
+  if(manifest.length!==specs.length || manifest.some(item=>!specs.some(spec=>spec.source===item.collection))) throw new Error('دليل مجموعات التصميم غير صالح')
+  return Object.fromEntries(specs.map(spec=>{
   const rows=db.prepare(`SELECT * FROM ${spec.table} ORDER BY position`).all() as Obj[]
+  if(manifest.find(item=>item.collection===spec.source)?.row_count!==rows.length) throw new Error(`عدد سجلات التصميم لا يطابق الدليل: ${spec.source}`)
   return [spec.source,rows.map((row,index)=>{
    if (row.position !== index) throw new Error('ترتيب سجلات التصميم غير متصل')
    const metadata: unknown=JSON.parse(String(row.extension_json))
@@ -123,5 +130,5 @@ export function exportCoreDomainDraft(db: Database.Database): Record<string, Obj
    }
    return result
   })]
- })))()
+ }))})()
 }

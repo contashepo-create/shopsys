@@ -116,3 +116,9 @@ it('يكشف فقد آخر سطر أو قسم في المسودة باستخدا
   const db=database();try{importCoreDomainDraft(db,JSON.stringify(state()));db.exec(sql);expect(()=>exportCoreDomainDraft(db)).toThrow(/عدد/)}finally{db.close()}
  }
 })
+
+it('يكشف فقد آخر سجل مجموعة أو دليل مجموعتها دون استرجاع لقطة منقوصة',()=>{
+ for(const sql of ["DELETE FROM domain_purchase_lines WHERE document_id=13; DELETE FROM domain_purchases WHERE id=13", "DELETE FROM domain_core_manifest WHERE collection='suppliers'"]) {
+  const db=database();try{importCoreDomainDraft(db,JSON.stringify(state()));db.exec(sql);expect(()=>exportCoreDomainDraft(db)).toThrow(/دليل/)}finally{db.close()}
+ }
+})
