@@ -23,6 +23,8 @@ import { COLLECTION_TABLE_SQL, DOC_NUMBER_FIELDS, MIGRATIONS, SCHEMA_VERSION } f
 import { SnowflakeGenerator } from './snowflake.ts'
 import { projectJournalEntryLines, assertJournalLineProjectionCurrent } from './journalLinesProjection.ts'
 import { materializeUnifiedDomain } from './unifiedDomainMigration.ts'
+import { readVerifiedUnifiedSnapshots, type VerifiedDomainSnapshot } from './unifiedDomainReader.ts'
+import { refreshUnifiedDomain } from './unifiedDomainRefresh.ts'
 
 /* ── عقد الجسر (مطابق لـ src/data/desktopBridge.ts — المصدر: المُصيّر) ── */
 export interface SnapshotDto {
@@ -180,6 +182,23 @@ export class ShopsysDatabase {
   async migrateUnifiedSnapshots(): Promise<{backupPath:string;tables:number;rows:number}> {
     const migrated=await withVerifiedMigrationReservation(this.db,this.backupsDir,100,()=>materializeUnifiedDomain(this.db))
     return {backupPath:migrated.backupPath,...migrated.result}
+  }
+
+  /** قراءة تجريبية متحققة للمراجعة فقط؛ ليست مسار ترطيب التطبيق بعد. */
+  getVerifiedUnifiedSnapshotPair(): readonly [VerifiedDomainSnapshot,VerifiedDomainSnapshot] {
+    return readVerifiedUnifiedSnapshots(this.db)
+  }
+
+  /** تجربة حصرية للكتابة الموحدة؛ لا تحل محل الحفظ المستخدم في التطبيق بعد. */
+  saveSnapshotWithUnifiedDomain(input:SaveSnapshotInput): {revision:number;updatedAt:string;replayed?:boolean} {
+    if(input.storeName!=='shopsys-data' && input.storeName!=='shopsys-app')throw new Error('مخزن غير مدعوم في تحديث المجال')
+    return this.db.transaction(()=>{
+      this.getVerifiedUnifiedSnapshotPair()
+      const result=this.saveSnapshot(input)
+      if(!result.replayed)refreshUnifiedDomain(this.db)
+      this.getVerifiedUnifiedSnapshotPair()
+      return result
+    }).immediate()
   }
 
   /* ── meta ── */
