@@ -23,7 +23,7 @@ import { COLLECTION_TABLE_SQL, DOC_NUMBER_FIELDS, MIGRATIONS, SCHEMA_VERSION } f
 import { SnowflakeGenerator } from './snowflake.ts'
 import { projectJournalEntryLines, assertJournalLineProjectionCurrent } from './journalLinesProjection.ts'
 import { materializeUnifiedDomain } from './unifiedDomainMigration.ts'
-import { readVerifiedUnifiedSnapshots, type VerifiedDomainSnapshot } from './unifiedDomainReader.ts'
+import { readVerifiedUnifiedSnapshots, readVerifiedUnifiedState, type VerifiedDomainSnapshot } from './unifiedDomainReader.ts'
 import { refreshUnifiedDomain } from './unifiedDomainRefresh.ts'
 
 /* ── عقد الجسر (مطابق لـ src/data/desktopBridge.ts — المصدر: المُصيّر) ── */
@@ -193,9 +193,42 @@ export class ShopsysDatabase {
   saveSnapshotWithUnifiedDomain(input:SaveSnapshotInput): {revision:number;updatedAt:string;replayed?:boolean} {
     if(input.storeName!=='shopsys-data' && input.storeName!=='shopsys-app')throw new Error('مخزن غير مدعوم في تحديث المجال')
     return this.db.transaction(()=>{
-      this.getVerifiedUnifiedSnapshotPair()
+      const verified=readVerifiedUnifiedState(this.db)
       const result=this.saveSnapshot(input)
-      if(!result.replayed)refreshUnifiedDomain(this.db)
+      if(!result.replayed){
+        if(this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='domain_snapshot_tombstones'").get())this.db.prepare('DELETE FROM domain_snapshot_tombstones WHERE store_name=?').run(input.storeName)
+        refreshUnifiedDomain(this.db,verified.roots)
+      }
+      this.getVerifiedUnifiedSnapshotPair()
+      return result
+    }).immediate()
+  }
+
+  /** نسخة ذرية تجريبية للقطتين، تعيد تحديث صفوف المجال مرة واحدة. */
+  saveSnapshotPairWithUnifiedDomain(input: { idempotencyKey:string; snapshots:readonly SaveSnapshotInput[] }): { results:{storeName:string;revision:number;updatedAt:string}[];replayed:boolean } {
+    return this.db.transaction(()=>{
+      const verified=readVerifiedUnifiedState(this.db)
+      const result=this.saveSnapshotPair(input)
+      if(!result.replayed){
+        if(this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='domain_snapshot_tombstones'").get())this.db.exec('DELETE FROM domain_snapshot_tombstones')
+        refreshUnifiedDomain(this.db,verified.roots)
+      }
+      this.getVerifiedUnifiedSnapshotPair()
+      return result
+    }).immediate()
+  }
+
+  /** يحجب اللقطة المحذوفة ويحفظ محتواها التاريخي في شجرة المجال. */
+  deleteSnapshotWithUnifiedDomain(input:{storeName:string;expectedRevision:number}):{revision:number;updatedAt:string} {
+    if(input.storeName!=='shopsys-data' && input.storeName!=='shopsys-app')throw new Error('مخزن غير مدعوم في حذف المجال')
+    return this.db.transaction(()=>{
+      this.getVerifiedUnifiedSnapshotPair()
+      const result=this.deleteSnapshot(input)
+      this.db.exec("CREATE TABLE IF NOT EXISTS domain_snapshot_tombstones (store_name TEXT PRIMARY KEY CHECK(store_name IN ('shopsys-app','shopsys-data')), revision INTEGER NOT NULL) STRICT")
+      this.db.prepare('INSERT INTO domain_snapshot_tombstones(store_name,revision) VALUES(?,?) ON CONFLICT(store_name) DO UPDATE SET revision=excluded.revision').run(input.storeName,result.revision)
+      const column=input.storeName==='shopsys-app'?'app_revision':'data_revision'
+      const changed=this.db.prepare(`UPDATE domain_migration_info SET ${column}=?,stale=0 WHERE id=1`).run(result.revision)
+      if(changed.changes!==1)throw new Error('دليل مراجعة المجال مفقود')
       this.getVerifiedUnifiedSnapshotPair()
       return result
     }).immediate()
