@@ -98,6 +98,18 @@ describe('تركيب اللقطات في ملف SQLite منفصل تجريبيا
    expect(JSON.parse(x.database.getVerifiedUnifiedSnapshotPair()[0].payloadJson!)).toEqual(payload)
   }finally{x.close()}
  })
+ it('يتجاوز إعادة بناء الإسقاط عند حفظ محتوى مماثل ويحفظ المراجعة الجديدة',async()=>{
+  const x=await fixture();try{
+   await x.database.migrateUnifiedSnapshots()
+   // القارئ يعيد JSON القياسي للجذر نفسه، وهو الإدخال الذي يتيح المسار السريع.
+   const before=x.database.getVerifiedUnifiedSnapshotPair()[0]
+   x.database.raw.exec("CREATE TEMP TRIGGER reject_domain_delete BEFORE DELETE ON main.domain_state_tree_nodes BEGIN SELECT RAISE(ABORT,'unnecessary-rebuild'); END; CREATE TEMP TRIGGER reject_domain_insert BEFORE INSERT ON main.domain_state_tree_nodes BEGIN SELECT RAISE(ABORT,'unnecessary-rebuild'); END")
+   const result=x.database.saveSnapshotWithUnifiedDomain({storeName:'shopsys-app',expectedRevision:before.revision,payloadJson:before.payloadJson!})
+   expect(result.revision).toBe(before.revision+1)
+   const after=x.database.getVerifiedUnifiedSnapshotPair()[0]
+   expect(after.revision).toBe(result.revision);expect(JSON.parse(after.payloadJson!)).toEqual(JSON.parse(before.payloadJson!))
+  }finally{x.close()}
+ })
  it('يتراجع عن اللقطة والصفوف عند إخفاق في منتصف التحديث',async()=>{
   const x=await fixture();try{
    await x.database.migrateUnifiedSnapshots()

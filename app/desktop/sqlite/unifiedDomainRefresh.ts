@@ -11,6 +11,14 @@ export function refreshUnifiedDomain(db:Database.Database, archived:Record<'shop
  if(!db.inTransaction||db.readonly||db.pragma('foreign_keys',{simple:true})!==1)throw new Error('تحديث المجال يتطلب معاملة كتابة ومفاتيح خارجية')
  const snapshots=db.prepare("SELECT store_name,revision,payload_json FROM snapshots WHERE store_name IN ('shopsys-app','shopsys-data') ORDER BY store_name").all() as Snapshot[]
  if(snapshots.length!==2||snapshots[0].store_name!=='shopsys-app'||snapshots[1].store_name!=='shopsys-data'||snapshots.some(row=>row.payload_json!==null&&row.payload_json.startsWith('enc:')))throw new Error('اللقطتان المطلوبتان لتحديث المجال غير متاحتين')
+ // لا حاجة إلى إعادة إنشاء الإسقاط إذا لم يتغير محتوى أي من الجذرين.
+ // المقارنة النصية تحفظ المسار المحافظ: أي اختلاف يعيد التحقق الكامل.
+ if((snapshots[0].payload_json??archived['shopsys-app'])===archived['shopsys-app'] &&
+    (snapshots[1].payload_json??archived['shopsys-data'])===archived['shopsys-data']){
+  const updated=db.prepare('UPDATE domain_migration_info SET app_revision=?,data_revision=?,stale=0 WHERE id=1').run(snapshots[0].revision,snapshots[1].revision)
+  if(updated.changes!==1)throw new Error('دليل مراجعة المجال مفقود')
+  return
+ }
  const memory=new Database(':memory:')
  try{
   memory.pragma('foreign_keys=ON');for(const sql of UNIFIED_DOMAIN_SQL)memory.exec(sql)
