@@ -325,28 +325,28 @@
     },
     {
       "file": "src/stores/app.store.ts",
-      "line": 491,
+      "line": 492,
       "receiver": "localStorage",
       "operation": "getItem",
       "keyExpression": "IDENTITY_ANCHOR_KEY"
     },
     {
       "file": "src/stores/app.store.ts",
-      "line": 505,
+      "line": 506,
       "receiver": "localStorage",
       "operation": "setItem",
       "keyExpression": "IDENTITY_ANCHOR_KEY"
     },
     {
       "file": "src/stores/app.store.ts",
-      "line": 1711,
+      "line": 1712,
       "receiver": "localStorage",
       "operation": "getItem",
       "keyExpression": "'shopsys:menubar-default'"
     },
     {
       "file": "src/stores/app.store.ts",
-      "line": 1713,
+      "line": 1714,
       "receiver": "localStorage",
       "operation": "setItem",
       "keyExpression": "'shopsys:menubar-default'"
