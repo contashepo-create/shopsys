@@ -179,11 +179,11 @@ export class ShopsysDatabase {
   }
 
   /** يبني إسقاطاً موحداً مع نسخة قبلية؛ تبقى اللقطات مصدر التشغيل حتى تغيير مسارات القراءة والكتابة. */
-  async migrateUnifiedSnapshots(): Promise<{backupPath:string;tables:number;rows:number}> {
+  async migrateUnifiedSnapshots(key?:Buffer): Promise<{backupPath:string;tables:number;rows:number}> {
     const migrated=await withVerifiedMigrationReservation(this.db,this.backupsDir,100,()=>{
-      const result=materializeUnifiedDomain(this.db)
+      const result=materializeUnifiedDomain(this.db,key)
       // افحص الإسقاط الملفي لا نسخة الذاكرة فقط، داخل المعاملة قبل اعتمادها.
-      this.getVerifiedUnifiedSnapshotPair()
+      this.getVerifiedUnifiedSnapshotPair(key)
       if(this.db.pragma('integrity_check',{simple:true})!=='ok')throw new Error('فشل فحص سلامة قاعدة المجال — أُلغي الترحيل')
       return result
     })
@@ -196,46 +196,46 @@ export class ShopsysDatabase {
   }
 
   /** تجربة حصرية للكتابة الموحدة؛ لا تحل محل الحفظ المستخدم في التطبيق بعد. */
-  saveSnapshotWithUnifiedDomain(input:SaveSnapshotInput): {revision:number;updatedAt:string;replayed?:boolean} {
+  saveSnapshotWithUnifiedDomain(input:SaveSnapshotInput,key?:Buffer): {revision:number;updatedAt:string;replayed?:boolean} {
     if(input.storeName!=='shopsys-data' && input.storeName!=='shopsys-app')throw new Error('مخزن غير مدعوم في تحديث المجال')
     return this.db.transaction(()=>{
-      const verified=readVerifiedUnifiedState(this.db)
+      const verified=readVerifiedUnifiedState(this.db,key)
       const result=this.saveSnapshot(input)
       if(!result.replayed){
         if(this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='domain_snapshot_tombstones'").get())this.db.prepare('DELETE FROM domain_snapshot_tombstones WHERE store_name=?').run(input.storeName)
-        refreshUnifiedDomain(this.db,verified.roots)
+        refreshUnifiedDomain(this.db,verified.roots,key)
       }
-      this.getVerifiedUnifiedSnapshotPair()
+      this.getVerifiedUnifiedSnapshotPair(key)
       return result
     }).immediate()
   }
 
   /** نسخة ذرية تجريبية للقطتين، تعيد تحديث صفوف المجال مرة واحدة. */
-  saveSnapshotPairWithUnifiedDomain(input: { idempotencyKey:string; snapshots:readonly SaveSnapshotInput[] }): { results:{storeName:string;revision:number;updatedAt:string}[];replayed:boolean } {
+  saveSnapshotPairWithUnifiedDomain(input: { idempotencyKey:string; snapshots:readonly SaveSnapshotInput[] },key?:Buffer): { results:{storeName:string;revision:number;updatedAt:string}[];replayed:boolean } {
     return this.db.transaction(()=>{
-      const verified=readVerifiedUnifiedState(this.db)
+      const verified=readVerifiedUnifiedState(this.db,key)
       const result=this.saveSnapshotPair(input)
       if(!result.replayed){
         if(this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='domain_snapshot_tombstones'").get())this.db.exec('DELETE FROM domain_snapshot_tombstones')
-        refreshUnifiedDomain(this.db,verified.roots)
+        refreshUnifiedDomain(this.db,verified.roots,key)
       }
-      this.getVerifiedUnifiedSnapshotPair()
+      this.getVerifiedUnifiedSnapshotPair(key)
       return result
     }).immediate()
   }
 
   /** يحجب اللقطة المحذوفة ويحفظ محتواها التاريخي في شجرة المجال. */
-  deleteSnapshotWithUnifiedDomain(input:{storeName:string;expectedRevision:number}):{revision:number;updatedAt:string} {
+  deleteSnapshotWithUnifiedDomain(input:{storeName:string;expectedRevision:number},key?:Buffer):{revision:number;updatedAt:string} {
     if(input.storeName!=='shopsys-data' && input.storeName!=='shopsys-app')throw new Error('مخزن غير مدعوم في حذف المجال')
     return this.db.transaction(()=>{
-      this.getVerifiedUnifiedSnapshotPair()
+      this.getVerifiedUnifiedSnapshotPair(key)
       const result=this.deleteSnapshot(input)
       this.db.exec("CREATE TABLE IF NOT EXISTS domain_snapshot_tombstones (store_name TEXT PRIMARY KEY CHECK(store_name IN ('shopsys-app','shopsys-data')), revision INTEGER NOT NULL) STRICT")
       this.db.prepare('INSERT INTO domain_snapshot_tombstones(store_name,revision) VALUES(?,?) ON CONFLICT(store_name) DO UPDATE SET revision=excluded.revision').run(input.storeName,result.revision)
       const column=input.storeName==='shopsys-app'?'app_revision':'data_revision'
       const changed=this.db.prepare(`UPDATE domain_migration_info SET ${column}=?,stale=0 WHERE id=1`).run(result.revision)
       if(changed.changes!==1)throw new Error('دليل مراجعة المجال مفقود')
-      this.getVerifiedUnifiedSnapshotPair()
+      this.getVerifiedUnifiedSnapshotPair(key)
       return result
     }).immediate()
   }

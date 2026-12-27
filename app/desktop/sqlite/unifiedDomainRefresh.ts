@@ -3,14 +3,21 @@ import Database from 'better-sqlite3'
 import { isDeepStrictEqual } from 'node:util'
 import { importUnifiedDomainDraft,exportUnifiedDomainDraft } from './design/unified-domain-codec.ts'
 import { UNIFIED_DOMAIN_SQL } from './unifiedDomainSql.ts'
+import { decryptSnapshot } from '../snapshotKeyProbe.ts'
 const quote=(value:string):string=>`"${value.replace(/"/g,'""')}"`
 type Snapshot={store_name:string;revision:number;payload_json:string|null}
 
 /** يُحضّر الإسقاط في الذاكرة وتُحدّث صفوف الملف المتغيرة؛ الفشل يرجع كل شيء. */
-export function refreshUnifiedDomain(db:Database.Database, archived:Record<'shopsys-app'|'shopsys-data',string>):void{
+export function refreshUnifiedDomain(db:Database.Database, archived:Record<'shopsys-app'|'shopsys-data',string>,key?:Buffer):void{
  if(!db.inTransaction||db.readonly||db.pragma('foreign_keys',{simple:true})!==1)throw new Error('تحديث المجال يتطلب معاملة كتابة ومفاتيح خارجية')
  const snapshots=db.prepare("SELECT store_name,revision,payload_json FROM snapshots WHERE store_name IN ('shopsys-app','shopsys-data') ORDER BY store_name").all() as Snapshot[]
- if(snapshots.length!==2||snapshots[0].store_name!=='shopsys-app'||snapshots[1].store_name!=='shopsys-data'||snapshots.some(row=>row.payload_json!==null&&row.payload_json.startsWith('enc:')))throw new Error('اللقطتان المطلوبتان لتحديث المجال غير متاحتين')
+ if(snapshots.length!==2||snapshots[0].store_name!=='shopsys-app'||snapshots[1].store_name!=='shopsys-data')throw new Error('اللقطتان المطلوبتان لتحديث المجال غير متاحتين')
+ // قد يبقى المخزن الآخر مشفراً بعد أول كتابة؛ لا يُعدّل الأصل إلا
+ // من واجهة الحفظ نفسها، ويُستخدم النص المفكوك في الإسقاط داخل المعاملة.
+ for(const row of snapshots)if(row.payload_json?.startsWith('enc:')){
+  if(!key||key.length!==32)throw new Error(`اللقطة المشفرة ${row.store_name}: مفتاح الجهاز الأصلي غير متاح`)
+  try{row.payload_json=decryptSnapshot(row.payload_json,key)}catch{throw new Error(`تعذّر فك اللقطة المشفرة ${row.store_name}: المفتاح غير مطابق أو البيانات تالفة`)}
+ }
  // لا حاجة إلى إعادة إنشاء الإسقاط إذا لم يتغير محتوى أي من الجذرين.
  // المقارنة النصية تحفظ المسار المحافظ: أي اختلاف يعيد التحقق الكامل.
  if((snapshots[0].payload_json??archived['shopsys-app'])===archived['shopsys-app'] &&
