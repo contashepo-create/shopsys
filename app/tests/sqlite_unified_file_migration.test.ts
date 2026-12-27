@@ -39,6 +39,33 @@ describe('تركيب اللقطات في ملف SQLite منفصل تجريبيا
    expect(()=>x.database.getVerifiedUnifiedSnapshotPair()).toThrow(/متقادم/)
   }finally{x.close()}
  })
+ it('يرحّل لقطة مشفرة بمفتاحها فقط ويتراجع كاملاً عند المفتاح الخاطئ أو تلف البيانات',async()=>{
+  const x=await fixture();try{
+   const previous=x.database.getSnapshot('shopsys-data'),history=JSON.parse(previous.payloadJson!)
+   history.state.unknownHistorical={amount:123456789,branchId:null,nested:['قديم',null,{reversed:false}]}
+   const key=randomBytes(32),iv=randomBytes(12),cipher=createCipheriv('aes-256-gcm',key,iv)
+   const bytes=Buffer.concat([cipher.update(JSON.stringify(history),'utf8'),cipher.final(),cipher.getAuthTag()])
+   const encrypted=`enc:v1:${iv.toString('base64url')}:${bytes.toString('base64url')}`
+   const update=x.database.raw.prepare("UPDATE snapshots SET payload_json=? WHERE store_name='shopsys-data'")
+   update.run(encrypted)
+   const before=x.database.getSnapshotPair()
+   await expect(x.database.migrateUnifiedSnapshots(randomBytes(32))).rejects.toThrow(/المفتاح غير مطابق أو البيانات تالفة/)
+   expect(x.database.getSnapshotPair()).toEqual(before)
+   expect(x.database.raw.prepare("SELECT name FROM sqlite_master WHERE name='domain_migration_info'").get()).toBeUndefined()
+   const damaged=`enc:v1:${iv.toString('base64url')}:${Buffer.alloc(bytes.length).toString('base64url')}`
+   update.run(damaged)
+   await expect(x.database.migrateUnifiedSnapshots(key)).rejects.toThrow(/المفتاح غير مطابق أو البيانات تالفة/)
+   expect(x.database.getSnapshot('shopsys-data').payloadJson).toBe(damaged)
+   update.run(encrypted)
+   const result=await x.database.migrateUnifiedSnapshots(key)
+   expect(x.database.getSnapshotPair()).toEqual(before)
+   expect(JSON.parse(x.database.getVerifiedUnifiedSnapshotPair(key)[1].payloadJson!)).toEqual(history)
+   const backup=new Database(result.backupPath,{readonly:true});try{
+    expect(backup.prepare("SELECT payload_json FROM snapshots WHERE store_name='shopsys-data'").get()).toEqual({payload_json:encrypted})
+    expect(backup.prepare("SELECT name FROM sqlite_master WHERE name='domain_migration_info'").get()).toBeUndefined()
+   }finally{backup.close()}
+  }finally{x.close()}
+ })
  it('يفك اللقطة المشفرة للتحقق دون فقد التاريخ أو تعديل القاعدة عند فشل المفتاح والتراجع',async()=>{
   const x=await fixture();try{
    const prior=x.database.getSnapshot('shopsys-data'),historical=JSON.parse(prior.payloadJson!)
