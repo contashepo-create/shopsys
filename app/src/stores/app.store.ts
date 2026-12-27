@@ -1,3 +1,4 @@
+export { migrateUnifiedSnapshots } from '../data/unifiedSnapshotMigration.ts'
 import { assertRestoreLocalWritesAllowed, trackRestoreSensitiveHydration } from '../data/restoreWriterBarrier.ts'
 /**
  * مخزن حالة التطبيق — الإعدادات العامة والثيم ومعالج أول تشغيل

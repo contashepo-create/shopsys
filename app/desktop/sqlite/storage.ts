@@ -22,6 +22,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { COLLECTION_TABLE_SQL, DOC_NUMBER_FIELDS, MIGRATIONS, SCHEMA_VERSION } from './schema.ts'
 import { SnowflakeGenerator } from './snowflake.ts'
 import { projectJournalEntryLines, assertJournalLineProjectionCurrent } from './journalLinesProjection.ts'
+import { materializeUnifiedDomain } from './unifiedDomainMigration.ts'
 
 /* ── عقد الجسر (مطابق لـ src/data/desktopBridge.ts — المصدر: المُصيّر) ── */
 export interface SnapshotDto {
@@ -173,6 +174,12 @@ export class ShopsysDatabase {
       db.close()
       throw error
     }
+  }
+
+  /** يبني إسقاطاً موحداً مع نسخة قبلية؛ تبقى اللقطات مصدر التشغيل حتى تغيير مسارات القراءة والكتابة. */
+  async migrateUnifiedSnapshots(): Promise<{backupPath:string;tables:number;rows:number}> {
+    const migrated=await withVerifiedMigrationReservation(this.db,this.backupsDir,100,()=>materializeUnifiedDomain(this.db))
+    return {backupPath:migrated.backupPath,...migrated.result}
   }
 
   /* ── meta ── */
