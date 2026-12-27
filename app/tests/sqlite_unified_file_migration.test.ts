@@ -1,4 +1,5 @@
 import { mkdtempSync, rmSync } from 'node:fs'
+import { createCipheriv, randomBytes } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import Database from 'better-sqlite3'
@@ -36,6 +37,31 @@ describe('تركيب اللقطات في ملف SQLite منفصل تجريبيا
    for(let i=0;i<2;i++){expect(actual[i].revision).toBe(expected[i].revision);expect(JSON.parse(actual[i].payloadJson!)).toEqual(JSON.parse(expected[i].payloadJson!))}
    x.database.raw.prepare("UPDATE snapshots SET revision=revision+1 WHERE store_name='shopsys-app'").run()
    expect(()=>x.database.getVerifiedUnifiedSnapshotPair()).toThrow(/متقادم/)
+  }finally{x.close()}
+ })
+ it('يفك اللقطة المشفرة للتحقق دون فقد التاريخ أو تعديل القاعدة عند فشل المفتاح والتراجع',async()=>{
+  const x=await fixture();try{
+   const prior=x.database.getSnapshot('shopsys-data'),historical=JSON.parse(prior.payloadJson!)
+   historical.state.unknownHistorical={amountMinor:123456789,branchId:null,nested:['قديم',null,{reversed:false}]}
+   x.database.raw.prepare("UPDATE snapshots SET payload_json=? WHERE store_name='shopsys-data'").run(JSON.stringify(historical))
+   await x.database.migrateUnifiedSnapshots()
+   const key=randomBytes(32),iv=randomBytes(12),cipher=createCipheriv('aes-256-gcm',key,iv)
+   const ciphertext=Buffer.concat([cipher.update(JSON.stringify(historical),'utf8'),cipher.final(),cipher.getAuthTag()])
+   const encrypted=`enc:v1:${iv.toString('base64url')}:${ciphertext.toString('base64url')}`
+   // محاكاة لقطة مشفرة متوافقة مع الإسقاط الموجود، في قاعدة اختبار مؤقتة فقط.
+   x.database.raw.transaction(()=>{x.database.raw.prepare("UPDATE snapshots SET payload_json=? WHERE store_name='shopsys-data'").run(encrypted);x.database.raw.exec('UPDATE domain_migration_info SET stale=0')})()
+   const original=x.database.getSnapshotPair()
+   const result=x.database.getVerifiedUnifiedSnapshotPair(key)
+   expect(JSON.parse(result[1].payloadJson!)).toEqual(historical)
+   expect(result[1].revision).toBe(original[1].revision)
+   expect(()=>x.database.getVerifiedUnifiedSnapshotPair()).toThrow(/مفتاح الجهاز الأصلي غير متاح/)
+   expect(()=>x.database.getVerifiedUnifiedSnapshotPair(randomBytes(32))).toThrow(/المفتاح غير مطابق أو البيانات تالفة/)
+   expect(()=>x.database.raw.transaction(()=>{x.database.getVerifiedUnifiedSnapshotPair(key);throw new Error('rollback-check')})()).toThrow('rollback-check')
+   expect(x.database.getSnapshotPair()).toEqual(original)
+   const damaged=`enc:v1:${iv.toString('base64url')}:${Buffer.alloc(ciphertext.length).toString('base64url')}`
+   x.database.raw.transaction(()=>{x.database.raw.prepare("UPDATE snapshots SET payload_json=? WHERE store_name='shopsys-data'").run(damaged);x.database.raw.exec('UPDATE domain_migration_info SET stale=0')})()
+   expect(()=>x.database.getVerifiedUnifiedSnapshotPair(key)).toThrow(/المفتاح غير مطابق أو البيانات تالفة/)
+   expect(x.database.getSnapshot('shopsys-data').payloadJson).toBe(damaged)
   }finally{x.close()}
  })
  it('يرفض إسقاطاً فاسداً حتى عندما تظل مراجعات اللقطات مطابقة',async()=>{

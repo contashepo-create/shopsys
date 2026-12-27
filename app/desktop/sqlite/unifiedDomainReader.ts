@@ -3,6 +3,7 @@ import Database from 'better-sqlite3'
 import { isDeepStrictEqual } from 'node:util'
 import { UNIFIED_DOMAIN_SQL } from './unifiedDomainSql.ts'
 import { exportUnifiedDomainDraft } from './design/unified-domain-codec.ts'
+import { decryptSnapshot } from '../snapshotKeyProbe.ts'
 
 const quote=(value:string):string=>`"${value.replace(/"/g,'""')}"`
 type Store='shopsys-app'|'shopsys-data'
@@ -10,7 +11,7 @@ type Snapshot={store_name:Store;revision:number;payload_json:string|null;updated
 export type VerifiedDomainSnapshot={storeName:Store;revision:number;payloadJson:string|null;updatedAt:string|null}
 
 /** يعيد بناء اللقطتين من الجداول فقط بعد مطابقة المراجعات وكل الأدلة؛ يفشل مغلقاً عند أي تعارض. */
-export function readVerifiedUnifiedState(db:Database.Database):{snapshots:readonly [VerifiedDomainSnapshot,VerifiedDomainSnapshot]; roots:Record<Store,string>}{
+export function readVerifiedUnifiedState(db:Database.Database, key?:Buffer):{snapshots:readonly [VerifiedDomainSnapshot,VerifiedDomainSnapshot]; roots:Record<Store,string>}{
  if(db.pragma('foreign_keys',{simple:true})!==1)throw new Error('قراءة المجال تتطلب تفعيل المفاتيح الخارجية')
  return db.transaction(()=>{
   const info=db.prepare('SELECT app_revision,data_revision,stale FROM domain_migration_info WHERE id=1').get() as {app_revision:number;data_revision:number;stale:number}|undefined
@@ -42,7 +43,12 @@ export function readVerifiedUnifiedState(db:Database.Database):{snapshots:readon
     const roots={'shopsys-app':JSON.stringify(exported['shopsys-app']),'shopsys-data':JSON.stringify(exported['shopsys-data'])}
     const result=snapshots.map(row=>{
      const payload=roots[row.store_name]
-     if(row.payload_json!==null&&!isDeepStrictEqual(JSON.parse(payload),JSON.parse(row.payload_json)))throw new Error(`بيانات المجال لا تطابق لقطة ${row.store_name}`)
+     let stored=row.payload_json
+     if(stored?.startsWith('enc:')){
+      if(!key || key.length!==32)throw new Error(`اللقطة المشفرة ${row.store_name}: مفتاح الجهاز الأصلي غير متاح — لم تتغير البيانات`)
+      try{stored=decryptSnapshot(stored,key)}catch{throw new Error(`تعذّر فك اللقطة المشفرة ${row.store_name}: المفتاح غير مطابق أو البيانات تالفة — لم تتغير البيانات`)}
+     }
+     if(stored!==null&&!isDeepStrictEqual(JSON.parse(payload),JSON.parse(stored)))throw new Error(`بيانات المجال لا تطابق لقطة ${row.store_name}`)
      return {storeName:row.store_name,revision:row.revision,payloadJson:row.payload_json===null?null:payload,updatedAt:row.updated_at}
     })
     return {snapshots:[result[0],result[1]] as const,roots}
@@ -52,4 +58,4 @@ export function readVerifiedUnifiedState(db:Database.Database):{snapshots:readon
 }
 
 /** لقطة محذوفة تُعاد null، مع الاحتفاظ بمحتواها التاريخي في شجرة المجال. */
-export function readVerifiedUnifiedSnapshots(db:Database.Database):readonly [VerifiedDomainSnapshot,VerifiedDomainSnapshot]{return readVerifiedUnifiedState(db).snapshots}
+export function readVerifiedUnifiedSnapshots(db:Database.Database, key?:Buffer):readonly [VerifiedDomainSnapshot,VerifiedDomainSnapshot]{return readVerifiedUnifiedState(db,key).snapshots}

@@ -185,8 +185,8 @@ export class ShopsysDatabase {
   }
 
   /** قراءة تجريبية متحققة للمراجعة فقط؛ ليست مسار ترطيب التطبيق بعد. */
-  getVerifiedUnifiedSnapshotPair(): readonly [VerifiedDomainSnapshot,VerifiedDomainSnapshot] {
-    return readVerifiedUnifiedSnapshots(this.db)
+  getVerifiedUnifiedSnapshotPair(key?:Buffer): readonly [VerifiedDomainSnapshot,VerifiedDomainSnapshot] {
+    return readVerifiedUnifiedSnapshots(this.db,key)
   }
 
   /** تجربة حصرية للكتابة الموحدة؛ لا تحل محل الحفظ المستخدم في التطبيق بعد. */
