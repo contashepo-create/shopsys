@@ -179,11 +179,11 @@ export class ShopsysDatabase {
   }
 
   /** يبني إسقاطاً موحداً مع نسخة قبلية؛ تبقى اللقطات مصدر التشغيل حتى تغيير مسارات القراءة والكتابة. */
-  async migrateUnifiedSnapshots(key?:Buffer): Promise<{backupPath:string;tables:number;rows:number}> {
+  async migrateUnifiedSnapshots(): Promise<{backupPath:string;tables:number;rows:number}> {
     const migrated=await withVerifiedMigrationReservation(this.db,this.backupsDir,100,()=>{
-      const result=materializeUnifiedDomain(this.db,key)
+      const result=materializeUnifiedDomain(this.db)
       // افحص الإسقاط الملفي لا نسخة الذاكرة فقط، داخل المعاملة قبل اعتمادها.
-      this.getVerifiedUnifiedSnapshotPair(key)
+      this.getVerifiedUnifiedSnapshotPair()
       if(this.db.pragma('integrity_check',{simple:true})!=='ok')throw new Error('فشل فحص سلامة قاعدة المجال — أُلغي الترحيل')
       return result
     })

@@ -3,24 +3,17 @@ import Database from 'better-sqlite3'
 import { isDeepStrictEqual } from 'node:util'
 import { importUnifiedDomainDraft, exportUnifiedDomainDraft } from './design/unified-domain-codec.ts'
 import { UNIFIED_DOMAIN_SQL } from './unifiedDomainSql.ts'
-import { decryptSnapshot } from '../snapshotKeyProbe.ts'
 
 const quote = (value: string): string => `"${value.replace(/"/g, '""')}"`
 type SnapshotRow = {store_name:string;revision:number;payload_json:string|null}
 
 /** يُستدعى فقط داخل حجز SQLite ومعاملة ذات نسخة احتياطية متحققة. */
-export function materializeUnifiedDomain(db:Database.Database,key?:Buffer): {tables:number;rows:number} {
+export function materializeUnifiedDomain(db:Database.Database): {tables:number;rows:number} {
  if(!db.inTransaction || db.readonly || db.name===':memory:' || db.pragma('foreign_keys',{simple:true})!==1)throw new Error('ترحيل اللقطات يتطلب حجز قاعدة ملف ومعاملة ومفاتيح خارجية')
  if(db.prepare("SELECT 1 FROM sqlite_master WHERE name GLOB 'domain_*' LIMIT 1").get())throw new Error('جداول المجال موجودة مسبقاً — لم يُستبدل أي تاريخ')
  const snapshots=db.prepare("SELECT store_name,revision,payload_json FROM snapshots WHERE store_name IN ('shopsys-data','shopsys-app') ORDER BY store_name").all() as SnapshotRow[]
- if(snapshots.length!==2 || snapshots[0].store_name!=='shopsys-app' || snapshots[1].store_name!=='shopsys-data' || snapshots.some(row=>typeof row.payload_json!=='string'))throw new Error('اللقطتان المطلوبتان غير متاحتين — لم يبدأ الترحيل')
- const decode=(row:SnapshotRow):string=>{
-  const stored=row.payload_json!
-  if(!stored.startsWith('enc:'))return stored
-  if(!key||key.length!==32)throw new Error(`اللقطة المشفرة ${row.store_name}: مفتاح الجهاز الأصلي غير متاح — لم يبدأ الترحيل`)
-  try{return decryptSnapshot(stored,key)}catch{throw new Error(`تعذّر فك اللقطة المشفرة ${row.store_name}: المفتاح غير مطابق أو البيانات تالفة — لم يبدأ الترحيل`)}
- }
- const raw={'shopsys-app':decode(snapshots[0]), 'shopsys-data':decode(snapshots[1])}
+ if(snapshots.length!==2 || snapshots[0].store_name!=='shopsys-app' || snapshots[1].store_name!=='shopsys-data' || snapshots.some(row=>typeof row.payload_json!=='string'||row.payload_json.startsWith('enc:')))throw new Error('اللقطتان المطلوبتان غير متاحتين كنص JSON — لم يبدأ الترحيل')
+ const raw={'shopsys-app':snapshots[0].payload_json!, 'shopsys-data':snapshots[1].payload_json!}
  const memory=new Database(':memory:')
  try {
   memory.pragma('foreign_keys=ON');for(const sql of UNIFIED_DOMAIN_SQL)memory.exec(sql)

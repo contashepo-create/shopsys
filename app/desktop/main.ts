@@ -1564,7 +1564,7 @@ function wireIpc(): void {
       await flushRenderer()
       if (win.isDestroyed() || event.sender.isDestroyed() || satellitesOpenCount() !== 0 || !isAuthorizedWebContents(event.sender.id)) throw new Error('تغيّرت النوافذ أو الجلسة قبل الترحيل — لم تبدأ الكتابة')
       unifiedMigrationPhase = 'writing'
-      return await db().migrateUnifiedSnapshots(deviceEncryptionKey)
+      return await db().migrateUnifiedSnapshots()
     } catch (error) {
       logLine('database-migration', `فشل ترحيل اللقطات: ${error instanceof Error ? error.message : String(error)}`)
       throw error
