@@ -14,7 +14,7 @@ it('المشروع مبسط افتراضياً ويحتفظ بالقيم الم�
   fireEvent.click(screen.getByText('مشروع جديد'))
   const contractType = document.querySelector<HTMLSelectElement>('[data-project-contract-type]')!
   expect(contractType.closest('[hidden]')).not.toBeNull()
-  expect(document.querySelector('[data-project-contract-vat]')?.closest('[hidden]')).toBeNull()
+  expect(document.querySelector('[data-project-contract-vat]')?.closest('[hidden]')).not.toBeNull()
   fireEvent.click(document.querySelector('[data-project-advanced-toggle]')!)
   expect(contractType.closest('[hidden]')).toBeNull()
   fireEvent.change(contractType, { target: { value: 'lump_sum' } })
