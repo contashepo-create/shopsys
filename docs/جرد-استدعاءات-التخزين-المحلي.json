@@ -52,21 +52,21 @@
     },
     {
       "file": "src/data/persistentStorage.ts",
-      "line": 1069,
+      "line": 1084,
       "receiver": "localStorage",
       "operation": "getItem",
       "keyExpression": "name"
     },
     {
       "file": "src/data/persistentStorage.ts",
-      "line": 1070,
+      "line": 1085,
       "receiver": "localStorage",
       "operation": "setItem",
       "keyExpression": "name"
     },
     {
       "file": "src/data/persistentStorage.ts",
-      "line": 1071,
+      "line": 1086,
       "receiver": "localStorage",
       "operation": "removeItem",
       "keyExpression": "name"
