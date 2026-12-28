@@ -19,7 +19,7 @@ beforeEach(() => {
   useRawDataStore.setState({ ...data, currentUserId: null, activeBranchId: null, branches: [], projects: [], boqItems: [], projectExtracts: [], advancedInvoiceDrafts: [], customers: [], employees: [], changeOrders: [], clientAdvances: [] })
 })
 afterEach(() => { cleanup(); useRawDataStore.setState(data); useAppStore.setState(app) })
-const open = () => { render(<MemoryRouter><ProjectsPage /><ToastHost /></MemoryRouter>); fireEvent.click(screen.getByText('مشروع جديد')) }
+const open = () => { render(<MemoryRouter><ProjectsPage /><ToastHost /></MemoryRouter>); fireEvent.click(screen.getByText('مشروع جديد')); fireEvent.click(screen.getByRole('button', { name: 'خيارات متقدمة' })) }
 const fillLine = (row: Element, description: string, qty: string, price: string) => {
   const inputs = row.querySelectorAll('input')
   fireEvent.change(inputs[1], { target: { value: description } })

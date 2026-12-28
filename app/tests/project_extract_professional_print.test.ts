@@ -21,3 +21,10 @@ it('لا يدعي كميات لبند قديم محفوظ بالنسبة فقط'
  const html = renderExtractHtml({ ...args, lines: [{ code: '1', descriptionAr: 'قديم', prevPercent: 0, newPercent: 20, value: '200' }] })
  expect(html).not.toContain('حصر كميات الأعمال')
 })
+
+it('يعرض السابق 100 والحالي 100 والتراكمي 200 في المستخلص والفاتورة', () => {
+ const row = { ...line, previousQty: 100, currentQty: 100, cumulativeQty: 200, remainingQty: 800 }
+ for (const html of [renderExtractHtml({ ...args, lines: [row] }), renderExtractClientInvoiceHtml({ ...args, lines: [row] })]) {
+  expect(html).toMatch(/<td class="pct">100<\/td><td class="pct">100<\/td><td class="pct">200<\/td>/)
+ }
+})

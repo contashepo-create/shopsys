@@ -64,6 +64,7 @@ export interface Project {
   location?: string // موقع التنفيذ
   expectedEndDate?: string // تاريخ التسليم المتوقع
   managerEmployeeId?: number | null // مدير المشروع من سجل الموظفين
+  engineerName?: string // المهندس المسؤول كما أُدخل عند إنشاء المشروع
   tags?: string[] // وسوم حرة للتصنيف والفلترة
   /** أقسام جدول الكميات للعرض والتنظيم، لا تمثل بنوداً مالية. */
   boqSections?: { id: string; nameAr: string }[]
@@ -1054,6 +1055,8 @@ export interface BoqItem {
   /** ربط اختياري بقسم المشروع، لا يغيّر قيمة البند. */
   sectionId?: string | null
   code: string // ترقيم البند: 1-1، 2-3…
+  nameAr?: string // اسم مختصر اختياري للبند
+  notes?: string // ملاحظات البند الاختيارية
   descriptionAr: string
   unit: string // م2، م3، طن، مقطوعية…
   qty: number

@@ -236,6 +236,7 @@ export function ProjectsPage() {
   const [location, setLocation] = useState('')
   const [expectedEnd, setExpectedEnd] = useState('')
   const [managerId, setManagerId] = useState('')
+  const [engineerName, setEngineerName] = useState('')
   const [tags, setTags] = useState('')
   /* §92: مسودات المشروع (kind='project') + مراجعة قبل الإنشاء — مثل فاتورة الأعلاف */
   const [projDraftsOpen, setProjDraftsOpen] = useState(false)
@@ -244,17 +245,17 @@ export function ProjectsPage() {
 
   /* البند العالمي (طلب المالك): المشروع يُنشأ بجدول كميات BOQ —
      قيمة العقد تُحسب من مجموع البنود (كمية × سعر) لا تُكتب يدوياً */
-  interface BoqDraft { code: string; descriptionAr: string; unit: string; qty: string; unitPrice: string; estCost: string; sectionId?: string | null }
-  const emptyBoqLine = (sectionId: string | null = null): BoqDraft => ({ code: '', descriptionAr: '', unit: 'م2', qty: '', unitPrice: '', estCost: '', sectionId })
-  const [boqDraft, setBoqDraft] = useState<BoqDraft[]>([emptyBoqLine()])
+  interface BoqDraft { code: string; nameAr?: string; notes?: string; descriptionAr: string; unit: string; qty: string; unitPrice: string; estCost: string; sectionId?: string | null }
+  const emptyBoqLine = (sectionId: string | null = null): BoqDraft => ({ code: '', nameAr: '', notes: '', descriptionAr: '', unit: 'م2', qty: '', unitPrice: '', estCost: '', sectionId })
+  const [boqDraft, setBoqDraft] = useState<BoqDraft[]>(() => Array.from({ length: 5 }, () => emptyBoqLine()))
   const [boqSections, setBoqSections] = useState<{ id: string; nameAr: string }[]>([])
   const [collapsedSections, setCollapsedSections] = useState<string[]>([])
   const [deletingSection, setDeletingSection] = useState<string | null>(null)
   const patchBoqLine = (i: number, patch: Partial<BoqDraft>) =>
     setBoqDraft((prev) => prev.map((l, idx) => (idx === i ? { ...l, ...patch } : l)))
-  const isValidBoqLine = (l: BoqDraft) => !!l.descriptionAr.trim() && !!l.qty.trim() && !!l.unitPrice.trim() && Number.isFinite(Number(l.qty)) && Number(l.qty) > 0 && Number.isFinite(Number(l.unitPrice)) && Number(l.unitPrice) >= 0
+  const isValidBoqLine = (l: BoqDraft) => !!(l.descriptionAr.trim() || l.nameAr?.trim()) && !!l.qty.trim() && !!l.unitPrice.trim() && Number.isFinite(Number(l.qty)) && Number(l.qty) > 0 && Number.isFinite(Number(l.unitPrice)) && Number(l.unitPrice) >= 0
   const validBoqLines = boqDraft.filter(isValidBoqLine)
-  const incompleteBoqLines = boqDraft.filter(l => (l.code.trim() || l.descriptionAr.trim() || l.qty.trim() || l.unitPrice.trim() || l.estCost.trim()) && !isValidBoqLine(l))
+  const incompleteBoqLines = boqDraft.filter(l => (l.code.trim() || l.nameAr?.trim() || l.notes?.trim() || l.descriptionAr.trim() || l.qty.trim() || l.unitPrice.trim() || l.estCost.trim()) && !isValidBoqLine(l))
   const boqTotalMinor = validBoqLines.reduce((a, l) => a + Math.round(Number(l.qty) * toMinor(l.unitPrice, cur.decimals)), 0)
   // نمط الإدخال: بنود (الافتراضي العالمي) أو قيمة إجمالية (عقود المقطوعية بلا جدول)
   const [valueMode, setValueMode] = useState<'boq' | 'manual'>('boq')
@@ -302,7 +303,7 @@ export function ProjectsPage() {
     const draft = upsertAdvancedInvoiceDraft({
       id: projDraftId, kind: 'project',
       name: `مسودة مشروع — ${nameAr.trim() || 'بلا اسم'}`,
-      payload: JSON.stringify({ nameAr, clientName, clientId, contractValue, retention, startDate, notes, contractNumber, location, expectedEnd, managerId, tags, valueMode, boqDraft, boqSections, contractVatInclusive, recognition, recognitionEvidence, contractType, quantityTolerance, costPlusMargins, costPlusCeiling }),
+      payload: JSON.stringify({ nameAr, clientName, clientId, contractValue, retention, startDate, notes, contractNumber, location, expectedEnd, managerId, engineerName, tags, valueMode, boqDraft, boqSections, contractVatInclusive, recognition, recognitionEvidence, contractType, quantityTolerance, costPlusMargins, costPlusCeiling }),
     })
     toast.show(`حُفظت مسودة المشروع ${new Date(draft.updatedAt).toLocaleTimeString('ar-EG')} ✓`)
   }
@@ -312,7 +313,7 @@ export function ProjectsPage() {
       setProjDraftId(draft.id)
       setNameAr(d.nameAr ?? ''); setClientName(d.clientName ?? ''); setClientId(d.clientId ?? ''); setContractValue(d.contractValue ?? '')
       setRetention(d.retention ?? '5'); setStartDate(d.startDate ?? todayLocalIso()); setNotes(d.notes ?? '')
-      setContractNumber(d.contractNumber ?? ''); setLocation(d.location ?? ''); setExpectedEnd(d.expectedEnd ?? ''); setManagerId(d.managerId ?? ''); setTags(d.tags ?? '')
+      setContractNumber(d.contractNumber ?? ''); setLocation(d.location ?? ''); setExpectedEnd(d.expectedEnd ?? ''); setManagerId(d.managerId ?? ''); setEngineerName(d.engineerName ?? ''); setTags(d.tags ?? '')
       setContractVatInclusive(typeof d.contractVatInclusive === 'string' ? d.contractVatInclusive : ''); setRecognition(d.recognition === 'over_time' || d.recognition === 'point_in_time' ? d.recognition : ''); setRecognitionEvidence(typeof d.recognitionEvidence === 'string' ? d.recognitionEvidence : '')
       setContractType(d.contractType === 'unit_rate' || d.contractType === 'lump_sum' || d.contractType === 'cost_plus' ? d.contractType : ''); setQuantityTolerance(typeof d.quantityTolerance === 'string' ? d.quantityTolerance : '0')
       setCostPlusMargins({ ...emptyCostPlusMarginInputs(), ...(d.costPlusMargins && typeof d.costPlusMargins === 'object' ? d.costPlusMargins : {}) }); setCostPlusCeiling(typeof d.costPlusCeiling === 'string' ? d.costPlusCeiling : '')
@@ -340,7 +341,7 @@ export function ProjectsPage() {
         costPlusCeilingMinor: contractType === 'cost_plus' && costPlusCeiling.trim() ? toMinor(costPlusCeiling, cur.decimals) : null,
         retentionPercent: Number(retention) || 0, startDate, notes: notes.trim(),
         contractNumber: contractNumber.trim(), location: location.trim(),
-        expectedEndDate: expectedEnd, managerEmployeeId: managerId ? Number(managerId) : null,
+        expectedEndDate: expectedEnd, managerEmployeeId: managerId ? Number(managerId) : null, engineerName: engineerName.trim(),
         tags: tags.split('،').map((t) => t.trim()).filter(Boolean),
         boqSections: valueMode === 'boq' ? boqSections.map(section => ({ ...section, nameAr: section.nameAr.trim() })) : [],
       }
@@ -348,7 +349,7 @@ export function ProjectsPage() {
       const p = valueMode === 'boq'
         ? addProjectWithBoq(projectInput, [...validBoqLines].sort((a, b) => (a.sectionId == null ? -1 : boqSections.findIndex(s => s.id === a.sectionId)) - (b.sectionId == null ? -1 : boqSections.findIndex(s => s.id === b.sectionId))).map((l, idx) => ({
             sectionId: l.sectionId ?? null, code: l.code.trim() || String(idx + 1),
-            descriptionAr: l.descriptionAr.trim(), unit: l.unit.trim() || 'مقطوعية',
+            nameAr: l.nameAr?.trim() || undefined, notes: l.notes?.trim() || undefined, descriptionAr: l.descriptionAr.trim() || l.nameAr?.trim() || '', unit: l.unit.trim() || 'مقطوعية',
             qty: Number(l.qty), unitPriceMinor: toMinor(l.unitPrice, cur.decimals),
             estCostMinor: l.estCost ? toMinor(l.estCost, cur.decimals) : 0,
           })))
@@ -357,7 +358,7 @@ export function ProjectsPage() {
       setProjDraftId(crypto.randomUUID())
       toast.show(`أُنشئ المشروع ${p.code}${valueMode === 'boq' ? ` بجدول كميات من ${validBoqLines.length} بند — قيمة العقد ${fmt(effectiveContractMinor)}` : ''} ✅`)
       setOpen(false); setNameAr(''); setClientName(''); setClientId(''); setContractValue(''); setRetention('5'); setNotes('')
-      setContractNumber(''); setLocation(''); setExpectedEnd(''); setManagerId(''); setTags(''); setBoqDraft([emptyBoqLine()]); setBoqSections([]); setCollapsedSections([]); setDeletingSection(null); setValueMode('boq'); setContractVatInclusive(''); setRecognition(''); setRecognitionEvidence('')
+      setContractNumber(''); setLocation(''); setExpectedEnd(''); setManagerId(''); setEngineerName(''); setTags(''); setBoqDraft(Array.from({ length: 5 }, () => emptyBoqLine())); setBoqSections([]); setCollapsedSections([]); setDeletingSection(null); setValueMode('boq'); setContractVatInclusive(''); setRecognition(''); setRecognitionEvidence('')
     } catch (e) { toast.show((e as Error).message, 'error') }
   }
 
@@ -376,7 +377,7 @@ export function ProjectsPage() {
   const [exFinal, setExFinal] = useState(false)
   const [exLines, setExLines] = useState<Record<number, string>>({}) // boqItemId → النسبة الجديدة كنص
   const [exEntryKind, setExEntryKind] = useState<'quantity' | 'percent'>('quantity')
-  const [exQtyMode, setExQtyMode] = useState<QuantityEntryMode>('cumulative')
+  const [exQtyMode, setExQtyMode] = useState<QuantityEntryMode>('current')
   const [exQty, setExQty] = useState<QuantityDraft>({})
   const [exAcceptEstimate, setExAcceptEstimate] = useState(false)
   const [exConfirmedFinal, setExConfirmedFinal] = useState('')
@@ -692,6 +693,7 @@ export function ProjectsPage() {
   const [epName, setEpName] = useState(''); const [epClient, setEpClient] = useState(''); const [epClientId, setEpClientId] = useState('')
   const [epValue, setEpValue] = useState(''); const [epRetention, setEpRetention] = useState('')
   const [epStart, setEpStart] = useState(''); const [epEnd, setEpEnd] = useState(''); const [epLocation, setEpLocation] = useState('')
+  const [epEngineer, setEpEngineer] = useState('')
   const [epContractNo, setEpContractNo] = useState(''); const [epNotes, setEpNotes] = useState('')
   const [epManager, setEpManager] = useState(''); const [epTags, setEpTags] = useState('')
   const [epSections, setEpSections] = useState<{ id: string; nameAr: string }[]>([])
@@ -711,14 +713,14 @@ export function ProjectsPage() {
     catch (error) { toast.show((error as Error).message, 'error'); return }
     setEditPrj(p)
     setEpSections((p.boqSections ?? []).map(section => ({ ...section })))
-    setEpLines(boqItems.filter(item => item.projectId === p.id).map(item => ({ id: item.id, code: item.code, descriptionAr: item.descriptionAr, unit: item.unit, qty: String(item.qty), unitPrice: String(item.unitPriceMinor / 10 ** cur.decimals), estCost: String((item.estCostMinor ?? 0) / 10 ** cur.decimals), sectionId: item.sectionId ?? null })))
+    setEpLines(boqItems.filter(item => item.projectId === p.id).map(item => ({ id: item.id, code: item.code, nameAr: item.nameAr ?? '', notes: item.notes ?? '', descriptionAr: item.descriptionAr, unit: item.unit, qty: String(item.qty), unitPrice: String(item.unitPriceMinor / 10 ** cur.decimals), estCost: String((item.estCostMinor ?? 0) / 10 ** cur.decimals), sectionId: item.sectionId ?? null })))
     setEpName(p.nameAr); setEpClient(p.clientName); setEpClientId(p.clientId != null ? String(p.clientId) : '')
     setEpValue(String((p.contractGrossMinor ?? p.contractValueMinor) / 10 ** cur.decimals)); setEpRetention(String(p.retentionPercent))
     setEpVatInclusive(p.contractVatPercent != null ? String(p.contractVatPercent) : ''); setEpRecognition(p.revenueRecognition ?? ''); setEpRecognitionEvidence(p.revenueRecognitionEvidence ?? '')
     setEpContractType(p.contractType ?? ''); setEpQuantityTolerance(String(p.quantityTolerancePercent ?? 0))
     setEpCostPlusMargins(costPlusMarginInputsFromProject(p)); setEpCostPlusCeiling(p.costPlusCeilingMinor != null ? String(p.costPlusCeilingMinor / 10 ** cur.decimals) : '')
     setEpStart(p.startDate); setEpEnd(p.expectedEndDate ?? ''); setEpLocation(p.location ?? '')
-    setEpContractNo(p.contractNumber ?? ''); setEpNotes(p.notes ?? '')
+    setEpContractNo(p.contractNumber ?? ''); setEpNotes(p.notes ?? ''); setEpEngineer(p.engineerName ?? '')
     setEpManager(p.managerEmployeeId != null ? String(p.managerEmployeeId) : ''); setEpTags((p.tags ?? []).join('، '))
     setEpHandover(p.actualHandoverDate ?? ''); setEpDlpMonths(p.defectsLiabilityMonths == null ? '' : String(p.defectsLiabilityMonths))
   }
@@ -728,7 +730,7 @@ export function ProjectsPage() {
     epPending.current = true; setEpSaving(true)
     try {
       if (epLines.some(line => !isValidBoqLine(line) || !Number.isFinite(Number(line.estCost)) || Number(line.estCost) < 0)) throw new Error('أكمل بيانات بنود جدول الكميات قبل الحفظ')
-      const lines = epLines.map(line => ({ ...(line.id == null ? {} : { id: line.id }), code: line.code, descriptionAr: line.descriptionAr, unit: line.unit, qty: Number(line.qty), unitPriceMinor: toMinor(line.unitPrice, cur.decimals), estCostMinor: toMinor(line.estCost || '0', cur.decimals), sectionId: line.sectionId ?? null }))
+      const lines = epLines.map(line => ({ ...(line.id == null ? {} : { id: line.id }), code: line.code, nameAr: line.nameAr?.trim() ?? '', notes: line.notes?.trim() ?? '', descriptionAr: line.descriptionAr, unit: line.unit, qty: Number(line.qty), unitPriceMinor: toMinor(line.unitPrice, cur.decimals), estCostMinor: toMinor(line.estCost || '0', cur.decimals), sectionId: line.sectionId ?? null }))
       const changes = {
         nameAr: epName.trim(), clientName: epClient.trim(), clientId: epClientId ? Number(epClientId) : null,
         ...(epValue ? { contractValueMinor: epVatInclusive === '' ? toMinor(epValue, cur.decimals) : netFromInclusiveVat(toMinor(epValue, cur.decimals), Number(epVatInclusive)) } : {}),
@@ -738,7 +740,7 @@ export function ProjectsPage() {
         costPlusMargins: epContractType === 'cost_plus' ? parseCostPlusMarginsInput(epCostPlusMargins) : null,
         costPlusCeilingMinor: epContractType === 'cost_plus' && epCostPlusCeiling.trim() ? toMinor(epCostPlusCeiling, cur.decimals) : null,
         retentionPercent: Number(epRetention) || 0, startDate: epStart, expectedEndDate: epEnd || undefined,
-        location: epLocation.trim() || undefined, contractNumber: epContractNo.trim() || undefined, notes: epNotes.trim(),
+        location: epLocation.trim() || undefined, engineerName: epEngineer.trim() || undefined, contractNumber: epContractNo.trim() || undefined, notes: epNotes.trim(),
         actualHandoverDate: epHandover || null, defectsLiabilityMonths: epDlpMonths ? Number(epDlpMonths) : null,
         managerEmployeeId: epManager ? Number(epManager) : null, tags: epTags.split('،').map(tag => tag.trim()).filter(Boolean),
       }
@@ -999,13 +1001,13 @@ export function ProjectsPage() {
                 <input value={contractNumber} onChange={(e) => setContractNumber(e.target.value)} className={inputCls} dir="ltr" placeholder="CT-2026-014" />
               </Field>
               </div>
-              <Field label="محتجز ضمان الأعمال ٪" hint="يُخصم من كل مستخلص ويُفرج عنه عند التسليم">
+              <div hidden={!projectAdvanced}><Field label="محتجز ضمان الأعمال ٪" hint="يُخصم من كل مستخلص ويُفرج عنه عند التسليم">
                 <input value={retention} onChange={(e) => setRetention(e.target.value)} inputMode="decimal" className={inputCls} />
               </Field>
-              <Field label="تاريخ البدء">
+              </div><div hidden={!projectAdvanced}><Field label="تاريخ البدء">
                 <input type="date" value={startDate} onChange={(e) => setStartDate(e.target.value)} className={inputCls} dir="ltr" />
               </Field>
-              <div hidden={!projectAdvanced}>
+              </div><div hidden={!projectAdvanced}>
               <Field label="التسليم المتوقع">
                 <input type="date" value={expectedEnd} onChange={(e) => setExpectedEnd(e.target.value)} className={inputCls} dir="ltr" />
               </Field>
@@ -1021,11 +1023,12 @@ export function ProjectsPage() {
                 <PartyQuickPicker parties={employees.filter((employee) => employee.active)} value={managerId ? Number(managerId) : 0} onChange={(id) => setManagerId(id ? String(id) : '')} cashLabel="لاحقاً" label="بحث مدير المشروع" cashValue={0} />
               </Field>
               </div>
-              <div hidden={!projectAdvanced}>
-              <Field label="موقع التنفيذ">
+              <div>
+              <Field label="عنوان المشروع">
                 <input value={location} onChange={(e) => setLocation(e.target.value)} className={inputCls} placeholder="المنصورة — حي الجامعة" />
               </Field>
               </div>
+              <Field label="اسم المهندس المسؤول"><input aria-label="اسم المهندس المسؤول" value={engineerName} onChange={e => setEngineerName(e.target.value)} className={inputCls} /></Field>
               <div hidden={!projectAdvanced}>
               <Field label="وسوم (افصل بـ ،)">
                 <input value={tags} onChange={(e) => setTags(e.target.value)} className={inputCls} placeholder="حكومي، تشطيبات" />
@@ -1052,9 +1055,10 @@ export function ProjectsPage() {
           <section className="invoice-shell invoice-reference-shell overflow-visible rounded-b-2xl border-x border-b border-slate-300 bg-white shadow-lg dark:border-slate-700 dark:bg-card-dark" data-project-boq>
             <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-50 p-3 dark:bg-slate-800/50">
               <div><b>{projectAdvanced ? 'مشروع — إدخال متقدم' : 'مشروع — إدخال مبسط'}</b><p className="text-xs text-slate-500">أدخل اسم المشروع والعميل والبنود؛ راجع المحتجز وضريبة قيمة العقد قبل الحفظ.</p></div>
+              <label className="text-xs font-bold">وضع الإدخال <select aria-label="وضع إدخال المشروع" value={projectAdvanced ? 'advanced' : 'simple'} onChange={e => setProjectAdvanced(e.target.value === 'advanced')} className={inputCls}><option value="simple">بسيط</option><option value="advanced">متقدم</option></select></label>
               <button type="button" data-project-advanced-toggle aria-pressed={projectAdvanced} onClick={() => setProjectAdvanced((value) => !value)} className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-bold">{projectAdvanced ? 'العودة للمبسط' : 'خيارات متقدمة'}</button>
             </div>
-            {!projectAdvanced && (recognition || contractType || contractNumber || location || expectedEnd || managerId || tags || notes || boqSections.length > 0 || boqDraft.some(line => line.code.trim() || line.estCost.trim())) && <p className="px-3 text-xs text-amber-700">توجد تفاصيل متقدمة مدخلة وستبقى محفوظة؛ افتح الخيارات المتقدمة لمراجعتها.</p>}
+            {!projectAdvanced && (recognition || contractType || contractNumber || expectedEnd || managerId || tags || notes || boqSections.length > 0 || boqDraft.some(line => line.code.trim() || line.estCost.trim())) && <p className="px-3 text-xs text-amber-700">توجد تفاصيل متقدمة مدخلة وستبقى محفوظة؛ افتح الخيارات المتقدمة لمراجعتها.</p>}
             <div className="invoice-lines-panel min-w-0 overflow-visible border-b border-slate-200 bg-white dark:border-slate-700 dark:bg-card-dark">
               <div className="invoice-lines-toolbar flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 bg-gradient-to-l from-emerald-500/10 to-transparent p-3 dark:border-slate-700">
                 <div className="invoice-lines-toolbar-title"><b>قيمة العقد وجدول الكميات (BOQ)</b><small>كل بند: كود ووصف ووحدة وكمية وسعر — قيمة العقد تُحسب تلقائياً</small></div>
@@ -1064,14 +1068,14 @@ export function ProjectsPage() {
                   <div className="invoice-kpi"><small>محتجز الضمان</small><b>{Number(retention) || 0}٪</b></div>
                 </div>
               </div>
-              <div className="flex flex-wrap gap-1.5 p-3 border-b border-slate-200 dark:border-slate-700">
+              <div hidden={!projectAdvanced} className="flex flex-wrap gap-1.5 p-3 border-b border-slate-200 dark:border-slate-700">
                 {([['boq', 'بنود جدول كميات (مُوصى به)'], ['manual', 'قيمة إجمالية']] as const).map(([m, label]) => (
                   <button key={m} onClick={() => setValueMode(m)} className={`px-3 py-1.5 rounded-lg text-[11px] font-bold border-2 transition-all ${valueMode === m ? 'border-emerald-500/50 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300' : 'border-slate-200 dark:border-slate-700 text-slate-400'}`}>
                     {label}
                   </button>
                 ))}
               </div>
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 p-3 border-b border-slate-200 dark:border-slate-700" data-project-contract-tax-recognition>
+              <div hidden={!projectAdvanced} className="grid grid-cols-1 sm:grid-cols-3 gap-3 p-3 border-b border-slate-200 dark:border-slate-700" data-project-contract-tax-recognition>
                 <Field label="قيمة العقد والضريبة" hint="القيمة الصافية هي ما يُخزَّن ويُحتسب به الإنجاز والسقف؛ الشاملة تُحفظ للتوثيق فقط">
                   <select aria-label="ضريبة قيمة العقد" data-project-contract-vat className={inputCls} value={contractVatInclusive} onChange={(e) => setContractVatInclusive(e.target.value)}>
                     <option value="">صافية — قبل الضريبة</option>
@@ -1121,7 +1125,7 @@ export function ProjectsPage() {
                     <div hidden={!projectAdvanced}><Btn variant="ghost" onClick={() => { const id = crypto.randomUUID(); setBoqSections(prev => [...prev, { id, nameAr: '' }]); setBoqDraft(prev => [...prev, emptyBoqLine(id)]) }}>+ عنوان قسم</Btn>
                     <span className="text-xs text-slate-500">القسم للتنظيم فقط ولا يدخل في قيمة العقد</span></div>
                   </div>
-                  <div className="project-boq-scroll space-y-3" data-project-boq-scroll tabIndex={0} aria-label="بنود جدول كميات المشروع">
+                  <div className="project-boq-scroll space-y-3" style={!projectAdvanced ? { maxHeight: 'none', overflowY: 'visible' } : undefined} data-project-boq-scroll tabIndex={0} aria-label="بنود جدول كميات المشروع">
                     {[{ id: null as string | null, nameAr: 'بنود غير مصنفة' }, ...boqSections].map(section => {
                       const sectionRows = boqDraft.map((line, index) => ({ line, index })).filter(({ line }) => (line.sectionId ?? null) === section.id)
                       if (section.id === null && sectionRows.length === 0) return null
@@ -1138,7 +1142,15 @@ export function ProjectsPage() {
                         </div>
                         {!isCollapsed && <>
                           {sectionRows.map(({ line: l, index: i }) => (
-                    <div key={i} data-project-boq-line className="grid grid-cols-2 sm:grid-cols-7 gap-2 items-end p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-700">
+                    !projectAdvanced ? <div key={i} data-project-boq-line className="grid grid-cols-2 md:grid-cols-7 gap-2 items-end p-2 rounded-xl border border-slate-200 dark:border-slate-700">
+                      <div className="text-xs font-bold">#{i + 1}</div>
+                      <Field label="اسم البند"><input aria-label={`اسم البند ${i + 1}`} value={l.nameAr ?? ''} onChange={e => patchBoqLine(i, { nameAr: e.target.value })} className={inputCls} /></Field>
+                      <Field label="الوصف"><input id={i === 0 ? 'project-first-boq-line' : undefined} aria-label={`وصف البند ${i + 1}`} value={l.descriptionAr} onChange={e => patchBoqLine(i, { descriptionAr: e.target.value })} className={inputCls} /></Field>
+                      <Field label="الكمية"><input aria-label={`كمية البند ${i + 1}`} value={l.qty} onChange={e => patchBoqLine(i, { qty: e.target.value })} inputMode="decimal" className={inputCls} /></Field>
+                      <Field label="السعر"><input aria-label={`سعر البند ${i + 1}`} value={l.unitPrice} onChange={e => patchBoqLine(i, { unitPrice: e.target.value })} inputMode="decimal" className={inputCls} /></Field>
+                      <Field label="الوحدة"><input aria-label={`وحدة البند ${i + 1}`} value={l.unit} onChange={e => patchBoqLine(i, { unit: e.target.value })} className={inputCls} /></Field>
+                      <Field label="ملاحظات اختيارية"><input aria-label={`ملاحظات البند ${i + 1}`} value={l.notes ?? ''} onChange={e => patchBoqLine(i, { notes: e.target.value })} className={inputCls} /></Field>
+                    </div> : <div key={i} data-project-boq-line className="grid grid-cols-2 sm:grid-cols-7 gap-2 items-end p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-700">
                       <div hidden={!projectAdvanced}><Field label="كود البند"><input value={l.code} onChange={(e) => patchBoqLine(i, { code: e.target.value })} className={inputCls} dir="ltr" placeholder={String(i + 1)} /></Field></div>
                       <div className="col-span-2"><Field label="وصف البند *"><input id={i === 0 ? 'project-first-boq-line' : undefined} value={l.descriptionAr} onChange={(e) => patchBoqLine(i, { descriptionAr: e.target.value })} className={inputCls} placeholder="أعمال حفر وردم…" /></Field></div>
                       <Field label="الوحدة *"><input value={l.unit} onChange={(e) => patchBoqLine(i, { unit: e.target.value })} className={inputCls} placeholder="م2 / م3 / طن" /></Field>
@@ -1420,6 +1432,12 @@ export function ProjectsPage() {
         </div>
       </div>
 
+      <details className="rounded-xl border border-slate-200 p-3 text-sm dark:border-slate-700">
+        <summary className="cursor-pointer font-bold">كيف أسجل إنجاز المشروع؟</summary>
+        <p className="mt-2">لتسجيل التنفيذ دون فاتورة، افتح «حصر أعمال المشاريع»، اختر المشروع وأدخل الكمية المنفذة التراكمية لكل بند ثم احفظ الحصر. يمكن تجهيز مسودة مستخلص من الحصر المحفوظ.</p>
+        <p className="mt-1">لإصدار فاتورة، افتح قسم المستخلصات وأدخل كمية هذه الفترة فقط؛ يُحسب السابق والتراكمي وقيمة الفترة تلقائياً. تسجيل الحصر وحده لا ينشئ قيداً مالياً.</p>
+        <div className="mt-2 flex flex-wrap gap-2"><Btn variant="ghost" onClick={() => navigate('/contracting/surveys')}>حصر أعمال المشاريع</Btn><Btn variant="ghost" onClick={() => navigate('/contracting/extracts')}>قسم المستخلصات</Btn></div>
+      </details>
       {projects.length === 0 ? (
         <EmptyState icon="🏗️" title="لا مشروعات بعد" sub="أنشئ مشروعك الأول: عقد بقيمة ونسبة محتجز، ثم سجّل المستخلصات والمصروفات من أقسامها المستقلة — الربحية تُحسب تلقائياً" />
       ) : (
@@ -1662,7 +1680,7 @@ export function ProjectsPage() {
                           {boq.map((b) => (
                             <tr key={b.id} className="border-t border-slate-100 dark:border-slate-800">
                               <td className="px-3 py-1.5 font-mono font-bold">{b.code}</td>
-                              <td className="px-3 py-1.5">{viewingLive.boqSections?.find(section => section.id === b.sectionId)?.nameAr && <span className="text-slate-500">{viewingLive.boqSections.find(section => section.id === b.sectionId)?.nameAr} — </span>}{b.descriptionAr}</td>
+                              <td className="px-3 py-1.5">{viewingLive.boqSections?.find(section => section.id === b.sectionId)?.nameAr && <span className="text-slate-500">{viewingLive.boqSections.find(section => section.id === b.sectionId)?.nameAr} — </span>}{b.nameAr && b.nameAr !== b.descriptionAr && <b>{b.nameAr} — </b>}{b.descriptionAr}{b.notes && <span className="block text-xs text-slate-500">ملاحظات: {b.notes}</span>}</td>
                               <td className="px-3 py-1.5">{b.unit}</td>
                               <td className="px-3 py-1.5">{b.qty}</td>
                               <td className="px-3 py-1.5">{fmt(b.unitPriceMinor)}</td>
@@ -1922,6 +1940,7 @@ export function ProjectsPage() {
               <Field label="تاريخ التسليم لل site"><input className={inputCls} type="date" value={epStart} onChange={(e) => setEpStart(e.target.value)} aria-label="تاريخ التسليم" /></Field>
               <Field label="موعد التسليم المتوقع"><input className={inputCls} type="date" value={epEnd} onChange={(e) => setEpEnd(e.target.value)} aria-label="موعد التسليم" /></Field>
               <Field label="موقع الأعمال"><input className={inputCls} value={epLocation} onChange={(e) => setEpLocation(e.target.value)} aria-label="موقع الأعمال" /></Field>
+              <Field label="اسم المهندس المسؤول"><input className={inputCls} value={epEngineer} onChange={(e) => setEpEngineer(e.target.value)} aria-label="اسم المهندس المسؤول" /></Field>
               <Field label="تاريخ التسليم الفعلي" hint="يستخدم مع مدة الضمان لمؤشر تقويمي فقط؛ راجع العقد والتسليم والاستحقاق"><input className={inputCls} type="date" value={epHandover} onChange={(e) => setEpHandover(e.target.value)} aria-label="تاريخ التسليم الفعلي" /></Field>
               <Field label="فترة الضمان/الصيانة (أشهر)" hint="تُحسب من تاريخ التسليم الفعلي"><input className={inputCls} type="number" min={0} value={epDlpMonths} onChange={(e) => setEpDlpMonths(e.target.value)} aria-label="فترة الضمان بالشهور" /></Field>
               <Field label="ملاحظات"><input className={inputCls} value={epNotes} onChange={(e) => setEpNotes(e.target.value)} aria-label="ملاحظات" /></Field>
@@ -1932,6 +1951,8 @@ export function ProjectsPage() {
                 {epSections.map((section, i) => <div key={section.id} className="flex gap-2"><input aria-label={`اسم القسم ${i + 1}`} className={inputCls} disabled={boqLocked} value={section.nameAr} onChange={event => setEpSections(previous => previous.map(row => row.id === section.id ? { ...row, nameAr: event.target.value } : row))} placeholder="اسم القسم" /><Btn variant="ghost" disabled={boqLocked || epLines.some(line => line.sectionId === section.id)} onClick={() => setEpSections(previous => previous.filter(row => row.id !== section.id))}>حذف القسم</Btn></div>)}
                 {epLines.map((line, i) => <div key={line.id ?? `new-${i}`} className="grid grid-cols-2 md:grid-cols-4 gap-2 rounded-lg border p-2" data-project-edit-boq-line>
                   <Field label="كود البند"><input aria-label={`كود البند ${i + 1}`} className={inputCls} disabled={boqLocked} value={line.code} onChange={event => patchEditLine(i, { code: event.target.value })} /></Field>
+                  <Field label="اسم البند"><input aria-label={`اسم البند ${i + 1}`} className={inputCls} disabled={boqLocked} value={line.nameAr ?? ''} onChange={event => patchEditLine(i, { nameAr: event.target.value })} /></Field>
+                  <Field label="ملاحظات البند"><input aria-label={`ملاحظات البند ${i + 1}`} className={inputCls} disabled={boqLocked} value={line.notes ?? ''} onChange={event => patchEditLine(i, { notes: event.target.value })} /></Field>
                   <Field label="وصف البند"><input aria-label={`وصف البند ${i + 1}`} className={inputCls} disabled={boqLocked} value={line.descriptionAr} onChange={event => patchEditLine(i, { descriptionAr: event.target.value })} /></Field>
                   <Field label="القسم"><select aria-label={`قسم البند ${i + 1}`} className={inputCls} disabled={boqLocked} value={line.sectionId ?? ''} onChange={event => patchEditLine(i, { sectionId: event.target.value || null })}><option value="">بدون قسم</option>{epSections.map(section => <option key={section.id} value={section.id}>{section.nameAr || 'قسم بلا اسم'}</option>)}</select></Field>
                   <Field label="الوحدة"><input aria-label={`وحدة البند ${i + 1}`} className={inputCls} disabled={boqLocked} value={line.unit} onChange={event => patchEditLine(i, { unit: event.target.value })} /></Field>
@@ -2654,7 +2675,7 @@ export function ProjectExtractsPage() {
   const [exMode, setExMode] = useState<'lines' | 'gross' | 'cost_plus'>('lines')
   const [exLines, setExLines] = useState<Record<number, string>>({})
   const [lineEntryKind, setLineEntryKind] = useState<'quantity' | 'percent'>('quantity')
-  const [quantityMode, setQuantityMode] = useState<QuantityEntryMode>('cumulative')
+  const [quantityMode, setQuantityMode] = useState<QuantityEntryMode>('current')
   const [quantityValues, setQuantityValues] = useState<QuantityDraft>({})
   const [fromSurveyDraft, setFromSurveyDraft] = useState(false)
   const [acceptEstimatedPrior, setAcceptEstimatedPrior] = useState(false)
@@ -2719,7 +2740,7 @@ export function ProjectExtractsPage() {
     const project = projects.find((p) => p.id === projId) ?? null
     // المسار العملي: المقطوعي بالنسب، والقياسي بالكميات التراكمية — والمستخلص الآجل لعميل مرتبط وإلا نقدي
     const kind: 'quantity' | 'percent' = project && projectContractType(project) === 'lump_sum' ? 'percent' : 'quantity'
-    setLineEntryKind(kind); setQuantityMode('cumulative'); setQuantityValues({})
+    setLineEntryKind(kind); setQuantityMode('current'); setQuantityValues({})
     setExPayment(project?.clientId != null ? 'credit' : 'cash')
     const pBoq = boqItems.filter((b) => b.projectId === projId)
     const pExtracts = projectExtracts.filter((e) => e.projectId === projId)
@@ -2734,7 +2755,7 @@ export function ProjectExtractsPage() {
         if (!item) continue
         let previousQty = 0
         try { previousQty = quantityExtractBasis(item, pExtracts).previousQty } catch { continue }
-        if (line.cumulativeQty > previousQty) qInit[item.id] = String(line.cumulativeQty)
+        if (line.cumulativeQty > previousQty) qInit[item.id] = String((Math.round(line.cumulativeQty * 1000) - Math.round(previousQty * 1000)) / 1000)
       }
       setQuantityValues(qInit)
     }
@@ -2769,7 +2790,7 @@ export function ProjectExtractsPage() {
       // مراجعة 1.0.74 (ج): بلا مشروع تُعاد كل حالة المحرر إلى بداية محايدة — لا تُورَّث من فتح سابق
       setSelectedProjectId('')
       setExLines({}); setExGross(''); setQuantityValues({})
-      setExMode('gross'); setLineEntryKind('quantity'); setQuantityMode('cumulative')
+      setExMode('gross'); setLineEntryKind('quantity'); setQuantityMode('current')
       setExPayment('cash'); setAcceptEstimatedPrior(false); setConfirmedFinalSignature('')
     }
     setModalOpen(true)
