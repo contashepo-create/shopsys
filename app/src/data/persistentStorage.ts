@@ -868,6 +868,21 @@ export class DesktopStateStorage implements StateStorage {
     })
   }
 
+  /** يبني إدخال دفعة الاستعادة من نفس المراجعة والأدلة المستعملة في الحفظ المفرد. لا يكتب شيئاً. */
+  prepareRestorePairItem(name: 'shopsys-app' | 'shopsys-data', value: string, expectedRevision: number): Promise<{
+    storeName: string; expectedRevision: number; payloadJson: string; auditEvents?: readonly DesktopAuditEvent[]; journalEntries?: readonly DesktopJournalEntry[]
+  }> {
+    if (this.paused) return Promise.reject(new Error('التخزين متوقف — لم تبدأ الاستعادة'))
+    return this.enqueue(name, async () => {
+      if (failedStores.has(name) || this.deferredWrites.has(name) || this.queueFailures.has(name)) throw new Error('تعذر إثبات حالة المخزن أو توجد كتابة مؤجلة — لم تبدأ الاستعادة')
+      if (pendingExternalSnapshotApplies.has(name) || failedExternalSnapshotApplies.has(name)) throw new Error('لم يكتمل تطبيق تحديث نافذة أخرى أو تعذّر تطبيقه — لم تبدأ الاستعادة')
+      const current = await this.load(name)
+      if (current.revision !== expectedRevision) throw new Error('تغير إصدار المخزن أثناء الاستعادة — لم تُكتب اللقطة')
+      if (name === 'shopsys-app') return { storeName: name, expectedRevision, payloadJson: value }
+      return { storeName: name, expectedRevision, payloadJson: value, auditEvents: newAuditEvents(value, current.payloadJson), journalEntries: newJournalEntries(value, current.payloadJson) }
+    })
+  }
+
   setRestoreItem(name: string, value: string, expectedRevision: number): Promise<void> {
     if (this.paused) return Promise.reject(new Error('التخزين متوقف — لم تبدأ الكتابة'))
     return this.enqueue(name, () => this.write(name, value, expectedRevision), true)

@@ -10,6 +10,7 @@ let localWritesSealed = false
 const drained = new Set<() => void>()
 
 export function restoreWriterBarrierActive(): boolean { return exclusive }
+export function restoreLocalWritesAreSealed(): boolean { return exclusive && localWritesSealed }
 
 /** يُستخدم بعد تصريف الكتّاب وقبل أول كتابة غير ذرية فقط. */
 export function sealRestoreLocalWrites(): void {

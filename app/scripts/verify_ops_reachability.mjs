@@ -140,6 +140,7 @@ const DOCUMENTED_DEAD_FILES = new Map([
   ['src/core/taxPricing.ts', 'تسعير ضريبي — مختبر بلا مستهلك'],
   ['src/core/taxResolution.ts', 'تحديد المعالجة الضريبية — مختبر بلا مستهلك'],
   ['src/core/taxTreatment.ts', 'معالجة ضريبية — يستورده taxResolution وحده'],
+  ['src/data/desktopRestorePairTrial.ts', 'إعداد استعادة ذرية تجريبي على قاعدة معزولة — غير موصول بالواجهة أو IPC'],
   ['src/data/localDatabase.ts', 'مخطط قاعدة محلية بديل — مختبر؛ التنفيذ الفعلي في desktop/sqlite'],
   ['src/data/sqliteSchema.ts', 'مخطط SQLite موازٍ (نسخة 2) — مختبر؛ المخطط التنفيذي هو desktop/sqlite/schema.ts (نسخة 1)'],
 ])
