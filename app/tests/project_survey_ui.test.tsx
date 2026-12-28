@@ -216,3 +216,17 @@ it('يعرض تاريخاً اختيارياً للكمية ويطبع ويصد�
  expect(within(panel).queryByText('طباعة صافي الكميات / PDF')).toBeNull()
  vi.unstubAllGlobals(); vi.restoreAllMocks()
 })
+
+it('مسودة حصر تراكمي 200 بعد مستخلص 100 تعرض فترة 100 وتصدر فاتورة 100', async () => {
+ const p = S().projects[0], b = S().boqItems[0]
+ S().addProjectExtract({ projectId: p.id, description: 'سابق', payment: 'credit', vatPercent: 0, extractQtyLines: [{ boqItemId: b.id, cumulativeQty: 100 }] })
+ renderPages(); select()
+ fireEvent.change(screen.getByLabelText('المنفذ للبند 1'), { target: { value: '200' } })
+ fireEvent.click(screen.getByText('اعتماد وحفظ الحصر'))
+ await waitFor(() => expect(S().projectSurveys).toHaveLength(1))
+ fireEvent.click(screen.getByText('تجهيز مسودة مستخلص من الحصر المحفوظ'))
+ await waitFor(() => expect((screen.getByLabelText('كمية البند 1') as HTMLInputElement).value).toBe('100'))
+ fireEvent.click(screen.getByText('اعتماد المستخلص وإصدار الفاتورة'))
+ await waitFor(() => expect(S().projectExtracts).toHaveLength(2))
+ expect(S().projectExtracts[1].totals.grossMinor).toBe(10000)
+})
