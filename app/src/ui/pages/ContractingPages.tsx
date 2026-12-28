@@ -503,7 +503,7 @@ export function ProjectsPage() {
     dateIso: startDate,
     partyLabel: clientName.trim() || 'عميل غير محدد',
     paymentLabel: `محتجز ضمان ${Number(retention) || 0}٪${expectedEnd ? ` · التسليم المتوقع ${expectedEnd}` : ''}`,
-    rows: validBoqLines.map((l) => ({ nameAr: `${boqSections.find(section => section.id === l.sectionId)?.nameAr ? `${boqSections.find(section => section.id === l.sectionId)?.nameAr} — ` : ''}${l.code.trim() || '—'} — ${l.descriptionAr.trim()} (${l.unit.trim() || 'مقطوعية'})`, qty: Number(l.qty), unitPriceMinor: toMinor(l.unitPrice, cur.decimals), totalMinor: Math.round(Number(l.qty) * toMinor(l.unitPrice, cur.decimals)) })),
+    rows: validBoqLines.map((l) => ({ nameAr: `${boqSections.find(section => section.id === l.sectionId)?.nameAr ? `${boqSections.find(section => section.id === l.sectionId)?.nameAr} — ` : ''}${l.code.trim() || '—'} — ${l.descriptionAr.trim() || l.nameAr?.trim() || ''} (${l.unit.trim() || 'مقطوعية'})`, qty: Number(l.qty), unitPriceMinor: toMinor(l.unitPrice, cur.decimals), totalMinor: Math.round(Number(l.qty) * toMinor(l.unitPrice, cur.decimals)) })),
     totalMinor: effectiveContractMinor,
     paidMinor: 0,
     operatorName: setup.ownerName ?? 'المالك',
@@ -2738,7 +2738,7 @@ export function ProjectExtractsPage() {
     setAcceptEstimatedPrior(false); setConfirmedFinalSignature('')
     const projId = Number(projIdStr)
     const project = projects.find((p) => p.id === projId) ?? null
-    // المسار العملي: المقطوعي بالنسب، والقياسي بالكميات التراكمية — والمستخلص الآجل لعميل مرتبط وإلا نقدي
+    // المسار العملي: المقطوعي بالنسب، والقياسي بكميات الفترة — والمستخلص الآجل لعميل مرتبط وإلا نقدي
     const kind: 'quantity' | 'percent' = project && projectContractType(project) === 'lump_sum' ? 'percent' : 'quantity'
     setLineEntryKind(kind); setQuantityMode('current'); setQuantityValues({})
     setExPayment(project?.clientId != null ? 'credit' : 'cash')

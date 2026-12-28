@@ -184,11 +184,14 @@ export function ProjectExpenseWindowView() {
   if (computedPreview.pendingOther) {
     prePostIssues.push({ id: 'pending-other', level: 'blocking', text: 'يوجد تصنيف جديد من «أخرى…» لم تُكمل إضافته للقائمة', hint: 'اكتب اسم التصنيف واضغط «إضافة للقائمة» أو اختر تصنيفاً موجوداً', focus: '[data-expense-other-name]' })
   }
-  for (const { draft, computed } of computedPreview.rows) {
+  for (const { draft, computed, hasCategory } of computedPreview.rows) {
     const hasDesc = draft.description.trim().length > 0
     const hasValue = computed.grossMinor > 0
-    if (hasValue && !hasDesc) prePostIssues.push({ id: `line-nodesc-${draft.id}`, level: 'blocking', text: 'يوجد بند بقيمة بلا بيان — البيان إلزامي للمراجعة', focus: '[data-expense-line-desc]' })
-    else if (hasDesc && !hasValue && draft.categoryId !== OTHER_CATEGORY_VALUE) prePostIssues.push({ id: `line-novalue-${draft.id}`, level: 'blocking', text: `البند «${draft.description.trim()}» بلا قيمة موجبة (كمية × سعر)`, focus: '[data-expense-line-price]' })
+    // لا تسقط صفاً بدأ المستخدم إدخاله لمجرد أن حاصله صفر أو غير صالح.
+    const started = hasDesc || draft.unitPrice.trim() !== '' || (draft.qty.trim() !== '' && draft.qty.trim() !== '1') || !!draft.boqItemId || !!draft.otherName.trim()
+    if (started && !hasDesc) prePostIssues.push({ id: `line-nodesc-${draft.id}`, level: 'blocking', text: 'يوجد بند غير مكتمل بلا بيان — أكمله أو احذفه', focus: '[data-expense-line-desc]' })
+    else if (started && !hasValue && draft.categoryId !== OTHER_CATEGORY_VALUE) prePostIssues.push({ id: `line-novalue-${draft.id}`, level: 'blocking', text: `البند «${draft.description.trim()}» بلا قيمة موجبة (كمية × سعر)`, focus: '[data-expense-line-price]' })
+    else if (started && !hasCategory && draft.categoryId !== OTHER_CATEGORY_VALUE) prePostIssues.push({ id: `line-category-${draft.id}`, level: 'blocking', text: 'تصنيف البند غير متاح — اختر تصنيفاً صالحاً', focus: '[data-expense-line-category]' })
     if (prePostIssues.length > 8) break
   }
   if (computedPreview.valid.length === 0 && !prePostIssues.some((i) => i.id.startsWith('line-'))) {
