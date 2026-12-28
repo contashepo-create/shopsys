@@ -1,3 +1,5 @@
+export { migrateUnifiedSnapshots } from '../data/unifiedSnapshotMigration.ts'
+import { assertRestoreLocalWritesAllowed, trackRestoreSensitiveHydration } from '../data/restoreWriterBarrier.ts'
 /**
  * مخزن حالة التطبيق — الإعدادات العامة والثيم ومعالج أول تشغيل
  * (اليوم: localStorage — غداً: جدول settings في SQLite عبر نفس الواجهة)
@@ -850,7 +852,12 @@ function companySetupPatch(state: AppState, patch: Partial<SetupState>): Partial
 
 export const useAppStore = create<AppState>()(
   persist(
-    (set, get) => ({
+    (rawSet, get) => {
+      const set = ((partial: unknown, replace?: boolean) => {
+        assertRestoreLocalWritesAllowed()
+        return rawSet(partial as never, replace as never)
+      }) as typeof rawSet
+      return {
       theme: 'light',
       /* v1.0.8: موافقة الاتفاقية والخصوصية — تسجل بالإصدار والتاريخ وتطلب مجدداً عند التحديث */
       legal: null as { version: string; acceptedAt: string } | null,
@@ -1503,7 +1510,8 @@ export const useAppStore = create<AppState>()(
       setBackupIntervalMinutes: (minutes) => set({ backupIntervalMinutes: Math.max(5, Math.round(minutes)) }),
       sync: DEFAULT_SYNC_SETTINGS,
       updateSync: (patch) => set((s) => ({ sync: { ...s.sync, ...patch } })),
-    }),
+      }
+    },
     {
       name: 'shopsys-app',
       /* §101 التنفيذية: SQLite داخل نسخة سطح المكتب — وlocalStorage الخام في الويب كما هو */
@@ -1758,6 +1766,7 @@ export const useAppStore = create<AppState>()(
 /* التوافق مع اختبارات/أدوات قديمة تستدعي Zustand setState مباشرةً: اعتبر تعديلات الإعدادات القديمة تعديلات للملف الأساسي عند عدم تحديد فرع. */
 const rawAppSetState = useAppStore.setState.bind(useAppStore)
 useAppStore.setState = ((partial, replace) => {
+  assertRestoreLocalWritesAllowed()
   const current = useAppStore.getState()
   const value = typeof partial === 'function' ? partial(current) : partial
   if (!value || typeof value !== 'object') return rawAppSetState(value as never, replace as never)
@@ -1783,10 +1792,16 @@ useAppStore.setState = ((partial, replace) => {
   return rawAppSetState(patch as never, replace as never)
 }) as typeof useAppStore.setState
 
+// Zustand لا ينشئ واجهة persist في بيئة بلا تخزين (مثل تشغيل Node).
+if (useAppStore.persist) {
+  const rawRestoreAppRehydrate = useAppStore.persist.rehydrate.bind(useAppStore.persist)
+  useAppStore.persist.rehydrate = () => trackRestoreSensitiveHydration(rawRestoreAppRehydrate)
+}
+
 /* نوافذ الأقمار الحرة (سطح المكتب): إعدادات/مظهر غُيّرت في نافذة أخرى تصل
    هنا فوراً عبر إعادة ترطيب «shopsys-app» — بما فيها تسجيل الخروج. */
 registerExternalSnapshotApplier((storeName) => {
-  if (storeName === 'shopsys-app') void useAppStore.persist.rehydrate()
+  if (storeName === 'shopsys-app') return useAppStore.persist.rehydrate()
 })
 
 /* ربط «المعاينة الحية» بإعدادات التقارير وقت التغيير: بدون هذا المزوّد

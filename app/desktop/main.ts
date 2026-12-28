@@ -84,6 +84,7 @@ let licenseAuthority: ReturnType<typeof createLicenseAuthority> | null = null
 let printWindow: BrowserWindow | null = null
 const authorizedWebContents = new Set<number>()
 const authAttempts = new Map<number, { count: number; windowStartedAt: number; lockedUntil: number }>()
+let unifiedMigrationPhase: 'idle' | 'draining' | 'writing' = 'idle'
 let invoiceCommitQueue: Promise<void> = Promise.resolve()
 const invoiceCommitLocks = new Map<string, { senderId: number; unlock: () => void; onDestroyed: () => void; sender: WebContents }>()
 
@@ -1529,6 +1530,7 @@ function wireIpc(): void {
   })
   ipcMain.handle('database:saveSnapshot', (event, input: SaveSnapshotInput) => {
     requireAuthorizedWebContents(event.sender.id)
+    if (unifiedMigrationPhase === 'writing') throw new Error('ترحيل اللقطات جارٍ — لم تُحفظ الكتابة المتأخرة')
     const result = db().saveSnapshot(input)
     /* مزامنة النوافذ الحرة: بقية النوافذ تطبّق أحدث لقطة فور حفظها */
     if (!result.replayed) broadcastSnapshotChanged(event.sender.id, input.storeName, result.revision)
@@ -1546,9 +1548,31 @@ function wireIpc(): void {
   })
   ipcMain.handle('database:deleteSnapshot', (event, input: DeleteSnapshotInput) => {
     requireAuthorizedWebContents(event.sender.id)
+    if (unifiedMigrationPhase === 'writing') throw new Error('ترحيل اللقطات جارٍ — لم يُنفذ الحذف')
     const result = db().deleteSnapshot(input)
     broadcastSnapshotChanged(event.sender.id, input.storeName, result.revision)
     return result
+  })
+  ipcMain.handle('database:migrateUnifiedSnapshots', async (event) => {
+    requireAuthorizedWebContents(event.sender.id)
+    if (!mainWindow || mainWindow.isDestroyed() || mainWindow.webContents.id !== event.sender.id || !trustedAppSender(event.sender)) throw new Error('الترحيل متاح من النافذة الرئيسية الموثوقة فقط')
+    if (unifiedMigrationPhase !== 'idle' || satellitesOpenCount() !== 0) throw new Error('أغلق النوافذ الأخرى وانتظر الترحيل الجاري')
+    unifiedMigrationPhase = 'draining'
+    const win=mainWindow, wasEnabled=win.isEnabled()
+    try {
+      if (wasEnabled) win.setEnabled(false)
+      await flushRenderer()
+      if (win.isDestroyed() || event.sender.isDestroyed() || satellitesOpenCount() !== 0 || !isAuthorizedWebContents(event.sender.id)) throw new Error('تغيّرت النوافذ أو الجلسة قبل الترحيل — لم تبدأ الكتابة')
+      unifiedMigrationPhase = 'writing'
+      return await db().migrateUnifiedSnapshots(deviceEncryptionKey)
+    } catch (error) {
+      logLine('database-migration', `فشل ترحيل اللقطات: ${error instanceof Error ? error.message : String(error)}`)
+      throw error
+    } finally {
+      unifiedMigrationPhase = 'idle'
+      if (!win.isDestroyed()) { win.webContents.send('persistence:resume'); if (wasEnabled) win.setEnabled(true) }
+      for (const wc of satelliteWebContents()) if (!wc.isDestroyed()) wc.send('persistence:resume')
+    }
   })
   ipcMain.handle('database:enqueueOutbox', (event, input: EnqueueOutboxInput) => { requireAuthorizedWebContents(event.sender.id); return db().enqueueOutbox(input) })
   ipcMain.handle('database:claimOutbox', (event, input?: ClaimOutboxInput): OutboxEventDto[] => { requireAuthorizedWebContents(event.sender.id); return db().claimOutbox(input) })
@@ -1640,7 +1664,15 @@ function wireIpc(): void {
     }
     const result = mainWindow ? await dialog.showSaveDialog(mainWindow, options) : await dialog.showSaveDialog(options)
     if (result.canceled || !result.filePath) return { ok: false as const, canceled: true as const }
-    await copyOpenDatabaseSafely(database.raw, result.filePath)
+    // قد تكون الجلسة أو اتصال القاعدة تغيّرا أثناء حوار الاختيار.
+    requireAuthorizedWebContents(event.sender.id)
+    if (shuttingDown || !database) throw new Error('القاعدة مغلقة أو جارٍ إغلاق البرنامج — لم تبدأ النسخة')
+    const exportDatabase = database
+    await backupJobs.run(undefined, async signal => {
+      signal.throwIfAborted()
+      await copyOpenDatabaseSafely(exportDatabase.raw, result.filePath!)
+      signal.throwIfAborted()
+    })
     logLine('export', `نسخة كاملة للتنزيل: ${result.filePath}`)
     return { ok: true as const, path: result.filePath }
   })
@@ -1916,6 +1948,9 @@ function wireIpc(): void {
       assertFileRestoreHistory(database.raw, staged, deviceEncryptionKey)
       cleanStagedProbeFiles(staged)
       if (fingerprintRestoreFile(staged) !== stagedFingerprint) throw new Error('تغير ملف النسخة أثناء فحصه — لم تُستبدل القاعدة')
+      // لا نغلق اتصالاً تستخدمه نسخة ساخنة لم تنتهِ. لا يوجد await بين
+      // الحارس والإغلاق، ولذلك لا تبدأ مهمة من العملية الرئيسية بينهما.
+      backupJobs.assertIdleBeforeClose()
       database.close()
       database = null
       const stamp = new Date().toISOString().replace(/[:.]/g, '-')
@@ -1980,7 +2015,7 @@ function wireIpc(): void {
     try {
       await moveDatabaseWithRecovery({
         flush: flushRenderer,
-        close: () => { if (!database) throw new Error('قاعدة البيانات غير مفتوحة'); database.close(); database = null },
+        close: () => { if (!database) throw new Error('قاعدة البيانات غير مفتوحة'); backupJobs.assertIdleBeforeClose(); database.close(); database = null },
         copy: () => copyDatabaseSafely(dbPath, dest),
         point: () => writeDbLocation({ ...readDbLocation(), customDbPath: dest, customDbOpenedAt: null }),
         reopenOriginal: async () => { database = await ShopsysDatabase.open(dbPath, { backupsDir: join(dirname(dbPath), 'backups') }) },

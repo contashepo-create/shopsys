@@ -27,7 +27,7 @@ const backup = read('src/ui/pages/BackupPage.tsx')
 check('① صفحة النسخ لا تلمس localStorage مباشرة (لا قراءة ولا كتابة)', !/localStorage\.(get|set|remove)Item/.test(backup))
 const backupSnapshot = read('src/data/backupSnapshot.ts')
 check('① القراءة عبر طبقة التخزين الحقيقية settingsAppStorage()/appStorage()', backup.includes('settings = settingsAppStorage(), data = appStorage()') && backup.includes('readBackupSnapshot({') && backupSnapshot.includes("options.settings.getItem('shopsys-app')") && backupSnapshot.includes("options.data.getItem('shopsys-data')"))
-check('① الاستعادة تكتب عبر نفس الطبقة (SQLite في سطح المكتب)', backup.includes("appStorage().setItem('shopsys-data'"))
+check('① الاستعادة تكتب عبر نفس الطبقة (SQLite في سطح المكتب)', backup.includes("const dataStorage = appStorage(), appSettingsStorage = settingsAppStorage()") && backup.includes("dataStorage.setRestoreItem('shopsys-data'") && backup.includes("dataStorage.setItem('shopsys-data'") && backup.includes("appSettingsStorage.setRestoreItem('shopsys-app'"))
 
 /* ─── ② الأصول والأيقونة ─── */
 const sidebar = read('src/ui/layout/Sidebar.tsx')

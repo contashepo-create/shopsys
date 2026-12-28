@@ -1,0 +1,242 @@
+import { mkdtempSync, rmSync } from 'node:fs'
+import { createCipheriv, randomBytes } from 'node:crypto'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import Database from 'better-sqlite3'
+import { describe,expect,it } from 'vitest'
+import { ShopsysDatabase } from '../desktop/sqlite/storage.ts'
+import { useRawDataStore } from '../src/data/repo.ts'
+import { useAppStore } from '../src/stores/app.store.ts'
+
+async function fixture() {
+ const dir=mkdtempSync(join(tmpdir(),'unified-file-migration-'))
+ const database=await ShopsysDatabase.open(join(dir,'source.db'),{backupsDir:join(dir,'backups'),deviceId:'test'})
+ const partialize=useAppStore.persist.getOptions().partialize
+ if(!partialize)throw new Error('تعذر قراءة الإعدادات الافتراضية')
+ const put=database.raw.prepare('INSERT INTO snapshots(store_name,revision,payload_json,origin_device,origin_branch,updated_at) VALUES(?,?,?,?,?,?)')
+ put.run('shopsys-data',3,JSON.stringify({state:useRawDataStore.getState(),version:0}),'test','','2026')
+ put.run('shopsys-app',4,JSON.stringify({state:partialize(useAppStore.getState()),version:0}),'test','','2026')
+ return {dir,database,close(){database.close();rmSync(dir,{recursive:true,force:true})}}
+}
+describe('تركيب اللقطات في ملف SQLite منفصل تجريبياً',()=>{
+ it('يحفظ النسخة القبلية ويكتب المجال في معاملة واحدة ويحدد التقادم عند تغيير اللقطة',async()=>{
+  const x=await fixture();try{
+   const prior=x.database.getSnapshotPair(),result=await x.database.migrateUnifiedSnapshots()
+   expect(result.tables).toBeGreaterThan(0);expect(result.rows).toBeGreaterThan(0)
+   expect(x.database.getSnapshotPair()).toEqual(prior)
+   expect(x.database.raw.prepare('SELECT app_revision,data_revision,stale FROM domain_migration_info').get()).toEqual({app_revision:4,data_revision:3,stale:0})
+   const backup=new Database(result.backupPath,{readonly:true});try{expect(backup.pragma('integrity_check',{simple:true})).toBe('ok');expect(backup.prepare("SELECT name FROM sqlite_master WHERE name='domain_migration_info'").get()).toBeUndefined()}finally{backup.close()}
+   x.database.raw.prepare("UPDATE snapshots SET revision=revision+1 WHERE store_name='shopsys-app'").run()
+   expect(x.database.raw.prepare('SELECT stale FROM domain_migration_info').get()).toEqual({stale:1})
+  }finally{x.close()}
+ })
+ it('يقرأ الحالتين من جداول المجال ويمنع القراءة بعد تغير اللقطة',async()=>{
+  const x=await fixture();try{
+   await x.database.migrateUnifiedSnapshots()
+   const expected=x.database.getSnapshotPair(),actual=x.database.getVerifiedUnifiedSnapshotPair()
+   for(let i=0;i<2;i++){expect(actual[i].revision).toBe(expected[i].revision);expect(JSON.parse(actual[i].payloadJson!)).toEqual(JSON.parse(expected[i].payloadJson!))}
+   x.database.raw.prepare("UPDATE snapshots SET revision=revision+1 WHERE store_name='shopsys-app'").run()
+   expect(()=>x.database.getVerifiedUnifiedSnapshotPair()).toThrow(/متقادم/)
+  }finally{x.close()}
+ })
+ it('يرحّل لقطة مشفرة بمفتاحها فقط ويتراجع كاملاً عند المفتاح الخاطئ أو تلف البيانات',async()=>{
+  const x=await fixture();try{
+   const previous=x.database.getSnapshot('shopsys-data'),history=JSON.parse(previous.payloadJson!)
+   history.state.unknownHistorical={amount:123456789,branchId:null,nested:['قديم',null,{reversed:false}]}
+   const key=randomBytes(32),iv=randomBytes(12),cipher=createCipheriv('aes-256-gcm',key,iv)
+   const bytes=Buffer.concat([cipher.update(JSON.stringify(history),'utf8'),cipher.final(),cipher.getAuthTag()])
+   const encrypted=`enc:v1:${iv.toString('base64url')}:${bytes.toString('base64url')}`
+   const update=x.database.raw.prepare("UPDATE snapshots SET payload_json=? WHERE store_name='shopsys-data'")
+   update.run(encrypted)
+   const before=x.database.getSnapshotPair()
+   await expect(x.database.migrateUnifiedSnapshots(randomBytes(32))).rejects.toThrow(/المفتاح غير مطابق أو البيانات تالفة/)
+   expect(x.database.getSnapshotPair()).toEqual(before)
+   expect(x.database.raw.prepare("SELECT name FROM sqlite_master WHERE name='domain_migration_info'").get()).toBeUndefined()
+   const damaged=`enc:v1:${iv.toString('base64url')}:${Buffer.alloc(bytes.length).toString('base64url')}`
+   update.run(damaged)
+   await expect(x.database.migrateUnifiedSnapshots(key)).rejects.toThrow(/المفتاح غير مطابق أو البيانات تالفة/)
+   expect(x.database.getSnapshot('shopsys-data').payloadJson).toBe(damaged)
+   update.run(encrypted)
+   const result=await x.database.migrateUnifiedSnapshots(key)
+   expect(x.database.getSnapshotPair()).toEqual(before)
+   expect(JSON.parse(x.database.getVerifiedUnifiedSnapshotPair(key)[1].payloadJson!)).toEqual(history)
+   const appBefore=x.database.getSnapshot('shopsys-app'),app=JSON.parse(appBefore.payloadJson!);app.state.theme=app.state.theme==='dark'?'light':'dark'
+   expect(()=>x.database.saveSnapshotWithUnifiedDomain({storeName:'shopsys-app',expectedRevision:appBefore.revision,payloadJson:JSON.stringify(app)})).toThrow(/مفتاح الجهاز/)
+   expect(x.database.getSnapshot('shopsys-app')).toEqual(appBefore)
+   x.database.saveSnapshotWithUnifiedDomain({storeName:'shopsys-app',expectedRevision:appBefore.revision,payloadJson:JSON.stringify(app)},key)
+   expect(JSON.parse(x.database.getVerifiedUnifiedSnapshotPair(key)[1].payloadJson!)).toEqual(history)
+   expect(x.database.getSnapshot('shopsys-data').payloadJson).toBe(encrypted)
+   const backup=new Database(result.backupPath,{readonly:true});try{
+    expect(backup.prepare("SELECT payload_json FROM snapshots WHERE store_name='shopsys-data'").get()).toEqual({payload_json:encrypted})
+    expect(backup.prepare("SELECT name FROM sqlite_master WHERE name='domain_migration_info'").get()).toBeUndefined()
+   }finally{backup.close()}
+  }finally{x.close()}
+ })
+ it('يفك اللقطة المشفرة للتحقق دون فقد التاريخ أو تعديل القاعدة عند فشل المفتاح والتراجع',async()=>{
+  const x=await fixture();try{
+   const prior=x.database.getSnapshot('shopsys-data'),historical=JSON.parse(prior.payloadJson!)
+   historical.state.unknownHistorical={amountMinor:123456789,branchId:null,nested:['قديم',null,{reversed:false}]}
+   x.database.raw.prepare("UPDATE snapshots SET payload_json=? WHERE store_name='shopsys-data'").run(JSON.stringify(historical))
+   await x.database.migrateUnifiedSnapshots()
+   const key=randomBytes(32),iv=randomBytes(12),cipher=createCipheriv('aes-256-gcm',key,iv)
+   const ciphertext=Buffer.concat([cipher.update(JSON.stringify(historical),'utf8'),cipher.final(),cipher.getAuthTag()])
+   const encrypted=`enc:v1:${iv.toString('base64url')}:${ciphertext.toString('base64url')}`
+   // محاكاة لقطة مشفرة متوافقة مع الإسقاط الموجود، في قاعدة اختبار مؤقتة فقط.
+   x.database.raw.transaction(()=>{x.database.raw.prepare("UPDATE snapshots SET payload_json=? WHERE store_name='shopsys-data'").run(encrypted);x.database.raw.exec('UPDATE domain_migration_info SET stale=0')})()
+   const original=x.database.getSnapshotPair()
+   const result=x.database.getVerifiedUnifiedSnapshotPair(key)
+   expect(JSON.parse(result[1].payloadJson!)).toEqual(historical)
+   expect(result[1].revision).toBe(original[1].revision)
+   expect(()=>x.database.getVerifiedUnifiedSnapshotPair()).toThrow(/مفتاح الجهاز الأصلي غير متاح/)
+   expect(()=>x.database.getVerifiedUnifiedSnapshotPair(randomBytes(32))).toThrow(/المفتاح غير مطابق أو البيانات تالفة/)
+   expect(()=>x.database.raw.transaction(()=>{x.database.getVerifiedUnifiedSnapshotPair(key);throw new Error('rollback-check')})()).toThrow('rollback-check')
+   expect(x.database.getSnapshotPair()).toEqual(original)
+   const damaged=`enc:v1:${iv.toString('base64url')}:${Buffer.alloc(ciphertext.length).toString('base64url')}`
+   x.database.raw.transaction(()=>{x.database.raw.prepare("UPDATE snapshots SET payload_json=? WHERE store_name='shopsys-data'").run(damaged);x.database.raw.exec('UPDATE domain_migration_info SET stale=0')})()
+   expect(()=>x.database.getVerifiedUnifiedSnapshotPair(key)).toThrow(/المفتاح غير مطابق أو البيانات تالفة/)
+   expect(x.database.getSnapshot('shopsys-data').payloadJson).toBe(damaged)
+  }finally{x.close()}
+ })
+ it('يرفض إسقاطاً فاسداً حتى عندما تظل مراجعات اللقطات مطابقة',async()=>{
+  const x=await fixture();try{
+   await x.database.migrateUnifiedSnapshots()
+   x.database.raw.exec("UPDATE domain_state_tree_nodes SET text_utf16=x'6100' WHERE id=(SELECT id FROM domain_state_tree_nodes WHERE kind='string' LIMIT 1)")
+   expect(()=>x.database.getVerifiedUnifiedSnapshotPair()).toThrow()
+  }finally{x.close()}
+ })
+ it('يكتب لقطة وإسقاطها في معاملة واحدة ويقرأ المراجعة الجديدة من الجداول',async()=>{
+  const x=await fixture();try{
+   await x.database.migrateUnifiedSnapshots()
+   const before=x.database.getSnapshot('shopsys-app'),payload=JSON.parse(before.payloadJson!);payload.state.theme=payload.state.theme==='dark'?'light':'dark'
+   const result=x.database.saveSnapshotWithUnifiedDomain({storeName:'shopsys-app',expectedRevision:before.revision,payloadJson:JSON.stringify(payload)})
+   expect(result.revision).toBe(before.revision+1)
+   const fromTables=x.database.getVerifiedUnifiedSnapshotPair()[0]
+   expect(fromTables.revision).toBe(result.revision);expect(JSON.parse(fromTables.payloadJson!)).toEqual(payload)
+   expect(x.database.raw.prepare('SELECT stale FROM domain_migration_info').get()).toEqual({stale:0})
+  }finally{x.close()}
+ })
+ it('يحفظ الحقول التاريخية المتداخلة ويمنع إعادة محاولة متعارضة',async()=>{
+  const x=await fixture();try{
+   await x.database.migrateUnifiedSnapshots()
+   const before=x.database.getSnapshot('shopsys-data'),payload=JSON.parse(before.payloadJson!);payload.state.unknownHistorical={nested:[null,{amountMinor:123456789,branchId:null},'قديم']}
+   const input={storeName:'shopsys-data',expectedRevision:before.revision,payloadJson:JSON.stringify(payload),idempotencyKey:'history-write-01'}
+   expect(x.database.saveSnapshotWithUnifiedDomain(input).revision).toBe(before.revision+1)
+   expect(x.database.saveSnapshotWithUnifiedDomain(input).replayed).toBe(true)
+   expect(JSON.parse(x.database.getVerifiedUnifiedSnapshotPair()[1].payloadJson!).state.unknownHistorical).toEqual(payload.state.unknownHistorical)
+   expect(()=>x.database.saveSnapshotWithUnifiedDomain({...input,payloadJson:JSON.stringify({...payload,version:99})})).toThrow()
+   expect(x.database.getVerifiedUnifiedSnapshotPair()[1].revision).toBe(before.revision+1)
+  }finally{x.close()}
+ })
+ it('يرفض إسقاطاً متقادماً قبل قبول كتابة جديدة',async()=>{
+  const x=await fixture();try{
+   await x.database.migrateUnifiedSnapshots()
+   const original=x.database.getSnapshot('shopsys-app')
+   x.database.raw.prepare("UPDATE snapshots SET revision=revision+1 WHERE store_name='shopsys-data'").run()
+   expect(()=>x.database.saveSnapshotWithUnifiedDomain({storeName:'shopsys-app',expectedRevision:original.revision,payloadJson:original.payloadJson!})).toThrow(/متقادم/)
+   expect(x.database.getSnapshot('shopsys-app')).toEqual(original)
+  }finally{x.close()}
+ })
+ it('يرجع اللقطة والإسقاط عند تعذر تمثيل كتابة جديدة',async()=>{
+  const x=await fixture();try{
+   await x.database.migrateUnifiedSnapshots()
+   const before=x.database.getSnapshot('shopsys-app'),payload=JSON.parse(before.payloadJson!);payload.state.einvoice.enabled='invalid'
+   expect(()=>x.database.saveSnapshotWithUnifiedDomain({storeName:'shopsys-app',expectedRevision:before.revision,payloadJson:JSON.stringify(payload)})).toThrow()
+   expect(x.database.getSnapshot('shopsys-app')).toEqual(before)
+   expect(x.database.getVerifiedUnifiedSnapshotPair()[0].revision).toBe(before.revision)
+  }finally{x.close()}
+ })
+ it('يحدّث صفوف الشجرة المتغيرة فقط عند تعديل حقل واحد',async()=>{
+  const x=await fixture();try{
+   await x.database.migrateUnifiedSnapshots()
+   x.database.raw.exec("CREATE TEMP TABLE changed_nodes(n INTEGER); CREATE TEMP TRIGGER track_deleted_nodes AFTER DELETE ON main.domain_state_tree_nodes BEGIN INSERT INTO changed_nodes VALUES(1); END")
+   const total=(x.database.raw.prepare('SELECT COUNT(*) n FROM domain_state_tree_nodes').get() as {n:number}).n
+   const previous=x.database.getSnapshot('shopsys-app'),payload=JSON.parse(previous.payloadJson!);payload.state.theme=payload.state.theme==='dark'?'light':'dark'
+   x.database.saveSnapshotWithUnifiedDomain({storeName:'shopsys-app',expectedRevision:previous.revision,payloadJson:JSON.stringify(payload)})
+   const changed=(x.database.raw.prepare('SELECT COUNT(*) n FROM changed_nodes').get() as {n:number}).n
+   expect(changed).toBeGreaterThan(0);expect(changed).toBeLessThan(total/2)
+   expect(JSON.parse(x.database.getVerifiedUnifiedSnapshotPair()[0].payloadJson!)).toEqual(payload)
+  }finally{x.close()}
+ })
+ it('يتجاوز إعادة بناء الإسقاط عند حفظ محتوى مماثل ويحفظ المراجعة الجديدة',async()=>{
+  const x=await fixture();try{
+   await x.database.migrateUnifiedSnapshots()
+   // القارئ يعيد JSON القياسي للجذر نفسه، وهو الإدخال الذي يتيح المسار السريع.
+   const before=x.database.getVerifiedUnifiedSnapshotPair()[0]
+   x.database.raw.exec("CREATE TEMP TRIGGER reject_domain_delete BEFORE DELETE ON main.domain_state_tree_nodes BEGIN SELECT RAISE(ABORT,'unnecessary-rebuild'); END; CREATE TEMP TRIGGER reject_domain_insert BEFORE INSERT ON main.domain_state_tree_nodes BEGIN SELECT RAISE(ABORT,'unnecessary-rebuild'); END")
+   const result=x.database.saveSnapshotWithUnifiedDomain({storeName:'shopsys-app',expectedRevision:before.revision,payloadJson:before.payloadJson!})
+   expect(result.revision).toBe(before.revision+1)
+   const after=x.database.getVerifiedUnifiedSnapshotPair()[0]
+   expect(after.revision).toBe(result.revision);expect(JSON.parse(after.payloadJson!)).toEqual(JSON.parse(before.payloadJson!))
+  }finally{x.close()}
+ })
+ it('يتراجع عن اللقطة والصفوف عند إخفاق في منتصف التحديث',async()=>{
+  const x=await fixture();try{
+   await x.database.migrateUnifiedSnapshots()
+   const prior=x.database.getSnapshotPair(),payload=JSON.parse(prior[0].payloadJson!);payload.state.theme=payload.state.theme==='dark'?'light':'dark'
+   x.database.raw.exec("CREATE TEMP TRIGGER fail_domain_update BEFORE INSERT ON main.domain_state_tree_nodes BEGIN SELECT RAISE(ABORT,'injected-failure'); END")
+   expect(()=>x.database.saveSnapshotWithUnifiedDomain({storeName:'shopsys-app',expectedRevision:prior[0].revision,payloadJson:JSON.stringify(payload)})).toThrow(/injected-failure/)
+   x.database.raw.exec('DROP TRIGGER temp.fail_domain_update')
+   expect(x.database.getSnapshotPair()).toEqual(prior)
+   expect(x.database.getVerifiedUnifiedSnapshotPair().map(s=>s.revision)).toEqual(prior.map(s=>s.revision))
+  }finally{x.close()}
+ })
+ it('يحفظ اللقطتين كدفعة واحدة ويتراجع إن فشل تمثيل إحداهما',async()=>{
+  const x=await fixture();try{
+   await x.database.migrateUnifiedSnapshots()
+   const before=x.database.getSnapshotPair(),app=JSON.parse(before[0].payloadJson!),data=JSON.parse(before[1].payloadJson!)
+   app.state.theme=app.state.theme==='dark'?'light':'dark';data.state.legacyBatch={values:[null,100]}
+   const request={idempotencyKey:'batch-test-001',snapshots:[{storeName:'shopsys-app',expectedRevision:before[0].revision,payloadJson:JSON.stringify(app)},{storeName:'shopsys-data',expectedRevision:before[1].revision,payloadJson:JSON.stringify(data)}]}
+   const result=x.database.saveSnapshotPairWithUnifiedDomain(request)
+   expect(result.replayed).toBe(false);expect(x.database.saveSnapshotPairWithUnifiedDomain(request).replayed).toBe(true)
+   const after=x.database.getVerifiedUnifiedSnapshotPair();expect(JSON.parse(after[0].payloadJson!)).toEqual(app);expect(JSON.parse(after[1].payloadJson!)).toEqual(data)
+   const invalid=structuredClone(app);invalid.state.einvoice.enabled='invalid'
+   const bad={idempotencyKey:'batch-test-002',snapshots:[{storeName:'shopsys-app',expectedRevision:after[0].revision,payloadJson:JSON.stringify(invalid)},{storeName:'shopsys-data',expectedRevision:after[1].revision,payloadJson:JSON.stringify(data)}]}
+   expect(()=>x.database.saveSnapshotPairWithUnifiedDomain(bad)).toThrow()
+   expect(x.database.getVerifiedUnifiedSnapshotPair()).toEqual(after)
+  }finally{x.close()}
+ })
+ it('يرفض كتابة نافذة ثانية بمراجعة قديمة دون إسقاط التحديث الأول',async()=>{
+  const x=await fixture();let other:ShopsysDatabase|undefined
+  try{
+   await x.database.migrateUnifiedSnapshots();other=await ShopsysDatabase.open(join(x.dir,'source.db'),{backupsDir:join(x.dir,'backups'),deviceId:'test-2'})
+   const prior=x.database.getSnapshot('shopsys-app'),first=JSON.parse(prior.payloadJson!),second=JSON.parse(prior.payloadJson!)
+   first.state.theme=first.state.theme==='dark'?'light':'dark';second.state.theme='system'
+   x.database.saveSnapshotWithUnifiedDomain({storeName:'shopsys-app',expectedRevision:prior.revision,payloadJson:JSON.stringify(first)})
+   expect(()=>other!.saveSnapshotWithUnifiedDomain({storeName:'shopsys-app',expectedRevision:prior.revision,payloadJson:JSON.stringify(second)})).toThrow(/تعارض كتابة/)
+   expect(JSON.parse(other.getVerifiedUnifiedSnapshotPair()[0].payloadJson!)).toEqual(first)
+  }finally{other?.close();x.close()}
+ })
+ it('يحذف لقطة مع حفظ تاريخها، ويحدّث المتجر الآخر ثم يستعيدها',async()=>{
+  const x=await fixture();try{
+   await x.database.migrateUnifiedSnapshots()
+   const before=x.database.getSnapshotPair(),oldData=JSON.parse(before[1].payloadJson!)
+   const deleted=x.database.deleteSnapshotWithUnifiedDomain({storeName:'shopsys-data',expectedRevision:before[1].revision})
+   expect(x.database.getVerifiedUnifiedSnapshotPair()[1]).toMatchObject({revision:deleted.revision,payloadJson:null})
+   const app=JSON.parse(before[0].payloadJson!);app.state.theme=app.state.theme==='dark'?'light':'dark'
+   x.database.saveSnapshotWithUnifiedDomain({storeName:'shopsys-app',expectedRevision:before[0].revision,payloadJson:JSON.stringify(app)})
+   expect(x.database.getVerifiedUnifiedSnapshotPair()[1].payloadJson).toBeNull()
+   const restored=x.database.saveSnapshotWithUnifiedDomain({storeName:'shopsys-data',expectedRevision:deleted.revision,payloadJson:before[1].payloadJson!})
+   expect(restored.revision).toBe(deleted.revision+1)
+   expect(JSON.parse(x.database.getVerifiedUnifiedSnapshotPair()[1].payloadJson!)).toEqual(oldData)
+  }finally{x.close()}
+ })
+ it('يرفض حذفاً متعارضاً ويتراجع إن فشل إثبات علامة الحذف',async()=>{
+  const x=await fixture();try{
+   await x.database.migrateUnifiedSnapshots()
+   const before=x.database.getSnapshotPair()
+   expect(()=>x.database.deleteSnapshotWithUnifiedDomain({storeName:'shopsys-app',expectedRevision:0})).toThrow(/تعارض/)
+   x.database.raw.exec("CREATE TABLE domain_snapshot_tombstones(store_name TEXT PRIMARY KEY,revision INTEGER NOT NULL) STRICT; CREATE TEMP TRIGGER fail_tombstone BEFORE INSERT ON main.domain_snapshot_tombstones BEGIN SELECT RAISE(ABORT,'delete-failure'); END")
+   expect(()=>x.database.deleteSnapshotWithUnifiedDomain({storeName:'shopsys-app',expectedRevision:before[0].revision})).toThrow(/delete-failure/)
+   expect(x.database.getSnapshotPair()).toEqual(before);expect(x.database.getVerifiedUnifiedSnapshotPair()[0].revision).toBe(before[0].revision)
+  }finally{x.close()}
+ })
+ it('يفشل على لقطة معطوبة ولا يترك جدول مجال أو يغير اللقطة',async()=>{
+  const x=await fixture();try{
+   x.database.raw.prepare("UPDATE snapshots SET payload_json=? WHERE store_name='shopsys-data'").run('{bad')
+   const before=x.database.getSnapshotPair()
+   await expect(x.database.migrateUnifiedSnapshots()).rejects.toThrow()
+   expect(x.database.getSnapshotPair()).toEqual(before)
+   expect(x.database.raw.prepare("SELECT name FROM sqlite_master WHERE name GLOB 'domain_*'").all()).toEqual([])
+  }finally{x.close()}
+ })
+})

@@ -22,6 +22,9 @@ import { createHash, randomUUID } from 'node:crypto'
 import { COLLECTION_TABLE_SQL, DOC_NUMBER_FIELDS, MIGRATIONS, SCHEMA_VERSION } from './schema.ts'
 import { SnowflakeGenerator } from './snowflake.ts'
 import { projectJournalEntryLines, assertJournalLineProjectionCurrent } from './journalLinesProjection.ts'
+import { materializeUnifiedDomain } from './unifiedDomainMigration.ts'
+import { readVerifiedUnifiedSnapshots, readVerifiedUnifiedState, type VerifiedDomainSnapshot } from './unifiedDomainReader.ts'
+import { refreshUnifiedDomain } from './unifiedDomainRefresh.ts'
 
 /* ── عقد الجسر (مطابق لـ src/data/desktopBridge.ts — المصدر: المُصيّر) ── */
 export interface SnapshotDto {
@@ -173,6 +176,68 @@ export class ShopsysDatabase {
       db.close()
       throw error
     }
+  }
+
+  /** يبني إسقاطاً موحداً مع نسخة قبلية؛ تبقى اللقطات مصدر التشغيل حتى تغيير مسارات القراءة والكتابة. */
+  async migrateUnifiedSnapshots(key?:Buffer): Promise<{backupPath:string;tables:number;rows:number}> {
+    const migrated=await withVerifiedMigrationReservation(this.db,this.backupsDir,100,()=>{
+      const result=materializeUnifiedDomain(this.db,key)
+      // افحص الإسقاط الملفي لا نسخة الذاكرة فقط، داخل المعاملة قبل اعتمادها.
+      this.getVerifiedUnifiedSnapshotPair(key)
+      if(this.db.pragma('integrity_check',{simple:true})!=='ok')throw new Error('فشل فحص سلامة قاعدة المجال — أُلغي الترحيل')
+      return result
+    })
+    return {backupPath:migrated.backupPath,...migrated.result}
+  }
+
+  /** قراءة تجريبية متحققة للمراجعة فقط؛ ليست مسار ترطيب التطبيق بعد. */
+  getVerifiedUnifiedSnapshotPair(key?:Buffer): readonly [VerifiedDomainSnapshot,VerifiedDomainSnapshot] {
+    return readVerifiedUnifiedSnapshots(this.db,key)
+  }
+
+  /** تجربة حصرية للكتابة الموحدة؛ لا تحل محل الحفظ المستخدم في التطبيق بعد. */
+  saveSnapshotWithUnifiedDomain(input:SaveSnapshotInput,key?:Buffer): {revision:number;updatedAt:string;replayed?:boolean} {
+    if(input.storeName!=='shopsys-data' && input.storeName!=='shopsys-app')throw new Error('مخزن غير مدعوم في تحديث المجال')
+    return this.db.transaction(()=>{
+      const verified=readVerifiedUnifiedState(this.db,key)
+      const result=this.saveSnapshot(input)
+      if(!result.replayed){
+        if(this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='domain_snapshot_tombstones'").get())this.db.prepare('DELETE FROM domain_snapshot_tombstones WHERE store_name=?').run(input.storeName)
+        refreshUnifiedDomain(this.db,verified.roots,key)
+      }
+      this.getVerifiedUnifiedSnapshotPair(key)
+      return result
+    }).immediate()
+  }
+
+  /** نسخة ذرية تجريبية للقطتين، تعيد تحديث صفوف المجال مرة واحدة. */
+  saveSnapshotPairWithUnifiedDomain(input: { idempotencyKey:string; snapshots:readonly SaveSnapshotInput[] },key?:Buffer): { results:{storeName:string;revision:number;updatedAt:string}[];replayed:boolean } {
+    return this.db.transaction(()=>{
+      const verified=readVerifiedUnifiedState(this.db,key)
+      const result=this.saveSnapshotPair(input)
+      if(!result.replayed){
+        if(this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='domain_snapshot_tombstones'").get())this.db.exec('DELETE FROM domain_snapshot_tombstones')
+        refreshUnifiedDomain(this.db,verified.roots,key)
+      }
+      this.getVerifiedUnifiedSnapshotPair(key)
+      return result
+    }).immediate()
+  }
+
+  /** يحجب اللقطة المحذوفة ويحفظ محتواها التاريخي في شجرة المجال. */
+  deleteSnapshotWithUnifiedDomain(input:{storeName:string;expectedRevision:number},key?:Buffer):{revision:number;updatedAt:string} {
+    if(input.storeName!=='shopsys-data' && input.storeName!=='shopsys-app')throw new Error('مخزن غير مدعوم في حذف المجال')
+    return this.db.transaction(()=>{
+      this.getVerifiedUnifiedSnapshotPair(key)
+      const result=this.deleteSnapshot(input)
+      this.db.exec("CREATE TABLE IF NOT EXISTS domain_snapshot_tombstones (store_name TEXT PRIMARY KEY CHECK(store_name IN ('shopsys-app','shopsys-data')), revision INTEGER NOT NULL) STRICT")
+      this.db.prepare('INSERT INTO domain_snapshot_tombstones(store_name,revision) VALUES(?,?) ON CONFLICT(store_name) DO UPDATE SET revision=excluded.revision').run(input.storeName,result.revision)
+      const column=input.storeName==='shopsys-app'?'app_revision':'data_revision'
+      const changed=this.db.prepare(`UPDATE domain_migration_info SET ${column}=?,stale=0 WHERE id=1`).run(result.revision)
+      if(changed.changes!==1)throw new Error('دليل مراجعة المجال مفقود')
+      this.getVerifiedUnifiedSnapshotPair(key)
+      return result
+    }).immediate()
   }
 
   /* ── meta ── */
@@ -578,6 +643,14 @@ export function assertCompatibleSchema(db: Database.Database, migrations: readon
   const knownIds = new Set(ids), maxVersion = ids[ids.length - 1]
   const hasMigrations = tableExists('migrations'), hasMeta = tableExists('meta')
   if (!hasMigrations && (hasMeta || tableExists('snapshots'))) throw new Error('سجل ترحيلات القاعدة مفقود — لم تُعدّل البيانات؛ راجع النسخة الأصلية')
+  // غياب جداولنا لا يثبت أن الملف جديد: قد تكون قاعدة برنامج آخر أو نسخة
+  // متضررة. نفشل قبل تغيير journal_mode أو تشغيل مخططنا بلا نسخة قبلية.
+  if (!hasMigrations) {
+    const objects = db.prepare("SELECT 1 FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*' LIMIT 1").get()
+    const applicationId = db.pragma('application_id', { simple: true })
+    const userVersion = db.pragma('user_version', { simple: true })
+    if (objects || applicationId !== 0 || userVersion !== 0) throw new Error('ملف قاعدة البيانات يحتوي مخططاً أو هوية غير معروفة بلا سجل ترحيل — لم تُعدّل البيانات؛ راجع الملف الأصلي')
+  }
   let applied = new Set<number>()
   if (hasMigrations) {
     const rows = db.prepare('SELECT id FROM migrations').all() as { id: number }[]
@@ -597,8 +670,49 @@ export function assertCompatibleSchema(db: Database.Database, migrations: readon
   }
 }
 
-/** نسخة مستقلة قبل الترحيل، تُنشر فقط بعد فحص سلامتها ومطابقة أدلة اللقطات. */
-async function verifiedMigrationBackup(db: Database.Database, backupsDir: string, migrationId: number): Promise<void> {
+/**
+ * مقارنة منطقية لكل جداول SQLite والمخطط، لا تعتمد على رقم الصف الفيزيائي
+ * أو ترتيب النسخ. لا تُطبع القيم أو البصمات؛ فشل قراءة أي جدول يوقف الترحيل.
+ * الترتيب يميّز نوع SQLite ويستعمل BINARY حتى لا تتغير النتيجة بسبب collation.
+ */
+function migrationBackupDigest(db: Database.Database): string {
+  const hash = createHash('sha256')
+  const add = (type: string, bytes: Buffer): void => {
+    hash.update(type).update(String(bytes.length)).update(':').update(bytes)
+  }
+  const addValue = (value: unknown): void => {
+    if (value === null) { add('n', Buffer.alloc(0)); return }
+    if (typeof value === 'bigint') { add('i', Buffer.from(value.toString())); return }
+    if (typeof value === 'number') { add('r', Buffer.from(String(value))); return }
+    if (typeof value === 'string') { add('s', Buffer.from(value, 'utf8')); return }
+    if (Buffer.isBuffer(value)) { add('b', value); return }
+    throw new Error('نوع قيمة غير مدعوم عند فحص نسخة ما قبل الترحيل')
+  }
+  const objects = db.prepare("SELECT type, name, tbl_name, sql FROM sqlite_schema ORDER BY type COLLATE BINARY, name COLLATE BINARY").raw(true).all() as unknown[][]
+  for (const row of objects) { add('o', Buffer.from('schema')); for (const value of row) addValue(value) }
+  const tables = db.prepare("SELECT name FROM sqlite_schema WHERE type='table' ORDER BY name COLLATE BINARY").all() as { name: string }[]
+  const quote = (name: string) => `"${name.replace(/"/g, '""')}"`
+  for (const { name } of tables) {
+    add('t', Buffer.from(name, 'utf8'))
+    // table_xinfo يشمل الأعمدة المولدة (2/3) ويستبعد الأعمدة الافتراضية
+    // المخفية (1) التي لا تُرجعها SELECT *. ننقل TEXT كبايتات لا كسلسلة JS:
+    // فك UTF-8 غير الصالح قد يستبدل بايتات مختلفة بالمحرف نفسه ويخفي الفرق.
+    const columns = (db.pragma(`table_xinfo(${quote(name)})`) as { name: string; hidden: number }[]).filter(column => column.hidden !== 1)
+    if (!columns.length) throw new Error('تعذر فحص أعمدة أحد جداول النسخة قبل الترحيل')
+    const valueSql = (column: string) => `CASE WHEN typeof(${quote(column)}) = 'text' THEN CAST(${quote(column)} AS BLOB) ELSE ${quote(column)} END`
+    const select = columns.flatMap(({ name: column }) => [`typeof(${quote(column)})`, valueSql(column)]).join(', ')
+    const order = columns.flatMap(({ name: column }) => [`typeof(${quote(column)})`, `${valueSql(column)} COLLATE BINARY`]).join(', ')
+    const rows = db.prepare(`SELECT ${select} FROM ${quote(name)} ORDER BY ${order}`).safeIntegers(true).raw(true).iterate() as Iterable<unknown[]>
+    for (const row of rows) { add('w', Buffer.from(String(row.length))); for (const value of row) addValue(value) }
+  }
+  return hash.digest('hex')
+}
+
+/** نسخة مستقلة قبل الترحيل، تُنشر فقط بعد فحص سلامتها ومطابقة كل الجداول.
+ * المسار المُعاد خاص بالنسخة فقط؛ لا يضمن تجميد الكتّاب بعد إتمام النسخ.
+ */
+export async function verifiedMigrationBackup(db: Database.Database, backupsDir: string, migrationId: number): Promise<string> {
+  if (!Number.isSafeInteger(migrationId) || migrationId < 1) throw new Error('معرّف نسخة الترحيل غير صالح')
   mkdirSync(backupsDir, { recursive: true })
   const base = `pre-migration-${migrationId}-${stamp()}-${randomUUID()}`
   const temporary = join(backupsDir, `${base}.tmp`), destination = join(backupsDir, `${base}.db`)
@@ -607,23 +721,46 @@ async function verifiedMigrationBackup(db: Database.Database, backupsDir: string
   try {
     await db.backup(temporary)
     const backup = new Database(temporary, { fileMustExist: true })
+    let matches = false
     try {
       const checkpoint = backup.pragma('wal_checkpoint(TRUNCATE)') as { busy: number }[]
       if (checkpoint.some(row => row.busy !== 0) || backup.pragma('journal_mode = DELETE', { simple: true }) !== 'delete') throw new Error('تعذّر تثبيت نسخة ما قبل الترحيل كملف مستقل')
       if (backup.pragma('integrity_check', { simple: true }) !== 'ok') throw new Error('فحص سلامة نسخة ما قبل الترحيل فشل')
-      const evidence = (connection: Database.Database): string => {
-        const migrations = connection.prepare('SELECT id, name, at FROM migrations ORDER BY id').all()
-        const hasSnapshots = Boolean(connection.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='snapshots'").get())
-        const snapshots = hasSnapshots ? (connection.prepare('SELECT store_name, revision, payload_json FROM snapshots ORDER BY store_name').all() as { store_name: string; revision: number; payload_json: string | null }[]).map(row => ({ name: row.store_name, revision: row.revision, payloadHash: row.payload_json === null ? null : createHash('sha256').update(row.payload_json).digest('hex') })) : null
-        return JSON.stringify({ migrations, snapshots })
-      }
-      if (evidence(db) !== evidence(backup)) throw new Error('أدلة نسخة ما قبل الترحيل لا تطابق القاعدة — لم يبدأ الترحيل')
+      matches = migrationBackupDigest(db) === migrationBackupDigest(backup)
     } finally { backup.close() }
+    if (!matches) {
+      // قد تكون النسخة سليمة وتمثل نقطة زمنية سابقة؛ احتفظ بها للمراجعة ولا
+      // تعرضها كنسخة صالحة للاستعادة التلقائية. تحتوي بيانات محلية حساسة.
+      const review = join(backupsDir, `${base}.review`)
+      linkSync(temporary, review)
+      throw new Error(`تغيرت القاعدة أثناء النسخ أو نسخة ما قبل الترحيل لا تطابق محتواها — لم يبدأ الترحيل. حُفظت نسخة حساسة للمراجعة في ${review}`)
+    }
     // نفس القرص ونشر حصري: لا تظهر نسخة جزئية باسم db ولا نكتب فوق نسخة أخرى.
     linkSync(temporary, destination)
+    return destination
   } finally {
     for (const suffix of ['', '-wal', '-shm']) { try { unlinkSync(temporary + suffix) } catch { /* ملفات النسخة المؤقتة فقط */ } }
   }
+}
+
+/** تحضير آلية كتابة ذرية بعد نسخة موثقة؛ لا توقف نوافذ Zustand أو تصرّف طوابيرها.
+ * على المستدعي تنسيق كل الكتّاب قبل استخدامها؛ لا تُعد أداة ترحيل قائمة بذاتها.
+ * يمنع BEGIN IMMEDIATE كاتب SQLite آخر حتى نهاية callback ويرفض المصدر المتغير بعد النسخة.
+ */
+export async function withVerifiedMigrationReservation<T>(db: Database.Database, backupsDir: string, migrationId: number, work: () => T): Promise<{ backupPath: string; result: T }> {
+  if (db.inTransaction || db.readonly || db.name === ':memory:') throw new Error('حجز الترحيل يتطلب قاعدة ملف مفتوحة للكتابة خارج معاملة')
+  const backupPath = await verifiedMigrationBackup(db, backupsDir, migrationId)
+  const backup = new Database(backupPath, { readonly: true, fileMustExist: true })
+  try {
+    const digest = migrationBackupDigest(backup)
+    const result = db.transaction(() => {
+      if (migrationBackupDigest(db) !== digest) throw new Error('تغيرت القاعدة بعد النسخ وقبل الحجز؛ أُلغي الترحيل')
+      const value = work()
+      if (value !== null && (typeof value === 'object' || typeof value === 'function') && typeof (value as { then?: unknown }).then === 'function') throw new Error('عملية الترحيل يجب أن تكون متزامنة داخل المعاملة')
+      return value
+    }).immediate()
+    return { backupPath, result }
+  } finally { backup.close() }
 }
 
 export async function applyMigrationsTo(db: Database.Database, backupsDir: string, migrations: readonly { id: number; name: string; sql: string; apply?: (db: Database.Database) => void }[] = MIGRATIONS): Promise<void> {

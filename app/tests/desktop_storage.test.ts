@@ -38,6 +38,56 @@ function fakeDatabase() {
 }
 
 describe('جسر تخزين Zustand إلى SQLite', () => {
+  it('يحفظ لقطة الاستعادة بالمراجعة المحضرة عندما لا يوجد تعارض', async () => {
+    const { database, rows } = fakeDatabase()
+    const storage = new DesktopStateStorage(database, null)
+    await storage.setItem('restore-success-test', '{"state":{"a":1}}')
+    const revision = await storage.prepareRestoreRevision('restore-success-test')
+    await storage.setRestoreItem('restore-success-test', '{"state":{"a":2}}', revision)
+    expect(rows.get('restore-success-test')).toMatchObject({ revision: 2, payloadJson: '{"state":{"a":2}}' })
+  })
+
+  it('يرفض الاستعادة عند كتابة متزامنة دون دمج حتى مع تطابق الحمولة القديمة', async () => {
+    const { database, rows, calls } = fakeDatabase()
+    const restore = new DesktopStateStorage(database, null), other = new DesktopStateStorage(database, null)
+    await restore.setItem('restore-test', '{"state":{"a":1}}')
+    const revision = await restore.prepareRestoreRevision('restore-test')
+    await other.setItem('restore-test', '{"state":{"a":1,"b":2}}')
+    const count = calls.length
+    await expect(restore.setRestoreItem('restore-test', '{"state":{"a":1}}', revision)).rejects.toThrow('تعارض إصدار')
+    expect(calls).toHaveLength(count)
+    expect(rows.get('restore-test')?.payloadJson).toBe('{"state":{"a":1,"b":2}}')
+  })
+
+  it('يرفض الاستعادة إذا تغيرت المراجعة المخزنة بعد التحضير', async () => {
+    const { database, rows } = fakeDatabase()
+    const restore = new DesktopStateStorage(database, null), other = new DesktopStateStorage(database, null)
+    const revision = await restore.prepareRestoreRevision('restore-refresh-test')
+    await other.setItem('restore-refresh-test', '{"state":{"a":2}}')
+    await restore.refresh('restore-refresh-test')
+    await expect(restore.setRestoreItem('restore-refresh-test', '{"state":{"a":3}}', revision)).rejects.toThrow('تغير إصدار المخزن')
+    expect(rows.get('restore-refresh-test')?.payloadJson).toBe('{"state":{"a":2}}')
+  })
+
+  it('لا يؤجل رفض الجلسة أو يعتبره نجاحاً في الاستعادة', async () => {
+    const { database } = fakeDatabase()
+    const storage = new DesktopStateStorage(database, null)
+    const revision = await storage.prepareRestoreRevision('restore-auth-test')
+    const save = vi.spyOn(database, 'saveSnapshot').mockRejectedValue(new Error('يلزم تسجيل الدخول قبل تنفيذ هذه العملية'))
+    await expect(storage.setRestoreItem('restore-auth-test', '{"state":{}}', revision)).rejects.toThrow('يلزم تسجيل الدخول')
+    save.mockClear()
+    await storage.flushDeferredWrites()
+    expect(save).not.toHaveBeenCalled()
+  })
+
+  it('لا يبدأ الاستعادة إذا كانت كتابة قد تأجلت قبل دخول المستخدم', async () => {
+    const { database } = fakeDatabase()
+    const storage = new DesktopStateStorage(database, null)
+    vi.spyOn(database, 'saveSnapshot').mockRejectedValue(new Error('يلزم تسجيل الدخول قبل تنفيذ هذه العملية'))
+    await storage.setItem('restore-deferred-test', '{"state":{}}')
+    await expect(storage.prepareRestoreRevision('restore-deferred-test')).rejects.toThrow('كتابة مؤجلة')
+  })
+
   it('ينشئ مفتاح منع تكرار ثابتاً يتغير مع الإصدار أو المحتوى', async () => {
     const first = await snapshotIdempotencyKey('shopsys-data', 0, '{"a":1}')
     expect(first).toBe(await snapshotIdempotencyKey('shopsys-data', 0, '{"a":1}'))
@@ -281,6 +331,66 @@ describe('التحديث اللحظي في النوافذ المستقلة', () 
       await vi.waitFor(() => expect(notified).toContain('shopsys-data'))
       expect(await satellite.getItem('shopsys-data')).toBe('{"state":{"kpi":42}}')
     }
+  })
+
+  it('يرفض تحضير الاستعادة حتى ينتهي تطبيق لقطة النافذة الأخرى', async () => {
+    const { database } = fakeDatabase()
+    const storage = new DesktopStateStorage(database, null), other = new DesktopStateStorage(database, null)
+    let finish!: () => void
+    let started = false
+    const applying = new Promise<void>(resolve => { finish = resolve })
+    registerExternalSnapshotApplier(name => { if (name === 'apply-pending-test') { started = true; return applying } })
+    await storage.getItem('apply-pending-test')
+    await other.setItem('apply-pending-test', '{"state":{"value":1}}')
+    storage.handleExternalChange('apply-pending-test')
+    await vi.waitFor(() => expect(started).toBe(true))
+    await expect(storage.prepareRestoreRevision('apply-pending-test')).rejects.toThrow('لم يكتمل تطبيق تحديث')
+    finish()
+    await vi.waitFor(async () => expect(await storage.prepareRestoreRevision('apply-pending-test')).toBe(1))
+  })
+
+  it('يرفض تحضير الاستعادة بعد فشل مطبّق التحديث الخارجي', async () => {
+    const { database } = fakeDatabase()
+    const storage = new DesktopStateStorage(database, null), other = new DesktopStateStorage(database, null)
+    let started = false
+    registerExternalSnapshotApplier(name => { if (name === 'apply-failed-test') { started = true; return Promise.reject(new Error('apply failed')) } })
+    await storage.getItem('apply-failed-test')
+    await other.setItem('apply-failed-test', '{"state":{"value":1}}')
+    storage.handleExternalChange('apply-failed-test')
+    await vi.waitFor(() => expect(started).toBe(true))
+    await expect(storage.prepareRestoreRevision('apply-failed-test')).rejects.toThrow('تعذّر تطبيقه')
+  })
+
+  it('فشل قراءة التحديث الخارجي يمنع الاستعادة حتى لو نجحت قراءة لاحقة', async () => {
+    const { database } = fakeDatabase()
+    const storage = new DesktopStateStorage(database, null), other = new DesktopStateStorage(database, null)
+    await storage.getItem('apply-read-failed-test')
+    await other.setItem('apply-read-failed-test', '{"state":{"value":1}}')
+    const originalRead = database.getSnapshot
+    database.getSnapshot = vi.fn().mockRejectedValue(new Error('read failed'))
+    storage.handleExternalChange('apply-read-failed-test')
+    await storage.drain('apply-read-failed-test')
+    database.getSnapshot = originalRead
+    await expect(storage.getItem('apply-read-failed-test')).resolves.toContain('value')
+    await expect(storage.prepareRestoreRevision('apply-read-failed-test')).rejects.toThrow('تعذّر تطبيقه')
+  })
+
+  it('ينتظر اكتمال كل الإشعارات المتداخلة قبل تحضير الاستعادة', async () => {
+    const { database } = fakeDatabase()
+    const storage = new DesktopStateStorage(database, null), other = new DesktopStateStorage(database, null)
+    const finishes: (() => void)[] = []
+    registerExternalSnapshotApplier(name => { if (name === 'apply-overlap-test') return new Promise<void>(resolve => { finishes.push(resolve) }) })
+    await storage.getItem('apply-overlap-test')
+    await other.setItem('apply-overlap-test', '{"state":{"value":1}}')
+    storage.handleExternalChange('apply-overlap-test')
+    await vi.waitFor(() => expect(finishes).toHaveLength(1))
+    await other.setItem('apply-overlap-test', '{"state":{"value":2}}')
+    storage.handleExternalChange('apply-overlap-test')
+    await vi.waitFor(() => expect(finishes).toHaveLength(2))
+    finishes[0]()
+    await expect(storage.prepareRestoreRevision('apply-overlap-test')).rejects.toThrow('لم يكتمل تطبيق تحديث')
+    finishes[1]()
+    await vi.waitFor(async () => expect(await storage.prepareRestoreRevision('apply-overlap-test')).toBe(2))
   })
 
   it('إخطار بلا تغيير فعلي في القاعدة لا يُعيد ترطيب المتجر (حارس الصدى)', async () => {

@@ -663,17 +663,30 @@ export function newJournalEntries(nextPayloadJson: string, previousPayloadJson: 
    العملية الرئيسية تبثّ «database:snapshot-changed» بعد كل حفظ ناجح. هنا
    نُبطل الذاكرة الوسيطة ونعيد القراءة في طابور المتجر نفسه، ثم نستدعي
    المطبّقات المسجلة من المتاجر (persist.rehydrate) فتظهر أحدث حالة فوراً. */
-const externalSnapshotAppliers = new Set<(storeName: string) => void>()
+const externalSnapshotAppliers = new Set<(storeName: string) => void | PromiseLike<void>>()
+const pendingExternalSnapshotApplies = new Map<string, number>()
+const failedExternalSnapshotApplies = new Set<string>()
 
 /** تسجيل مطبّق يستدعى بعد إبطال ذاكرة لقطة واردة وإعادة قراءتها */
-export function registerExternalSnapshotApplier(applier: (storeName: string) => void): void {
+export function registerExternalSnapshotApplier(applier: (storeName: string) => void | PromiseLike<void>): void {
   externalSnapshotAppliers.add(applier)
 }
 
 function notifyExternalSnapshotAppliers(storeName: string): void {
+  // تبدأ المراقبة قبل استدعاء أي مطبّق، حتى لا تُحضّر استعادة على مراجعة
+  // جديدة فيما إعادة ترطيب الحالة الحية لا تزال جارية أو فشلت.
+  pendingExternalSnapshotApplies.set(storeName, (pendingExternalSnapshotApplies.get(storeName) ?? 0) + 1)
+  const tasks: Promise<void>[] = []
   for (const applier of externalSnapshotAppliers) {
-    try { applier(storeName) } catch { /* مطبّق معطّل لا يكسر مزامنة النوافذ */ }
+    try { tasks.push(Promise.resolve(applier(storeName))) }
+    catch { failedExternalSnapshotApplies.add(storeName) }
   }
+  void Promise.allSettled(tasks).then(results => {
+    if (results.some(result => result.status === 'rejected')) failedExternalSnapshotApplies.add(storeName)
+    const remaining = (pendingExternalSnapshotApplies.get(storeName) ?? 1) - 1
+    if (remaining) pendingExternalSnapshotApplies.set(storeName, remaining)
+    else pendingExternalSnapshotApplies.delete(storeName)
+  })
 }
 
 export class DesktopStateStorage implements StateStorage {
@@ -834,13 +847,30 @@ export class DesktopStateStorage implements StateStorage {
       return loaded.revision !== prev?.revision || loaded.payloadJson !== prev?.payloadJson
     }).then(
       (changed) => { if (changed) notifyExternalSnapshotAppliers(name) },
-      () => undefined, /* فشل القراءة سيظهر عند أول getItem قادم بالمسار المعتاد */
+      // لا يكفي أن تنجح قراءة لاحقة: الحالة الحية ربما لم تطبّق اللقطة
+      // التي فشل تحميلها، لذا تبقى الاستعادة محجوبة في هذه النافذة.
+      () => { failedExternalSnapshotApplies.add(name) },
     )
   }
 
   setItem(name: string, value: string): Promise<void> {
     if (this.paused) return Promise.reject(new Error('جارٍ حفظ البيانات وإغلاق البرنامج'))
     return this.enqueue(name, () => this.write(name, value), true)
+  }
+
+  /** مراجعة ثابتة للاستعادة: لا ندمج كتابة متزامنة ولا نؤجلها بلا جلسة. */
+  prepareRestoreRevision(name: string): Promise<number> {
+    if (this.paused) return Promise.reject(new Error('التخزين متوقف — لم تبدأ الاستعادة'))
+    return this.enqueue(name, async () => {
+      if (failedStores.has(name) || this.deferredWrites.has(name)) throw new Error('تعذر إثبات حالة المخزن أو توجد كتابة مؤجلة — لم تبدأ الاستعادة')
+      if (pendingExternalSnapshotApplies.has(name) || failedExternalSnapshotApplies.has(name)) throw new Error('لم يكتمل تطبيق تحديث نافذة أخرى أو تعذّر تطبيقه — لم تبدأ الاستعادة؛ أعد فتح البرنامج عند استمرار المشكلة')
+      return (await this.load(name)).revision
+    })
+  }
+
+  setRestoreItem(name: string, value: string, expectedRevision: number): Promise<void> {
+    if (this.paused) return Promise.reject(new Error('التخزين متوقف — لم تبدأ الكتابة'))
+    return this.enqueue(name, () => this.write(name, value, expectedRevision), true)
   }
 
   /**
@@ -865,17 +895,19 @@ export class DesktopStateStorage implements StateStorage {
     }
   }
 
-  private async write(name: string, value: string): Promise<void> {
+  private async write(name: string, value: string, restoreRevision?: number): Promise<void> {
       if (failedStores.has(name)) {
         throw new Error(`لم تُحمَّل بيانات «${name}» — منع الحفظ حتى لا تُكتب فوقها. ${failedStores.get(name)}`)
       }
       // قيمة أحدث من المكوّن تحل محل أي لقطة مؤجَّلة أقدم للمتجر نفسه
-      this.deferredWrites.delete(name)
+      if (restoreRevision !== undefined && this.deferredWrites.has(name)) throw new Error('توجد كتابة مؤجلة — لم تُكتب الاستعادة')
+      if (restoreRevision === undefined) this.deferredWrites.delete(name)
       const current = await this.load(name)
+      if (restoreRevision !== undefined && current.revision !== restoreRevision) throw new Error('تغير إصدار المخزن أثناء الاستعادة — لم تُكتب هذه اللقطة')
       /* حارس الصدى (نوافذ الأقمار): قيمة مطابقة حرفياً لما في القاعدة تعني أن
          «الحفظ» مجرد انعكاس لتطبيق لقطة واردة من نافذة أخرى — تمريرها كان
          سيبثّ «تغيّرت اللقطة» من جديد في حلقة لا نهائية بين النوافذ. */
-      if (current.payloadJson === value) return
+      if (restoreRevision === undefined && current.payloadJson === value) return
       // تخزين SQLite النصي مقصود: لا تعتمد البيانات الجديدة على مفتاح جهاز
       // أو safeStorage. اللقطات القديمة تُفك وتُرحَّل تلقائيًا عند أول قراءة.
       const saveFrom = async (base: CachedSnapshot) => this.database.saveSnapshot({
@@ -890,6 +922,9 @@ export class DesktopStateStorage implements StateStorage {
       try {
         result = await saveFrom(current)
       } catch (error) {
+        // الاستعادة ليست كتابة ترطيب عادية: أي رفض أو تعارض يفشل صراحةً،
+        // ولا يجوز دمجها أو اعتبار تأجيلها نجاحاً.
+        if (restoreRevision !== undefined) throw error
         if (isUnauthorizedWriteError(error)) { this.deferredWrites.set(name, value); return }
         /* تعارض مراجعة: نعيد قراءة اللقطة الأحدث ثم ندمج حقول/سجلات مستقلة
            وفق قاعدة ثلاثية. لا نختار فائزاً صامتاً إذا عدّل الطرفان الحقل نفسه. */
