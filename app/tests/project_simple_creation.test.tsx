@@ -27,7 +27,7 @@ it('يفتح مبسطاً بخمسة بنود، ويحفظ المدخل فقط �
  fireEvent.change(screen.getByLabelText('سعر البند 1'), { target: { value: '5' } })
  fireEvent.change(screen.getByLabelText('ملاحظات البند 1'), { target: { value: 'طبقتان' } })
  fireEvent.click(screen.getByRole('button', { name: /حفظ وترحيل/ }))
- expect(useRawDataStore.getState().projects[0]).toMatchObject({ nameAr: 'مشروع جديد', clientName: 'عميل', location: 'شارع المشروع', engineerName: 'مهندس أحمد', contractValueMinor: 50000 })
+ expect(useRawDataStore.getState().projects[0]).toMatchObject({ nameAr: 'مشروع جديد', clientName: 'عميل', location: 'شارع المشروع', engineerName: 'مهندس أحمد', retentionPercent: 0, contractValueMinor: 50000 })
  expect(useRawDataStore.getState().boqItems).toHaveLength(1)
  expect(useRawDataStore.getState().boqItems[0]).toMatchObject({ code: '1', nameAr: 'دهانات', descriptionAr: 'دهان خارجي', notes: 'طبقتان', qty: 100, unitPriceMinor: 500 })
 })

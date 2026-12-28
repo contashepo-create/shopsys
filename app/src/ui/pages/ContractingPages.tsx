@@ -228,7 +228,7 @@ export function ProjectsPage() {
   const [clientName, setClientName] = useState('')
   const [clientId, setClientId] = useState('') // يحدد صاحب ذمم مستخلصات المشروع
   const [contractValue, setContractValue] = useState('')
-  const [retention, setRetention] = useState('5')
+  const [retention, setRetention] = useState('0')
   const [startDate, setStartDate] = useState(todayLocalIso())
   const [notes, setNotes] = useState('')
   /* بيانات تشغيلية موسعة (أمر التعديل: نماذج احترافية) — اختيارية */
@@ -312,7 +312,7 @@ export function ProjectsPage() {
       const d = JSON.parse(draft.payload)
       setProjDraftId(draft.id)
       setNameAr(d.nameAr ?? ''); setClientName(d.clientName ?? ''); setClientId(d.clientId ?? ''); setContractValue(d.contractValue ?? '')
-      setRetention(d.retention ?? '5'); setStartDate(d.startDate ?? todayLocalIso()); setNotes(d.notes ?? '')
+      setRetention(d.retention ?? '0'); setStartDate(d.startDate ?? todayLocalIso()); setNotes(d.notes ?? '')
       setContractNumber(d.contractNumber ?? ''); setLocation(d.location ?? ''); setExpectedEnd(d.expectedEnd ?? ''); setManagerId(d.managerId ?? ''); setEngineerName(d.engineerName ?? ''); setTags(d.tags ?? '')
       setContractVatInclusive(typeof d.contractVatInclusive === 'string' ? d.contractVatInclusive : ''); setRecognition(d.recognition === 'over_time' || d.recognition === 'point_in_time' ? d.recognition : ''); setRecognitionEvidence(typeof d.recognitionEvidence === 'string' ? d.recognitionEvidence : '')
       setContractType(d.contractType === 'unit_rate' || d.contractType === 'lump_sum' || d.contractType === 'cost_plus' ? d.contractType : ''); setQuantityTolerance(typeof d.quantityTolerance === 'string' ? d.quantityTolerance : '0')
@@ -357,7 +357,7 @@ export function ProjectsPage() {
       deleteAdvancedInvoiceDraft(projDraftId)
       setProjDraftId(crypto.randomUUID())
       toast.show(`أُنشئ المشروع ${p.code}${valueMode === 'boq' ? ` بجدول كميات من ${validBoqLines.length} بند — قيمة العقد ${fmt(effectiveContractMinor)}` : ''} ✅`)
-      setOpen(false); setNameAr(''); setClientName(''); setClientId(''); setContractValue(''); setRetention('5'); setNotes('')
+      setOpen(false); setNameAr(''); setClientName(''); setClientId(''); setContractValue(''); setRetention('0'); setNotes('')
       setContractNumber(''); setLocation(''); setExpectedEnd(''); setManagerId(''); setEngineerName(''); setTags(''); setBoqDraft(Array.from({ length: 5 }, () => emptyBoqLine())); setBoqSections([]); setCollapsedSections([]); setDeletingSection(null); setValueMode('boq'); setContractVatInclusive(''); setRecognition(''); setRecognitionEvidence('')
     } catch (e) { toast.show((e as Error).message, 'error') }
   }
@@ -730,7 +730,7 @@ export function ProjectsPage() {
     epPending.current = true; setEpSaving(true)
     try {
       if (epLines.some(line => !isValidBoqLine(line) || !Number.isFinite(Number(line.estCost)) || Number(line.estCost) < 0)) throw new Error('أكمل بيانات بنود جدول الكميات قبل الحفظ')
-      const lines = epLines.map(line => ({ ...(line.id == null ? {} : { id: line.id }), code: line.code, nameAr: line.nameAr?.trim() ?? '', notes: line.notes?.trim() ?? '', descriptionAr: line.descriptionAr, unit: line.unit, qty: Number(line.qty), unitPriceMinor: toMinor(line.unitPrice, cur.decimals), estCostMinor: toMinor(line.estCost || '0', cur.decimals), sectionId: line.sectionId ?? null }))
+      const lines = epLines.map(line => ({ ...(line.id == null ? {} : { id: line.id }), code: line.code, nameAr: line.nameAr?.trim() ?? '', notes: line.notes?.trim() ?? '', descriptionAr: line.descriptionAr.trim() || line.nameAr?.trim() || '', unit: line.unit, qty: Number(line.qty), unitPriceMinor: toMinor(line.unitPrice, cur.decimals), estCostMinor: toMinor(line.estCost || '0', cur.decimals), sectionId: line.sectionId ?? null }))
       const changes = {
         nameAr: epName.trim(), clientName: epClient.trim(), clientId: epClientId ? Number(epClientId) : null,
         ...(epValue ? { contractValueMinor: epVatInclusive === '' ? toMinor(epValue, cur.decimals) : netFromInclusiveVat(toMinor(epValue, cur.decimals), Number(epVatInclusive)) } : {}),
@@ -2313,7 +2313,7 @@ export function ProjectExpensesPage() {
   const filteredCosts = useMemo(() => {
     const q = search.trim().toLowerCase()
     return [...projectCosts]
-      .filter((c) => (!filterProjectId || c.projectId === Number(filterProjectId)))
+      .filter((c) => (!filterProjectId || (filterProjectId === 'general' ? c.projectId == null : c.projectId === Number(filterProjectId))))
       .filter((c) => (!filterKind || c.kind === filterKind))
       .filter((c) => {
         if (!q) return true
@@ -2346,7 +2346,7 @@ export function ProjectExpensesPage() {
       const fresh = useDataStore.getState(), matches = fresh.projectCosts.filter(row => row.id === id)
       if (matches.length !== 1) throw new Error('مستند المصروف غير موجود أو غير فريد في الفرع الحالي')
       const cost = matches[0], project = fresh.projects.find(row => row.id === cost.projectId)
-      if (!project || fresh.projects.filter(row => row.id === cost.projectId).length !== 1) throw new Error('المشروع غير موجود أو غير فريد في الفرع الحالي')
+      if (cost.projectId != null && (!project || fresh.projects.filter(row => row.id === cost.projectId).length !== 1)) throw new Error('المشروع غير موجود أو غير فريد في الفرع الحالي')
       const app = useAppStore.getState(), currency = (app.setup.countryCode && getCountry(app.setup.countryCode)?.currency) || { code: 'EGP', symbol: 'ج.م', decimals: 2 as const, name: '' }
       const money = (value: number) => `${formatMinor(value, currency, false)} ${currency.symbol}`
       const supplier = cost.supplierId ? fresh.suppliers.find(row => row.id === cost.supplierId) : undefined
@@ -2357,12 +2357,12 @@ export function ProjectExpensesPage() {
       const due = cost.dueMinor ?? Math.max(0, gross - paid)
       const source = custody ? `عهدة ${custody.fileNumber}` : cost.treasury ? fresh.treasuries.find(row => row.code === cost.treasury)?.nameAr ?? cost.treasury : paid > 0 ? 'مصدر نقدي' : 'لا يوجد — كامل المبلغ آجل'
       const info = htmlTableHtml({ headers: ['البيان', 'التفاصيل'], rows: [
-        ['المشروع', `${project.code} — ${project.nameAr}`], ['التاريخ', cost.date.slice(0, 10)], ['البيان', cost.description],
+        ['المشروع', project ? `${project.code} — ${project.nameAr}` : 'مصروف عام للشركة'], ['التاريخ', cost.date.slice(0, 10)], ['البيان', cost.description],
         ['الجهة الآجلة', supplier?.nameAr ?? (due > 0 ? 'غير محددة — سجل قديم' : 'لا يوجد')], ['مصدر السداد', source],
-        ['رقم فاتورة المورد', cost.invoiceRef || '—'], ['الصافي على المشروع', money(cost.amountMinor)], ['ضريبة المدخلات', money(cost.vatMinor ?? 0)],
+        ['رقم فاتورة المورد', cost.invoiceRef || '—'], [project ? 'الصافي على المشروع' : 'الصافي العام', money(cost.amountMinor)], ['ضريبة المدخلات', money(cost.vatMinor ?? 0)],
         ['الإجمالي الشامل', money(gross)], ['المدفوع', money(paid)], ['الآجل', money(due)],
       ] })
-      const lines = htmlTableHtml({ headers: ['#', 'البند', 'التصنيف', 'الكمية × السعر', 'الضريبة', 'الصافي', 'الضريبة', 'الإجمالي'], rows: (cost.lines ?? []).map((line, index) => [index + 1, line.description, line.categoryNameAr ?? COST_KIND_LABELS[line.kind]?.nameAr ?? line.kind, `${line.qty} × ${money(line.unitPriceMinor)}`, line.taxMode === 'inclusive' ? `شامل (${line.vatPercent}٪)` : line.taxMode === 'exclusive' ? `غير شامل (+${line.vatPercent}٪)` : 'بدون ضريبة', money(line.netMinor), money(line.vatMinor), money(line.grossMinor)]) })
+      const lines = htmlTableHtml({ headers: ['#', 'البند', 'التصنيف', 'الكمية × السعر', 'الضريبة', 'الصافي', 'الضريبة', 'الإجمالي'], rows: (cost.lines ?? []).map((line, index) => [index + 1, line.description, line.categoryNameAr ?? COST_KIND_LABELS[line.kind]?.nameAr ?? line.kind, `${line.qty} × ${money(line.unitPriceMinor)}`, line.taxMode === 'inclusive' ? `شامل (${line.vatPercent}٪)` : line.taxMode === 'exclusive' ? `غير شامل (+${line.vatPercent}٪)` : line.taxMode === 'exempt' ? 'معفى' : 'بدون ضريبة', money(line.netMinor), money(line.vatMinor), money(line.grossMinor)]) })
       const ledger = entry ? htmlTableHtml({ headers: ['الحساب', 'مدين', 'دائن'], rows: entry.lines.map(line => [`${line.accountCode} — ${ACCOUNT_NAMES[line.accountCode] ?? ''}`, line.debit ? money(line.debit) : '—', line.credit ? money(line.credit) : '—']) }) : '<p>القيد المرتبط غير متاح؛ راجع السجل.</p>'
       const bodyHtml = `${info}<h2>بنود المصروف</h2>${cost.lines?.length ? lines : '<p>لا توجد تفاصيل بنود محفوظة لهذا السجل.</p>'}<h2>${entry ? `القيد ${escHtml(String(entry.entryNumber))} — ${escHtml(entry.description)}` : 'القيد المحاسبي'}</h2>${ledger}`
       return renderReportShell({ settingsId: 'project-expense-document', title: `مستند مصروف مشروع ${cost.expenseNumber ?? `#${cost.id}`}`, subtitle: 'تفاصيل المستند والأثر المحاسبي', companyName: app.setup.shopName || 'المنشأة', logoDataUrl: app.receipt.logoDataUrl, bodyHtml, settings: app.reportPrint })
@@ -2378,24 +2378,24 @@ export function ProjectExpensesPage() {
             <Hammer className="w-6 h-6 text-rose-600" /> مصروفات المشروعات
           </h1>
           <p className="text-xs text-slate-500 mt-0.5">
-            قسم مستقل لتسجيل فواتير ومصروفات المشروعات ببنود حرة (شامل أو غير شامل الضريبة) وتحميل الصافي على أرباح المشروع
+            سجّل مصروفاً عاماً للشركة أو اربطه بمشروع، مع اختيار الضريبة والسداد لكل فاتورة.
           </p>
         </div>
-        <Btn onClick={() => openProjectExpenseWindow(filterProjectId ? Number(filterProjectId) : undefined)} data-open-project-expense data-open-project-expense-modal>
+        <Btn onClick={() => openProjectExpenseWindow(filterProjectId === 'general' ? 0 : filterProjectId ? Number(filterProjectId) : undefined)} data-open-project-expense data-open-project-expense-modal>
           <Plus className="w-4 h-4" /> تسجيل مصروف مشروع جديد
         </Btn>
       </div>
 
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
         <div className="rounded-2xl border border-rose-500/20 bg-rose-500/5 p-3.5">
-          <div className="text-xs font-bold text-slate-500">صافي مصروفات المشروعات (5110)</div>
+          <div className="text-xs font-bold text-slate-500">صافي المصروفات (5110 للمشروعات / 5108 للعام)</div>
           <div className="text-xl font-black text-rose-600 mt-1">{fmt(kpis.netTotal)} {cur.symbol}</div>
-          <div className="text-[11px] text-slate-400 mt-0.5">{filteredCosts.length} مستند مصروف يخصم من أرباح المشروعات</div>
+          <div className="text-[11px] text-slate-400 mt-0.5">{filteredCosts.length} مستند مصروف في النطاق المحدد</div>
         </div>
         <div className="rounded-2xl border border-sky-500/20 bg-sky-500/5 p-3.5">
-          <div className="text-xs font-bold text-slate-500">ضريبة المدخلات المستردة (2102)</div>
+          <div className="text-xs font-bold text-slate-500">ضريبة المدخلات المسجلة (2102)</div>
           <div className="text-xl font-black text-sky-600 mt-1">{fmt(kpis.vatTotal)} {cur.symbol}</div>
-          <div className="text-[11px] text-slate-400 mt-0.5">معزولة محاسبياً لا تُضخّم تكلفة المشروع</div>
+          <div className="text-[11px] text-slate-400 mt-0.5">تخضع أهلية الخصم للمراجعة</div>
         </div>
         <div className="rounded-2xl border border-orange-500/20 bg-orange-500/5 p-3.5">
           <div className="text-xs font-bold text-slate-500">الإجمالي الشامل للفواتير</div>
@@ -2412,7 +2412,7 @@ export function ProjectExpensesPage() {
       <div className="flex flex-wrap items-center gap-2 bg-white dark:bg-slate-900 p-3 rounded-2xl border border-slate-200 dark:border-slate-800">
         <div className="w-60">
           <select value={filterProjectId} onChange={(e) => setFilterProjectId(e.target.value)} className={inputCls} aria-label="تصفية حسب المشروع">
-            <option value="">كل المشروعات ({projects.length})</option>
+            <option value="">كل المصروفات ({projects.length} مشروع)</option><option value="general">مصروف عام للشركة</option>
             {projects.map((p) => (
               <option key={p.id} value={p.id}>{p.code} — {p.nameAr}</option>
             ))}
@@ -2467,7 +2467,7 @@ export function ProjectExpensesPage() {
                       {c.invoiceRef && <span className="block text-[10px] text-slate-400">مرجع: {c.invoiceRef}</span>}
                     </td>
                     <td className="px-3 py-2.5 text-[12px]">{c.date.slice(0, 10)}</td>
-                    <td className="px-3 py-2.5 font-bold">{prj ? `${prj.code} — ${prj.nameAr}` : `#${c.projectId}`}</td>
+                    <td className="px-3 py-2.5 font-bold">{prj ? `${prj.code} — ${prj.nameAr}` : c.projectId == null ? 'مصروف عام للشركة' : `#${c.projectId}`}</td>
                     <td className="px-3 py-2.5">
                       <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-slate-500/10 text-[11px] font-bold ml-1.5">
                         {COST_KIND_LABELS[c.kind].icon} {COST_KIND_LABELS[c.kind].nameAr}
@@ -2567,12 +2567,12 @@ export function ProjectExpensesPage() {
             <div className="space-y-4 text-sm">
               <div className="flex justify-end"><Btn onClick={() => previewExpense(viewingCost.id)}><Printer size={15} /> معاينة وطباعة مستند المصروف</Btn></div>
               <div className="grid grid-cols-3 gap-2 text-center">
-                <div className="rounded-xl bg-rose-500/10 p-3"><div className="text-[11px] text-slate-500">الصافي على المشروع (5110)</div><div className="font-black text-rose-600">{fmt(viewingCost.amountMinor)} {cur.symbol}</div></div>
+                <div className="rounded-xl bg-rose-500/10 p-3"><div className="text-[11px] text-slate-500">{viewingCost.projectId == null ? 'الصافي العام (5108)' : 'الصافي على المشروع (5110)'}</div><div className="font-black text-rose-600">{fmt(viewingCost.amountMinor)} {cur.symbol}</div></div>
                 <div className="rounded-xl bg-sky-500/10 p-3"><div className="text-[11px] text-slate-500">ضريبة المدخلات (2102)</div><div className="font-black text-sky-600">{fmt(viewingCost.vatMinor ?? 0)} {cur.symbol}</div></div>
                 <div className="rounded-xl bg-slate-500/10 p-3"><div className="text-[11px] text-slate-500">الإجمالي الشامل</div><div className="font-black">{fmt(gross)} {cur.symbol}</div></div>
               </div>
               <div className="rounded-xl border border-slate-200 dark:border-slate-700 divide-y divide-slate-100 dark:divide-slate-800 text-[12.5px]">
-                <div className="flex justify-between px-3 py-2"><span className="text-slate-500">المشروع</span><b>{prj ? `${prj.code} — ${prj.nameAr}` : `#${viewingCost.projectId}`}</b></div>
+                <div className="flex justify-between px-3 py-2"><span className="text-slate-500">المشروع</span><b>{prj ? `${prj.code} — ${prj.nameAr}` : viewingCost.projectId == null ? 'مصروف عام للشركة' : `#${viewingCost.projectId}`}</b></div>
                 <div className="flex justify-between px-3 py-2"><span className="text-slate-500">التاريخ</span><b>{viewingCost.date.slice(0, 10)}</b></div>
                 <div className="flex justify-between px-3 py-2"><span className="text-slate-500">الجهة الآجلة</span><b>{sup?.nameAr ?? (due > 0 ? 'غير محددة — سجل قديم' : 'لا يوجد')}</b></div>
                 <div className="flex justify-between px-3 py-2"><span className="text-slate-500">مصدر السداد</span><b>{paymentSource}</b></div>
@@ -2593,7 +2593,7 @@ export function ProjectExpensesPage() {
                           <td className="px-3 py-1.5 font-bold">{l.description}</td>
                           <td className="px-3 py-1.5">{l.categoryNameAr ?? COST_KIND_LABELS[l.kind].nameAr}</td>
                           <td className="px-3 py-1.5">{l.qty} × {fmt(l.unitPriceMinor)}</td>
-                          <td className="px-3 py-1.5">{l.taxMode === 'inclusive' ? `شامل (${l.vatPercent}٪)` : l.taxMode === 'exclusive' ? `غير شامل (+${l.vatPercent}٪)` : 'بدون ضريبة'}</td>
+                          <td className="px-3 py-1.5">{l.taxMode === 'inclusive' ? `شامل (${l.vatPercent}٪)` : l.taxMode === 'exclusive' ? `غير شامل (+${l.vatPercent}٪)` : l.taxMode === 'exempt' ? 'معفى' : 'بدون ضريبة'}</td>
                           <td className="px-3 py-1.5 font-bold text-rose-600">{fmt(l.netMinor)}</td>
                           <td className="px-3 py-1.5 text-sky-600">{l.vatMinor > 0 ? fmt(l.vatMinor) : '—'}</td>
                           <td className="px-3 py-1.5 font-black">{fmt(l.grossMinor)}</td>
@@ -2808,7 +2808,14 @@ export function ProjectExtractsPage() {
     try {
       assertProjectExtractDraftCurrent(id)
       openNewExtractModal(id)
-      setQuantityValues(Object.fromEntries(draft.lines.map(line => [line.boqItemId, String(line.cumulativeQty)])))
+      const history = projectExtracts.filter(extract => extract.projectId === id)
+      setQuantityMode('current')
+      setQuantityValues(Object.fromEntries(draft.lines.map(line => {
+        const item = boqItems.find(row => row.projectId === id && row.id === line.boqItemId)
+        if (!item) throw new Error('بند مسودة الحصر لم يعد موجوداً — أعد تجهيز المسودة')
+        const previous = quantityExtractBasis(item, history).previousQty
+        return [line.boqItemId, String((Math.round(line.cumulativeQty * 1000) - Math.round(previous * 1000)) / 1000)]
+      })))
       setExFinal(draft.isFinal)
       setFromSurveyDraft(true)
       toast.show('جُهزت مسودة من الحصر المحفوظ؛ راجعها واعتمدها يدوياً')

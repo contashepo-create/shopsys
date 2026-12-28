@@ -168,7 +168,7 @@ export interface SupplierSpecializedInput {
   settledOf: (docKey: string) => Minor
   carPurchaseInvoices?: readonly { id: number; invoiceNumber: string; date: string; supplierId: number | null; dueMinor: Minor; carIds: readonly number[] }[]
   carPrepCosts?: readonly { id: number; carId: number; date: string; description: string; supplierId: number | null; dueMinor: Minor }[]
-  projectCosts?: readonly { id: number; date: string; description: string; supplierId?: number | null; dueMinor?: number }[]
+  projectCosts?: readonly { id: number; date: string; description: string; projectId?: number | null; supplierId?: number | null; dueMinor?: number }[]
   carLabel?: (carId: number) => string
 }
 
@@ -193,7 +193,7 @@ export function openSupplierSpecializedDocuments(input: SupplierSpecializedInput
 
   for (const cost of input.projectCosts ?? []) {
     if (cost.supplierId !== input.supplierId) continue
-    push(`projcost:${cost.id}`, `تكلفة مشروع — ${cost.description}`, cost.date, positive(cost.dueMinor))
+    push(`projcost:${cost.id}`, `${cost.projectId === null ? 'مصروف عام' : 'تكلفة مشروع'} — ${cost.description}`, cost.date, positive(cost.dueMinor))
   }
 
   return rows

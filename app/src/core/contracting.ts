@@ -1882,7 +1882,7 @@ export function clientContractingCard(rows: readonly ClientProjectRow[]): Client
 
 /* ═══ §96: فواتير مصروفات المشروعات متعددة البنود (شامل / غير شامل / بدون ضريبة) ═══ */
 
-export type ExpenseTaxMode = 'none' | 'exclusive' | 'inclusive'
+export type ExpenseTaxMode = 'none' | 'exempt' | 'exclusive' | 'inclusive'
 
 export interface ProjectExpenseLineInput {
   description: string
@@ -1926,7 +1926,7 @@ export function computeProjectExpenseLine(
   const unitPriceMinor = Number.isInteger(input.unitPriceMinor) && input.unitPriceMinor > 0 ? input.unitPriceMinor : 0
   const lineRaw = Math.round(qty * unitPriceMinor)
   const taxMode: ExpenseTaxMode = input.taxMode ?? 'none'
-  const vatPercent = taxMode === 'none' ? 0 : (input.vatPercent ?? defaultVatPercent)
+  const vatPercent = taxMode === 'none' || taxMode === 'exempt' ? 0 : (input.vatPercent ?? defaultVatPercent)
   let netMinor = lineRaw
   let vatMinor = 0
   let grossMinor = lineRaw

@@ -100,6 +100,7 @@ it('يحفظ المشروع الجديد بالعميل الذي أُنشئ من
  fireEvent.change(screen.getByPlaceholderText('فيلا الشيخ زايد…'), { target: { value: 'مشروع مرتبط' } })
  searchAndCreate('بحث العميل', 'عميل مرتبط')
  fireEvent.click(screen.getByRole('button', { name: /حفظ واختيار/ }))
+ fireEvent.change(screen.getByLabelText('وضع إدخال المشروع'), { target: { value: 'advanced' } })
  fireEvent.click(screen.getByRole('button', { name: 'قيمة إجمالية' }))
  fireEvent.change(document.getElementById('project-contract-value')!, { target: { value: '1000' } })
  fireEvent.click(screen.getByRole('button', { name: /حفظ وترحيل/ }))

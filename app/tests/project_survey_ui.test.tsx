@@ -31,7 +31,7 @@ it('يحفظ حصر 1000 ويجهز مسودة ختامية بالفارق بع�
  expect(S().projectExtracts).toHaveLength(1)
  expect(S().journal).toHaveLength(1)
  fireEvent.click(screen.getByText('تجهيز مسودة مستخلص من الحصر المحفوظ'))
- await waitFor(() => expect((screen.getByLabelText('كمية البند 1') as HTMLInputElement).value).toBe('1000'))
+ await waitFor(() => expect((screen.getByLabelText('كمية البند 1') as HTMLInputElement).value).toBe('800'))
  expect((screen.getByLabelText('مستخلص ختامي للمشروع') as HTMLInputElement).checked).toBe(true)
  expect(S().projectExtracts).toHaveLength(1)
  fireEvent.click(screen.getByLabelText(/راجعت حصر جميع البنود/))

@@ -275,3 +275,15 @@ describe('تركيب اللقطات في ملف SQLite منفصل تجريبيا
   }finally{x.close()}
  })
 })
+it('يُرحّل مصروف الشركة العام بلا مشروع ويحفظ المستند والقيد دون تخمين مشروع',async()=>{
+ const x=await fixture();try{
+  const snap=x.database.getSnapshot('shopsys-data'),data=JSON.parse(snap.payloadJson!)
+  data.state.journal=[{id:1,entryNumber:1,date:'2026-01-01',description:'مصروف عام',sourceType:'project_cost',sourceId:1,lines:[{accountCode:'5108',debit:100,credit:0},{accountCode:'1101',debit:0,credit:100}],createdBy:'مالك',createdAt:'2026-01-01',reversedByEntryId:null,reversesEntryId:null}]
+  data.state.projectCosts=[{id:1,projectId:null,journalEntryId:1,date:'2026-01-01',kind:'other',description:'عام',amountMinor:100,payment:'cash',grossMinor:100,paidMinor:100,dueMinor:0}]
+  x.database.raw.prepare("UPDATE snapshots SET payload_json=? WHERE store_name='shopsys-data'").run(JSON.stringify(data))
+  await x.database.migrateUnifiedSnapshots()
+  expect(x.database.raw.prepare('SELECT project_id,amount_minor FROM domain_project_costs').get()).toEqual({project_id:null,amount_minor:100})
+  expect(JSON.parse(x.database.getVerifiedUnifiedSnapshotPair()[1].payloadJson!).state.projectCosts).toEqual(data.state.projectCosts)
+  expect(x.database.raw.pragma('foreign_key_check')).toEqual([])
+ }finally{x.close()}
+})

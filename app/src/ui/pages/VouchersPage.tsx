@@ -537,10 +537,15 @@ export function VouchersPage() {
               </div>
             </div>
             <div className="flex min-w-0 flex-wrap items-center justify-end gap-1.5">
+              <details className="relative">
+                <summary className="cursor-pointer rounded-lg px-3 py-2 text-xs font-bold text-white/90 hover:bg-white/10">خيارات السند</summary>
+                <div className="absolute left-0 z-30 flex min-w-36 flex-col rounded-xl bg-slate-800 p-2 shadow-xl">
               <button type="button" onClick={printDraft} title="طباعة السند" aria-label="طباعة السند" className="flex items-center gap-1 rounded-lg px-2 py-2 text-[11px] text-white/75 transition hover:bg-white/10 hover:text-white"><Printer size={15} /><span className="hidden sm:inline">طباعة</span></button>
               <button type="button" onClick={printDraft} title="معاينة السند" aria-label="معاينة السند" className="flex items-center gap-1 rounded-lg px-2 py-2 text-[11px] text-white/75 transition hover:bg-white/10 hover:text-white"><Eye size={15} /><span className="hidden sm:inline">معاينة</span></button>
               <button type="button" onClick={saveDraft} title="حفظ كمسودة" aria-label="حفظ كمسودة" className="flex items-center gap-1 rounded-lg px-2 py-2 text-[11px] text-white/75 transition hover:bg-white/10 hover:text-white"><Save size={15} /><span className="hidden sm:inline">حفظ مسودة</span></button>
               <button type="button" onClick={focusVoucherForEdit} title="تعديل السند" aria-label="تعديل السند" className="flex items-center gap-1 rounded-lg px-2 py-2 text-[11px] text-white/75 transition hover:bg-white/10 hover:text-white"><Pencil size={15} /><span className="hidden sm:inline">تعديل السند</span></button>
+                </div>
+              </details>
               <button type="button" onClick={save} disabled={!counter || !amount.trim() || (needsParty && !partyId) || (isPurchaseExpense && (!purchaseId || !desc.trim() || (expPaidBy === 'payable' && !expBeneficiary.trim())))} className="flex items-center gap-1.5 rounded-lg bg-[#6ffbbe] px-2.5 py-2 text-xs font-bold text-[#002113] shadow-sm transition hover:bg-[#4edea3] disabled:cursor-not-allowed disabled:opacity-50 sm:gap-2 sm:px-4">
                 <CheckCircle2 size={16} /><span className="hidden sm:inline">حفظ وترحيل السند</span><span className="sm:hidden">ترحيل</span>
               </button>
@@ -557,6 +562,7 @@ export function VouchersPage() {
           </div>
 
           <div className="max-h-[calc(92vh-7rem)] space-y-4 overflow-y-auto px-5 py-4 sm:px-6">
+            <p className="rounded-lg doc-tint px-3 py-2 text-xs doc-muted">١. اختر الحساب والطرف · ٢. أدخل المبلغ والتاريخ · ٣. اختر الخزينة ثم احفظ السند.</p>
             <div className="grid grid-cols-12 items-start gap-3 rounded-xl doc-card doc-ring p-4">
               <div className="col-span-12 space-y-2 lg:col-span-5">
                 <div className="flex items-center justify-between">
@@ -659,7 +665,8 @@ export function VouchersPage() {
                 </div>
 
                 {/* ── عملة ثانية داخل السند: الدفتر يبقى بعملته والمرحَّل حاصل التحويل ── */}
-                <div className="space-y-2 rounded-lg doc-card doc-ring p-2.5" data-voucher-fx>
+                <details className="space-y-2 rounded-lg doc-card doc-ring p-2.5" data-voucher-fx open={fxOn || undefined}>
+                  <summary className="cursor-pointer text-xs font-bold doc-ink">عملة أجنبية (اختياري)</summary>
                   <label className="flex items-center gap-2 text-[11px] font-bold doc-ink">
                     <input type="checkbox" checked={fxOn} onChange={(event) => { setFxOn(event.target.checked); if (!event.target.checked) { setFxAmount(''); setFxRate('') } }} className="h-4 w-4 accent-[color:var(--doc-accent)]" />
                     {kind === 'receipt' ? 'التحصيل بعملة أجنبية' : 'السداد بعملة أجنبية'}
@@ -679,7 +686,7 @@ export function VouchersPage() {
                         : <div className="rounded doc-tint px-2 py-1.5 text-[10px] doc-muted">اكتب المبلغ الأجنبي وسعر صرف الوحدة ليُحسب المرحَّل بعملة الدفتر.</div>}
                     <p className="text-[9.5px] leading-4 doc-faint">الدفتر أحادي العملة: القيد يُرحَّل بـ{cur.code} بحاصل التحويل، ويُحفظ المبلغ الأجنبي وسعره على السند وفي وصف القيد للمراجعة. الذمة تنقص بالمحوَّل فقط.</p>
                   </>}
-                </div>
+                </details>
                 {parsedAmountMinor > 0 && <div className="flex items-start gap-1.5 rounded doc-band px-2 py-1.5 text-[10px] leading-5 doc-accent-deep"><FileText size={14} className="mt-0.5 shrink-0" /><span>{amountInWords(parsedAmountMinor, cur)}</span></div>}
               </div>
 

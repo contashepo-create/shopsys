@@ -33,7 +33,7 @@ CREATE TABLE domain_project_extract_lines (
 CREATE INDEX domain_project_extract_lines_boq ON domain_project_extract_lines(boq_item_id,extract_id);
 CREATE TABLE domain_project_costs (
  id INTEGER PRIMARY KEY, position INTEGER NOT NULL UNIQUE CHECK(position >= 0),
- project_id INTEGER NOT NULL REFERENCES domain_projects(id) DEFERRABLE INITIALLY DEFERRED,
+ project_id INTEGER REFERENCES domain_projects(id) DEFERRABLE INITIALLY DEFERRED,
  journal_entry_id INTEGER NOT NULL REFERENCES domain_journal_entries(id) DEFERRABLE INITIALLY DEFERRED,
  expense_number TEXT, invoice_ref TEXT, cost_center_id INTEGER, date TEXT NOT NULL,
  kind TEXT NOT NULL, description TEXT NOT NULL, amount_minor INTEGER NOT NULL,

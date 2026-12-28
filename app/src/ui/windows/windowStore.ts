@@ -884,9 +884,9 @@ export function openEmployeeEditorWindow(employeeId: number, parentId?: string |
 export function openProjectExpenseWindow(preselectProjectId?: number, parentId?: string | null) {
   return useWindowStore.getState().openWindow({
     kind: 'project-expense',
-    title: 'تسجيل مصروف مشروع — جديد',
+    title: 'تسجيل مصروف — جديد',
     subtitle: 'نافذة حرة · تصنيفات تنمو معك',
-    props: preselectProjectId ? { preselectProjectId } : {},
+    props: preselectProjectId != null ? { preselectProjectId } : {},
     parentId: parentId ?? null,
     dedupeKey: null,
     width: 1060, height: 700,

@@ -93,3 +93,12 @@ it('يحافظ على دليل الدفعة والرد ويرفض رداً لد�
   for(const table of ['domain_project_extracts','domain_client_advances','domain_client_advance_refunds','domain_project_finance_manifest'])expect(db.prepare(`SELECT COUNT(*) n FROM ${table}`).get()).toEqual({n:0})
  }finally{db.close()}
 })
+it('يحفظ المصروف العام الصريح null دون مشروع ولا يجيز مشروعاً يتيماً',()=>{
+ const db=memory(),data=input();try{
+  db.exec(project);db.exec(journal)
+  ;(data.projectCosts[0] as {projectId:number|null}).projectId=null
+  importProjectFinanceDraft(db,data)
+  expect(exportProjectFinanceDraft(db)).toEqual(data)
+  expect(db.pragma('foreign_key_check')).toEqual([])
+ }finally{db.close()}
+})
