@@ -91,3 +91,18 @@ it.each(['refuse', 'timeout'] as const)('لا يغلق الأم قسراً إذ�
     expect(child.destroyed).toBe(true)
   } finally { vi.useRealTimers() }
 })
+
+it('يرفض فتح النوافذ الجديدة أثناء حجز ترحيل القاعدة ويستأنف بعد تحريره', async () => {
+  const { initSatelliteWindows } = await import('../desktop/satelliteWindows.ts')
+  const main = { isDestroyed: () => false, webContents: { id: 1, isDestroyed: () => false, send: () => {} } }
+  let busy = true
+  initSatelliteWindows({ getMainWindow: () => main as never, isDev: true, devStartUrl: 'http://example.test', indexFilePath: '', appIndexFileUrl: '', devOrigin: null, preloadPath: '', iconPath: '', log: () => {}, canOpenWindow: () => !busy })
+  const open = fake.handles.get('windows:open')!, section = fake.handles.get('windows:open-section')!
+  const count = fake.windows.length
+  expect(open({ sender: main.webContents }, { windowId: 'blocked' })).toEqual({ ok: false, error: 'database-busy' })
+  expect(section({ sender: main.webContents }, { path: '/sales' })).toEqual({ ok: false, error: 'database-busy' })
+  expect(fake.windows).toHaveLength(count)
+  busy = false
+  expect(open({ sender: main.webContents }, { windowId: 'after-migration' })).toEqual({ ok: true })
+  fake.windows.at(-1).close()
+})

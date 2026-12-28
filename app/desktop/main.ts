@@ -1609,6 +1609,7 @@ function wireIpc(): void {
     iconPath: join(__dirname, '../dist/app-icon.png'),
     log: logLine,
     isSenderAuthorized: isAuthorizedWebContents,
+    canOpenWindow: () => unifiedMigrationPhase === 'idle',
     authorizeSatellite: (id) => { authorizedWebContents.add(id) },
     forgetSatellite: (id) => { authorizedWebContents.delete(id); authAttempts.delete(id) },
   })
