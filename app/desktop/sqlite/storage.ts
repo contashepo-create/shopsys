@@ -132,6 +132,8 @@ export interface OpenOptions {
   branchCode?: string
   /** مجلد النسخ الاحتياطية (نسخة ما قبل الترحيل) — افتراضياً بجوار القاعدة */
   backupsDir?: string
+  /** تفعيل تجريبي صريح لقاعدة مُرحّلة ومتحقق منها مسبقاً. */
+  unifiedRuntime?: { key?: Buffer }
 }
 
 export class ShopsysDatabase {
@@ -140,9 +142,11 @@ export class ShopsysDatabase {
   private readonly branchCode: string
   private readonly backupsDir: string
   private readonly db: Database.Database
+  private readonly unifiedRuntime: { key?: Buffer } | undefined
 
-  private constructor(db: Database.Database, deviceId: string, branchCode: string, backupsDir: string) {
+  private constructor(db: Database.Database, deviceId: string, branchCode: string, backupsDir: string, unifiedRuntime?: { key?: Buffer }) {
     this.db = db
+    this.unifiedRuntime = unifiedRuntime
     this.deviceId = deviceId
     this.branchCode = branchCode
     this.backupsDir = backupsDir
@@ -171,7 +175,8 @@ export class ShopsysDatabase {
       const backupsDir = options.backupsDir ?? join(dirname(dbPath), 'backups')
       mkdirSync(backupsDir, { recursive: true })
       await applyMigrationsTo(db, backupsDir)
-      return new ShopsysDatabase(db, options.deviceId ?? readOrCreateDeviceId(db), options.branchCode ?? readMeta(db, 'branch_code') ?? '', backupsDir)
+      if (options.unifiedRuntime) readVerifiedUnifiedState(db, options.unifiedRuntime.key)
+      return new ShopsysDatabase(db, options.deviceId ?? readOrCreateDeviceId(db), options.branchCode ?? readMeta(db, 'branch_code') ?? '', backupsDir, options.unifiedRuntime)
     } catch (error) {
       db.close()
       throw error
@@ -200,7 +205,7 @@ export class ShopsysDatabase {
     if(input.storeName!=='shopsys-data' && input.storeName!=='shopsys-app')throw new Error('مخزن غير مدعوم في تحديث المجال')
     return this.db.transaction(()=>{
       const verified=readVerifiedUnifiedState(this.db,key)
-      const result=this.saveSnapshot(input)
+      const result=this.saveSnapshotLegacy(input)
       if(!result.replayed){
         if(this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='domain_snapshot_tombstones'").get())this.db.prepare('DELETE FROM domain_snapshot_tombstones WHERE store_name=?').run(input.storeName)
         refreshUnifiedDomain(this.db,verified.roots,key)
@@ -214,7 +219,7 @@ export class ShopsysDatabase {
   saveSnapshotPairWithUnifiedDomain(input: { idempotencyKey:string; snapshots:readonly SaveSnapshotInput[] },key?:Buffer): { results:{storeName:string;revision:number;updatedAt:string}[];replayed:boolean } {
     return this.db.transaction(()=>{
       const verified=readVerifiedUnifiedState(this.db,key)
-      const result=this.saveSnapshotPair(input)
+      const result=this.saveSnapshotPairLegacy(input)
       if(!result.replayed){
         if(this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='domain_snapshot_tombstones'").get())this.db.exec('DELETE FROM domain_snapshot_tombstones')
         refreshUnifiedDomain(this.db,verified.roots,key)
@@ -229,7 +234,7 @@ export class ShopsysDatabase {
     if(input.storeName!=='shopsys-data' && input.storeName!=='shopsys-app')throw new Error('مخزن غير مدعوم في حذف المجال')
     return this.db.transaction(()=>{
       this.getVerifiedUnifiedSnapshotPair(key)
-      const result=this.deleteSnapshot(input)
+      const result=this.deleteSnapshotLegacy(input)
       this.db.exec("CREATE TABLE IF NOT EXISTS domain_snapshot_tombstones (store_name TEXT PRIMARY KEY CHECK(store_name IN ('shopsys-app','shopsys-data')), revision INTEGER NOT NULL) STRICT")
       this.db.prepare('INSERT INTO domain_snapshot_tombstones(store_name,revision) VALUES(?,?) ON CONFLICT(store_name) DO UPDATE SET revision=excluded.revision').run(input.storeName,result.revision)
       const column=input.storeName==='shopsys-app'?'app_revision':'data_revision'
@@ -256,6 +261,14 @@ export class ShopsysDatabase {
 
   /* ── عقد الجسر: اللقطات ── */
   getSnapshot(storeName: string): SnapshotDto {
+    if(this.unifiedRuntime && (storeName==='shopsys-app'||storeName==='shopsys-data')) {
+      const snapshots=this.getVerifiedUnifiedSnapshotPair(this.unifiedRuntime.key)
+      return snapshots[storeName==='shopsys-app'?0:1]
+    }
+    return this.getSnapshotLegacy(storeName)
+  }
+
+  private getSnapshotLegacy(storeName: string): SnapshotDto {
     const row = this.db.prepare('SELECT revision, payload_json, updated_at FROM snapshots WHERE store_name = ?').get(storeName) as
       | { revision: number; payload_json: string | null; updated_at: string }
       | undefined
@@ -264,6 +277,11 @@ export class ShopsysDatabase {
   }
 
   saveSnapshot(input: SaveSnapshotInput): { revision: number; updatedAt: string; replayed?: boolean } {
+    if(this.unifiedRuntime)return this.saveSnapshotWithUnifiedDomain(input,this.unifiedRuntime.key)
+    return this.saveSnapshotLegacy(input)
+  }
+
+  private saveSnapshotLegacy(input: SaveSnapshotInput): { revision: number; updatedAt: string; replayed?: boolean } {
     const updated = nowIso()
     const write = this.db.transaction(() => {
       const row = this.db.prepare('SELECT revision, payload_json, idempotency_key, updated_at FROM snapshots WHERE store_name = ?').get(input.storeName) as
@@ -384,6 +402,7 @@ export class ShopsysDatabase {
 
   /** قراءة متسقة للمراجعتين من اتصال SQLite نفسه؛ لا تُزامن النوافذ الحية. */
   getSnapshotPair(): readonly [SnapshotDto, SnapshotDto] {
+    if(this.unifiedRuntime)return this.getVerifiedUnifiedSnapshotPair(this.unifiedRuntime.key)
     const read = this.db.transaction((): [SnapshotDto, SnapshotDto] => [this.getSnapshot('shopsys-app'), this.getSnapshot('shopsys-data')])
     return read()
   }
@@ -395,6 +414,11 @@ export class ShopsysDatabase {
    * مفتاح الدفعة يحفظ إيصالاً داخل المعاملة، فلا تعيد محاولة رد مفقود كتابتها.
    */
   saveSnapshotPair(input: { idempotencyKey: string; snapshots: readonly SaveSnapshotInput[] }): { results: { storeName: string; revision: number; updatedAt: string }[]; replayed: boolean } {
+    if(this.unifiedRuntime)return this.saveSnapshotPairWithUnifiedDomain(input,this.unifiedRuntime.key)
+    return this.saveSnapshotPairLegacy(input)
+  }
+
+  private saveSnapshotPairLegacy(input: { idempotencyKey: string; snapshots: readonly SaveSnapshotInput[] }): { results: { storeName: string; revision: number; updatedAt: string }[]; replayed: boolean } {
     if (!input || typeof input.idempotencyKey !== 'string' || !/^[A-Za-z0-9_:-]{8,128}$/.test(input.idempotencyKey) || !Array.isArray(input.snapshots) || input.snapshots.length !== 2) throw new Error('طلب معاملة اللقطتين غير صالح')
     const snapshots = [...input.snapshots].sort((a, b) => String(a?.storeName).localeCompare(String(b?.storeName)))
     if (snapshots[0]?.storeName !== 'shopsys-app' || snapshots[1]?.storeName !== 'shopsys-data') throw new Error('معاملة اللقطتين تتطلب مخزن الإعدادات ومخزن البيانات مرة واحدة')
@@ -417,7 +441,7 @@ export class ShopsysDatabase {
           if (!result || typeof result !== 'object' || Array.isArray(result)) throw new Error('إيصال معاملة اللقطتين غير صالح — راجع البيانات')
           const saved = result as Record<string, unknown>
           if (saved.storeName !== snapshot.storeName || saved.revision !== snapshot.expectedRevision + 1 || typeof saved.updatedAt !== 'string') throw new Error('إيصال معاملة اللقطتين غير صالح — راجع البيانات')
-          const current = this.getSnapshot(snapshot.storeName)
+          const current = this.getSnapshotLegacy(snapshot.storeName)
           if (current.revision !== saved.revision || current.payloadJson !== snapshot.payloadJson || current.updatedAt !== saved.updatedAt) throw new Error('تعارض إعادة معاملة اللقطتين: تغيرت إحدى اللقطتين بعد الحفظ — راجع البيانات')
         }
         return { results: results as { storeName: string; revision: number; updatedAt: string }[], replayed: true }
@@ -425,14 +449,14 @@ export class ShopsysDatabase {
       // الجداول لا تحمل اسم المخزن: مجموعة تختفي من إحدى اللقطتين قد توسم
       // صفوف الأخرى كمحذوفة. افحص القديم والجديد للطرفين داخل المعاملة.
       const collections = snapshots.map(snapshot => {
-        const previous = this.getSnapshot(snapshot.storeName).payloadJson
+        const previous = this.getSnapshotLegacy(snapshot.storeName).payloadJson
         let oldState: Record<string, unknown>
         try { oldState = previous == null ? {} : pairSnapshotState(previous) } catch { throw new Error('اللقطة المحلية القديمة غير قابلة للفحص — راجع البيانات') }
         const nextState = pairSnapshotState(snapshot.payloadJson)
         return new Set([...Object.keys(oldState).filter(key => Array.isArray(oldState[key])), ...Object.keys(nextState).filter(key => Array.isArray(nextState[key]))])
       })
       if ([...collections[0]].some(key => collections[1].has(key))) throw new Error('مجموعات اللقطتين متداخلة في جداول SQLite — راجع التصميم قبل الحفظ')
-      const results = snapshots.map(snapshot => ({ storeName: snapshot.storeName, ...this.saveSnapshot(snapshot) }))
+      const results = snapshots.map(snapshot => ({ storeName: snapshot.storeName, ...this.saveSnapshotLegacy(snapshot) }))
       this.db.prepare('INSERT INTO snapshot_pair_receipts (idempotency_key, request_hash, result_json) VALUES (?, ?, ?)').run(input.idempotencyKey, digest, JSON.stringify(results))
       return { results, replayed: false }
     })
@@ -441,6 +465,11 @@ export class ShopsysDatabase {
 
   /** إبطال اللقطة (إعادة تعيين المتجر) — الأثر في journal/audit/المجموعات باقٍ */
   deleteSnapshot(input: { storeName: string; expectedRevision: number }): { revision: number; updatedAt: string } {
+    if(this.unifiedRuntime)return this.deleteSnapshotWithUnifiedDomain(input,this.unifiedRuntime.key)
+    return this.deleteSnapshotLegacy(input)
+  }
+
+  private deleteSnapshotLegacy(input: { storeName: string; expectedRevision: number }): { revision: number; updatedAt: string } {
     const updated = nowIso()
     return this.db.transaction(() => {
       const result = this.db

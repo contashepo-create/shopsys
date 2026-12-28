@@ -230,6 +230,41 @@ describe('تركيب اللقطات في ملف SQLite منفصل تجريبيا
    expect(x.database.getSnapshotPair()).toEqual(before);expect(x.database.getVerifiedUnifiedSnapshotPair()[0].revision).toBe(before[0].revision)
   }finally{x.close()}
  })
+ it('يوجه الواجهة المعتادة للمجال عند التفعيل الصريح ويختبر الدفعات والحذف والتعارض والتراجع',async()=>{
+  const x=await fixture();let first:ShopsysDatabase|undefined,second:ShopsysDatabase|undefined
+  try{
+   await x.database.migrateUnifiedSnapshots()
+   const options={backupsDir:join(x.dir,'backups'),deviceId:'test',unifiedRuntime:{}}
+   first=await ShopsysDatabase.open(join(x.dir,'source.db'),options)
+   second=await ShopsysDatabase.open(join(x.dir,'source.db'),options)
+   const before=first.getSnapshotPair(),stale=second.getSnapshotPair()
+   expect(JSON.parse(before[0].payloadJson!)).toEqual(JSON.parse(x.database.getSnapshot('shopsys-app').payloadJson!))
+   const app=JSON.parse(before[0].payloadJson!),data=JSON.parse(before[1].payloadJson!)
+   app.state.theme=app.state.theme==='dark'?'light':'dark';data.state.unknownHistorical={nested:[null,'قديم',{amount:25}]}
+   const request={idempotencyKey:'runtime-pair-01',snapshots:[{storeName:'shopsys-app',expectedRevision:before[0].revision,payloadJson:JSON.stringify(app)},{storeName:'shopsys-data',expectedRevision:before[1].revision,payloadJson:JSON.stringify(data)}]}
+   const saved=first.saveSnapshotPair(request)
+   expect(first.saveSnapshotPair(request).replayed).toBe(true)
+   expect(JSON.parse(first.getSnapshot('shopsys-data').payloadJson!).state.unknownHistorical).toEqual(data.state.unknownHistorical)
+   expect(()=>second!.saveSnapshot({storeName:'shopsys-app',expectedRevision:stale[0].revision,payloadJson:stale[0].payloadJson!})).toThrow(/تعارض/)
+   const after=first.getSnapshotPair(),invalid=JSON.parse(after[0].payloadJson!);invalid.state.einvoice.enabled='invalid'
+   expect(()=>first!.saveSnapshot({storeName:'shopsys-app',expectedRevision:after[0].revision,payloadJson:JSON.stringify(invalid)})).toThrow()
+   expect(first.getSnapshotPair()).toEqual(after)
+   const deleted=first.deleteSnapshot({storeName:'shopsys-data',expectedRevision:saved.results.find(row=>row.storeName==='shopsys-data')!.revision})
+   expect(first.getSnapshot('shopsys-data')).toMatchObject({revision:deleted.revision,payloadJson:null})
+   first.saveSnapshot({storeName:'shopsys-data',expectedRevision:deleted.revision,payloadJson:JSON.stringify(data)})
+   expect(JSON.parse(second.getSnapshot('shopsys-data').payloadJson!).state.unknownHistorical).toEqual(data.state.unknownHistorical)
+  }finally{second?.close();first?.close();x.close()}
+ })
+ it('يفشل فتح الوضع الموحد عند غياب الإسقاط أو تقادمه دون تغيير اللقطات',async()=>{
+  const x=await fixture();try{
+   const before=x.database.getSnapshotPair(),options={backupsDir:join(x.dir,'backups'),deviceId:'test',unifiedRuntime:{}}
+   await expect(ShopsysDatabase.open(join(x.dir,'source.db'),options)).rejects.toThrow()
+   expect(x.database.getSnapshotPair()).toEqual(before)
+   await x.database.migrateUnifiedSnapshots()
+   x.database.raw.prepare("UPDATE snapshots SET revision=revision+1 WHERE store_name='shopsys-data'").run()
+   await expect(ShopsysDatabase.open(join(x.dir,'source.db'),options)).rejects.toThrow(/متقادم/)
+  }finally{x.close()}
+ })
  it('يفشل على لقطة معطوبة ولا يترك جدول مجال أو يغير اللقطة',async()=>{
   const x=await fixture();try{
    x.database.raw.prepare("UPDATE snapshots SET payload_json=? WHERE store_name='shopsys-data'").run('{bad')
