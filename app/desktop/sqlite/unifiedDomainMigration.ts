@@ -51,3 +51,31 @@ export function materializeUnifiedDomain(db:Database.Database,key?:Buffer): {tab
   return {tables:tables.length,rows:total}
  } finally {memory.close()}
 }
+
+/** ترقية إسقاط المصروفات التجريبي القديم فقط؛ لا تُستدعى تلقائياً على قاعدة التطبيق. */
+export function upgradeLegacyProjectCostProjection(db:Database.Database):void {
+ if(!db.inTransaction || db.readonly || db.name===':memory:' || db.pragma('foreign_keys',{simple:true})!==1)throw new Error('ترقية الإسقاط تتطلب حجز قاعدة ملف ومعاملة ومفاتيح خارجية')
+ const ddl=UNIFIED_DOMAIN_SQL.join('\n').match(/CREATE TABLE domain_project_costs \([\s\S]*?\n\) STRICT;/)?.[0]
+ if(!ddl)throw new Error('تعريف إسقاط المصروفات غير متاح')
+ const legacy=ddl.replace('project_id INTEGER REFERENCES', 'project_id INTEGER NOT NULL REFERENCES')
+ if(legacy===ddl)throw new Error('تعريف الإسقاط القديم غير متاح')
+ const normalize=(text:string)=>text.replace(/;\s*$/, '').replace(/\s+/g,' ').trim()
+ const stored=db.prepare("SELECT sql FROM sqlite_schema WHERE type='table' AND name='domain_project_costs'").get() as {sql:string}|undefined
+ if(!stored||normalize(stored.sql)!==normalize(legacy))throw new Error('مخطط إسقاط المصروفات ليس الإصدار القديم المعروف — لم تتغير البيانات')
+ const attached=db.prepare("SELECT type,name,sql FROM sqlite_schema WHERE tbl_name='domain_project_costs' AND type IN ('index','trigger') AND sql IS NOT NULL ORDER BY name").all() as {type:string;name:string;sql:string}[]
+ const expected=[
+  {type:'index',name:'domain_project_costs_journal',sql:'CREATE INDEX domain_project_costs_journal ON domain_project_costs(journal_entry_id)'},
+  {type:'index',name:'domain_project_costs_project_date',sql:'CREATE INDEX domain_project_costs_project_date ON domain_project_costs(project_id,date,position)'},
+ ]
+ if(!isDeepStrictEqual(attached.map(row=>({...row,sql:normalize(row.sql)})),expected))throw new Error('فهارس أو مشغلات إسقاط المصروفات غير متوقعة — لم تتغير البيانات')
+ const tables=db.prepare("SELECT name FROM sqlite_schema WHERE type='table' AND name NOT GLOB 'sqlite_*'").all() as {name:string}[]
+ for(const table of tables){
+  const foreign=db.pragma(`foreign_key_list(${quote(table.name)})`) as {table:string}[]
+  if(foreign.some(row=>row.table==='domain_project_costs'))throw new Error('مرجع خارجي غير متوقع لإسقاط المصروفات — لم تتغير البيانات')
+ }
+ const columns=(db.pragma('table_info(domain_project_costs)') as {name:string}[]).map(row=>quote(row.name)).join(',')
+ db.exec(ddl.replace('CREATE TABLE domain_project_costs', 'CREATE TABLE domain_project_costs_upgrade'))
+ db.exec(`INSERT INTO domain_project_costs_upgrade (${columns}) SELECT ${columns} FROM domain_project_costs`)
+ db.exec('DROP TABLE domain_project_costs; ALTER TABLE domain_project_costs_upgrade RENAME TO domain_project_costs')
+ for(const index of expected)db.exec(index.sql)
+}

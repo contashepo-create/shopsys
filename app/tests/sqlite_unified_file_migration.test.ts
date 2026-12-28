@@ -195,6 +195,68 @@ describe('تركيب اللقطات في ملف SQLite منفصل تجريبيا
    expect(x.database.getVerifiedUnifiedSnapshotPair()).toEqual(after)
   }finally{x.close()}
  })
+ it('يرقّي مخطط المصروفات القديم بنسخة احتياطية، ويرجع التغيير إذا فشل تحقق الإسقاط',async()=>{
+  const x=await fixture();const original=useRawDataStore.getState(), originalApp=useAppStore.getState();try{
+   const setup={...originalApp.setup,completed:true,activityId:'contracting' as const,countryCode:'EG',allowNegativeTreasury:true}
+   useAppStore.setState({setup,companySetup:setup})
+   useRawDataStore.setState({...original,currentUserId:null,activeBranchId:null,branches:[],projects:[],projectCosts:[],journal:[]} as never)
+   const project=useRawDataStore.getState().addProject({nameAr:'مشروع',clientName:'',contractValueMinor:10000,retentionPercent:0,startDate:'2026-01-01',notes:''})
+   useRawDataStore.getState().addProjectCost({projectId:project.id,payment:'cash',amountMinor:1000,description:'تكلفة محفوظة'})
+   const oldData=JSON.parse(x.database.getSnapshot('shopsys-data').payloadJson!)
+   oldData.state={...oldData.state,projects:useRawDataStore.getState().projects,projectCosts:useRawDataStore.getState().projectCosts,journal:useRawDataStore.getState().journal}
+   x.database.raw.prepare("UPDATE snapshots SET payload_json=? WHERE store_name='shopsys-data'").run(JSON.stringify(oldData))
+   await x.database.migrateUnifiedSnapshots()
+   const costsBefore=x.database.raw.prepare('SELECT * FROM domain_project_costs ORDER BY id').all()
+   expect(costsBefore).toHaveLength(1)
+   const schema=x.database.raw.prepare("SELECT sql FROM sqlite_schema WHERE type='table' AND name='domain_project_costs'").get() as {sql:string}
+   const legacy=schema.sql.replace('project_id INTEGER REFERENCES','project_id INTEGER NOT NULL REFERENCES')
+   expect(legacy).not.toBe(schema.sql)
+   x.database.raw.exec(`CREATE TEMP TABLE preserved_costs AS SELECT * FROM domain_project_costs; DROP TABLE domain_project_costs; ${legacy}; INSERT INTO domain_project_costs SELECT * FROM preserved_costs; DROP TABLE preserved_costs; CREATE INDEX domain_project_costs_project_date ON domain_project_costs(project_id,date,position); CREATE INDEX domain_project_costs_journal ON domain_project_costs(journal_entry_id)`)
+   const snapshots=x.database.getSnapshotPair()
+   x.database.raw.exec('CREATE INDEX unexpected_cost_index ON domain_project_costs(kind)')
+   await expect(x.database.upgradeLegacyUnifiedProjectCosts()).rejects.toThrow(/فهارس أو مشغلات/)
+   expect((x.database.raw.pragma('table_info(domain_project_costs)') as {name:string;notnull:number}[]).find(c=>c.name==='project_id')?.notnull).toBe(1)
+   x.database.raw.exec('DROP INDEX unexpected_cost_index')
+   // فساد دليل التقادم يمنع الترقية بعد إنشاء الجدول الجديد ويعيد القديم.
+   x.database.raw.exec('UPDATE domain_migration_info SET stale=1')
+   await expect(x.database.upgradeLegacyUnifiedProjectCosts()).rejects.toThrow(/متقادم/)
+   expect((x.database.raw.pragma('table_info(domain_project_costs)') as {name:string;notnull:number}[]).find(c=>c.name==='project_id')?.notnull).toBe(1)
+   expect(x.database.getSnapshotPair()).toEqual(snapshots)
+   x.database.raw.exec('UPDATE domain_migration_info SET stale=0')
+   const result=await x.database.upgradeLegacyUnifiedProjectCosts()
+   const backup=new Database(result.backupPath,{readonly:true});try{
+    expect((backup.pragma('table_info(domain_project_costs)') as {name:string;notnull:number}[]).find(c=>c.name==='project_id')?.notnull).toBe(1)
+   }finally{backup.close()}
+   expect((x.database.raw.pragma('table_info(domain_project_costs)') as {name:string;notnull:number}[]).find(c=>c.name==='project_id')?.notnull).toBe(0)
+   expect(x.database.getSnapshotPair()).toEqual(snapshots)
+   expect(x.database.raw.prepare('SELECT * FROM domain_project_costs ORDER BY id').all()).toEqual(costsBefore)
+   expect(x.database.getVerifiedUnifiedSnapshotPair().map(row=>row.revision)).toEqual(snapshots.map(row=>row.revision))
+   const general=useRawDataStore.getState().addProjectCost({projectId:null,payment:'cash',amountMinor:300,description:'عام بعد الترقية'})
+   const next=JSON.parse(snapshots[1].payloadJson!)
+   next.state.projectCosts=useRawDataStore.getState().projectCosts;next.state.journal=useRawDataStore.getState().journal
+   x.database.saveSnapshotWithUnifiedDomain({storeName:'shopsys-data',expectedRevision:snapshots[1].revision,payloadJson:JSON.stringify(next)})
+   expect(x.database.raw.prepare('SELECT project_id,amount_minor FROM domain_project_costs WHERE id=?').get(general.id)).toEqual({project_id:null,amount_minor:300})
+  }finally{useRawDataStore.setState(original);useAppStore.setState(originalApp);x.close()}
+ })
+ it('يحفظ الدفعة بعد التحقق من لقطة قديمة مشفرة دون تعديلها عند فشل المفتاح',async()=>{
+  const x=await fixture();try{
+   await x.database.migrateUnifiedSnapshots()
+   const before=x.database.getSnapshotPair(),key=randomBytes(32),iv=randomBytes(12)
+   const cipher=createCipheriv('aes-256-gcm',key,iv)
+   const bytes=Buffer.concat([cipher.update(before[1].payloadJson!,'utf8'),cipher.final(),cipher.getAuthTag()])
+   const encrypted=`enc:v1:${iv.toString('base64url')}:${bytes.toString('base64url')}`
+   x.database.raw.transaction(()=>{x.database.raw.prepare("UPDATE snapshots SET payload_json=? WHERE store_name='shopsys-data'").run(encrypted);x.database.raw.exec('UPDATE domain_migration_info SET stale=0')})()
+   const original=x.database.getSnapshotPair(),app=JSON.parse(before[0].payloadJson!),data=JSON.parse(before[1].payloadJson!)
+   app.state.theme=app.state.theme==='dark'?'light':'dark';data.state.legacyBatch={history:[100,null,'محفوظ']}
+   const request={idempotencyKey:'encrypted-batch-01',snapshots:[{storeName:'shopsys-app',expectedRevision:before[0].revision,payloadJson:JSON.stringify(app)},{storeName:'shopsys-data',expectedRevision:before[1].revision,payloadJson:JSON.stringify(data)}]}
+   expect(()=>x.database.saveSnapshotPairWithUnifiedDomain(request,randomBytes(32))).toThrow(/المفتاح غير مطابق/)
+   expect(x.database.getSnapshotPair()).toEqual(original)
+   expect(x.database.saveSnapshotPairWithUnifiedDomain(request,key).replayed).toBe(false)
+   expect(x.database.saveSnapshotPairWithUnifiedDomain(request,key).replayed).toBe(true)
+   const after=x.database.getVerifiedUnifiedSnapshotPair(key)
+   expect(JSON.parse(after[0].payloadJson!)).toEqual(app);expect(JSON.parse(after[1].payloadJson!)).toEqual(data)
+  }finally{x.close()}
+ })
  it('يرفض كتابة نافذة ثانية بمراجعة قديمة دون إسقاط التحديث الأول',async()=>{
   const x=await fixture();let other:ShopsysDatabase|undefined
   try{

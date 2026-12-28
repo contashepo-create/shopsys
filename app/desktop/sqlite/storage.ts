@@ -22,7 +22,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { COLLECTION_TABLE_SQL, DOC_NUMBER_FIELDS, MIGRATIONS, SCHEMA_VERSION } from './schema.ts'
 import { SnowflakeGenerator } from './snowflake.ts'
 import { projectJournalEntryLines, assertJournalLineProjectionCurrent } from './journalLinesProjection.ts'
-import { materializeUnifiedDomain } from './unifiedDomainMigration.ts'
+import { materializeUnifiedDomain, upgradeLegacyProjectCostProjection } from './unifiedDomainMigration.ts'
 import { readVerifiedUnifiedSnapshots, readVerifiedUnifiedState, type VerifiedDomainSnapshot } from './unifiedDomainReader.ts'
 import { refreshUnifiedDomain } from './unifiedDomainRefresh.ts'
 
@@ -195,6 +195,16 @@ export class ShopsysDatabase {
     return {backupPath:migrated.backupPath,...migrated.result}
   }
 
+  /** ترقية اختبارية منفصلة للإسقاط القديم بعد نسخة وقفل؛ لا تُفعّل تلقائياً. */
+  async upgradeLegacyUnifiedProjectCosts(key?:Buffer):Promise<{backupPath:string}> {
+    const migrated=await withVerifiedMigrationReservation(this.db,this.backupsDir,101,()=>{
+      upgradeLegacyProjectCostProjection(this.db)
+      this.getVerifiedUnifiedSnapshotPair(key)
+      if(this.db.pragma('integrity_check',{simple:true})!=='ok')throw new Error('فشل فحص قاعدة المجال — أُلغيت الترقية')
+    })
+    return {backupPath:migrated.backupPath}
+  }
+
   /** قراءة تجريبية متحققة للمراجعة فقط؛ ليست مسار ترطيب التطبيق بعد. */
   getVerifiedUnifiedSnapshotPair(key?:Buffer): readonly [VerifiedDomainSnapshot,VerifiedDomainSnapshot] {
     return readVerifiedUnifiedSnapshots(this.db,key)
@@ -219,7 +229,7 @@ export class ShopsysDatabase {
   saveSnapshotPairWithUnifiedDomain(input: { idempotencyKey:string; snapshots:readonly SaveSnapshotInput[] },key?:Buffer): { results:{storeName:string;revision:number;updatedAt:string}[];replayed:boolean } {
     return this.db.transaction(()=>{
       const verified=readVerifiedUnifiedState(this.db,key)
-      const result=this.saveSnapshotPairLegacy(input)
+      const result=this.saveSnapshotPairLegacy(input, verified.snapshots)
       if(!result.replayed){
         if(this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='domain_snapshot_tombstones'").get())this.db.exec('DELETE FROM domain_snapshot_tombstones')
         refreshUnifiedDomain(this.db,verified.roots,key)
@@ -418,7 +428,7 @@ export class ShopsysDatabase {
     return this.saveSnapshotPairLegacy(input)
   }
 
-  private saveSnapshotPairLegacy(input: { idempotencyKey: string; snapshots: readonly SaveSnapshotInput[] }): { results: { storeName: string; revision: number; updatedAt: string }[]; replayed: boolean } {
+  private saveSnapshotPairLegacy(input: { idempotencyKey: string; snapshots: readonly SaveSnapshotInput[] }, verifiedPrevious?: readonly VerifiedDomainSnapshot[]): { results: { storeName: string; revision: number; updatedAt: string }[]; replayed: boolean } {
     if (!input || typeof input.idempotencyKey !== 'string' || !/^[A-Za-z0-9_:-]{8,128}$/.test(input.idempotencyKey) || !Array.isArray(input.snapshots) || input.snapshots.length !== 2) throw new Error('طلب معاملة اللقطتين غير صالح')
     const snapshots = [...input.snapshots].sort((a, b) => String(a?.storeName).localeCompare(String(b?.storeName)))
     if (snapshots[0]?.storeName !== 'shopsys-app' || snapshots[1]?.storeName !== 'shopsys-data') throw new Error('معاملة اللقطتين تتطلب مخزن الإعدادات ومخزن البيانات مرة واحدة')
@@ -449,7 +459,11 @@ export class ShopsysDatabase {
       // الجداول لا تحمل اسم المخزن: مجموعة تختفي من إحدى اللقطتين قد توسم
       // صفوف الأخرى كمحذوفة. افحص القديم والجديد للطرفين داخل المعاملة.
       const collections = snapshots.map(snapshot => {
-        const previous = this.getSnapshotLegacy(snapshot.storeName).payloadJson
+        const original = this.getSnapshotLegacy(snapshot.storeName)
+        const verified = verifiedPrevious?.find(row => row.storeName === snapshot.storeName)
+        if (verifiedPrevious && (!verified || verified.revision !== original.revision)) throw new Error('مراجعة اللقطة المتحققة تغيرت قبل حفظ الدفعة')
+        // الجذر فُك وطُوبق مع المجال داخل المعاملة؛ لا نستبدل اللقطة القديمة أثناء الفحص.
+        const previous = verified ? verified.payloadJson : original.payloadJson
         let oldState: Record<string, unknown>
         try { oldState = previous == null ? {} : pairSnapshotState(previous) } catch { throw new Error('اللقطة المحلية القديمة غير قابلة للفحص — راجع البيانات') }
         const nextState = pairSnapshotState(snapshot.payloadJson)
