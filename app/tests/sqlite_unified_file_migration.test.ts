@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import Database from 'better-sqlite3'
 import { describe,expect,it } from 'vitest'
 import { ShopsysDatabase } from '../desktop/sqlite/storage.ts'
+import { commitHistoryCheckedRestorePair } from '../desktop/sqlite/restorePairHistory.ts'
 import { useRawDataStore } from '../src/data/repo.ts'
 import { useAppStore } from '../src/stores/app.store.ts'
 
@@ -349,3 +350,18 @@ it('يُرحّل مصروف الشركة العام بلا مشروع ويحفظ
   expect(x.database.raw.pragma('foreign_key_check')).toEqual([])
  }finally{x.close()}
 })
+it('يجرب حجز التاريخ والأدلة والاستعادة الذرية مع مسار المجال الموحد المفعّل صراحة',async()=>{
+  const x=await fixture(); let runtime:ShopsysDatabase | null=null, originalClosed=false
+  try {
+   await x.database.migrateUnifiedSnapshots()
+   x.database.close();originalClosed=true
+   runtime=await ShopsysDatabase.open(join(x.dir,'source.db'),{backupsDir:join(x.dir,'backups'),deviceId:'test',unifiedRuntime:{}})
+   const before=runtime.getSnapshotPair()
+   const request={idempotencyKey:'verified-restore-unified-01',snapshots:before.map(row=>({storeName:row.storeName,expectedRevision:row.revision,payloadJson:row.payloadJson!}))}
+   expect(commitHistoryCheckedRestorePair(runtime,request,Buffer.alloc(0)).replayed).toBe(false)
+   expect(commitHistoryCheckedRestorePair(runtime,request,Buffer.alloc(0)).replayed).toBe(true)
+   const after=runtime.getVerifiedUnifiedSnapshotPair()
+   expect(after.map(row=>row.revision)).toEqual(before.map(row=>row.revision+1))
+   expect(after.map(row=>JSON.parse(row.payloadJson!))).toEqual(before.map(row=>JSON.parse(row.payloadJson!)))
+  }finally{runtime?.close();if(!originalClosed)x.database.close();rmSync(x.dir,{recursive:true,force:true})}
+ })
