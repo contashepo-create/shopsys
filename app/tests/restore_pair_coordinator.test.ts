@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto'
+import { createCipheriv, createHash, randomBytes } from 'node:crypto'
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -225,6 +225,28 @@ describe('المنسق المعزول للاستعادة والصلاحية وا
       expect(legacy.getSnapshotPair().map(row=>row.revision)).toEqual(before.map(row=>row.revision))
       expect(JSON.parse(legacy.getSnapshot('shopsys-app').payloadJson!)).toEqual(app)
     } finally { legacy?.close(); runtime?.close(); x.close() }
+  })
+
+  it('يقارن نسختي اللقطة المشفرة الفعلية ثم يستعيد في الوضع الموحّد', async () => {
+    const x = await fixture(); let runtime: ShopsysDatabase | undefined
+    try {
+      const partialize = useAppStore.persist.getOptions().partialize!
+      x.db.saveSnapshot({ storeName:'shopsys-app',expectedRevision:1,payloadJson:wrap(partialize(useAppStore.getState()) as object) })
+      const plain=wrap({ ...useRawDataStore.getState(), ownerPinHash:hash }),key=randomBytes(32),iv=randomBytes(12),cipher=createCipheriv('aes-256-gcm',key,iv)
+      const encrypted=`enc:v1:${iv.toString('base64url')}:${Buffer.concat([cipher.update(plain,'utf8'),cipher.final(),cipher.getAuthTag()]).toString('base64url')}`
+      x.db.raw.prepare("UPDATE snapshots SET revision=revision+1,payload_json=? WHERE store_name='shopsys-data'").run(encrypted)
+      await x.db.transitionUnifiedRuntime('active',key)
+      runtime=await ShopsysDatabase.open(join(x.dir,'main.db'),{backupsDir:join(x.dir,'backup'),unifiedRuntimeKey:key})
+      const live=runtime,before=live.getSnapshotPair(),ctx:RestoreContext={...x.ctx,database:live}
+      const c=new RestorePairCoordinator(live,key,()=>ctx,async()=>{
+        const one=join(x.dir,'encrypted-one'),two=join(x.dir,'encrypted-two');mkdirSync(one);mkdirSync(two)
+        const paths=[join(one,'copy.db'),join(two,'copy.db')];await live.raw.backup(paths[0]);await live.raw.backup(paths[1]);return paths
+      })
+      const request={idempotencyKey:'encrypted-runtime-restore',snapshots:before.map(row=>({storeName:row.storeName,expectedRevision:row.revision,payloadJson:row.payloadJson!}))}
+      await c.restore({senderId:1,userId:null,pin,request})
+      expect(c.mayRestart(1)).toBe(true)
+      expect(JSON.parse(live.getSnapshot('shopsys-data').payloadJson!)).toEqual(JSON.parse(plain))
+    } finally { runtime?.close(); x.close() }
   })
 
 })
