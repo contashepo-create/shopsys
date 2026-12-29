@@ -121,6 +121,8 @@ const DOCUMENTED_DEAD_FILES = new Map([
   ['desktop/sqlite/ledgerRepairTrial.ts', 'تجربة تصحيح أدلة على نسخة معزولة — غير موصلة بالإنتاج'],
   ['desktop/sqlite/shadowProjection.ts', 'إسقاط لقطات معزول — مختبر وغير موصل بالإنتاج'],
   ['desktop/sqlite/restorePairEvidence.ts', 'مطابقة تجريبية لأدلة اليومية والتدقيق داخل معاملة الاستعادة المعزولة'],
+  ['desktop/restoreAuthorization.ts', 'فحص تجريبي لصلاحية الاستعادة في العملية الرئيسية، غير موصول بالقنوات حتى اكتمال التنسيق'],
+  ['desktop/sqlite/restorePairCoordinator.ts', 'منسق تجريبي للصلاحية والنسخ ومعاملة الزوج، غير موصول بواجهة أو IPC'],
   ['desktop/sqlite/restorePairHistory.ts', 'فحص تجريبي لتاريخ دفعة الاستعادة داخل حجز SQLite، لم يُربط بإنتاج'],
   ['desktop/sqlite/atomicRestoreReservation.ts', 'حجز تجريبي للاستعادة الذرية — اختبارات مستقلة بلا ربط IPC أو واجهة'],
   ['desktop/sqlite/snapshotBundleTrial.ts', 'حزمة قاعدة ومرفقات تجريبية معزولة — مختبرة وغير موصلة بالإنتاج'],
