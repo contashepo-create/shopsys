@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { ShopsysDatabase } from '../desktop/sqlite/storage.ts'
+import { AtomicRestoreReservation } from '../desktop/sqlite/atomicRestoreReservation.ts'
 import { assertRestorePairHistory, commitHistoryCheckedRestorePair } from '../desktop/sqlite/restorePairHistory.ts'
 
 const wrap = (state: object) => JSON.stringify({ state, version: 1 })
@@ -163,18 +164,64 @@ describe('فحص مستقل لتاريخ الاستعادة تحت حجز SQLite
     const Database = (await import('better-sqlite3')).default
     const other = new Database(join((x.db.raw as unknown as { name: string }).name))
     other.pragma('busy_timeout = 0')
-    const save = x.db.saveSnapshotPair.bind(x.db)
+    const save = x.db.saveRestorePairWithLegacyKey.bind(x.db)
     try {
       let attempted = false
-      x.db.saveSnapshotPair = (input) => {
+      x.db.saveRestorePairWithLegacyKey = (input, secret) => {
         attempted = true
         expect(() => other.prepare("UPDATE snapshots SET revision=revision+1 WHERE store_name='shopsys-data'").run()).toThrow(/locked/)
-        return save(input)
+        return save(input, secret)
       }
       expect(commitHistoryCheckedRestorePair(x.db, x.request, key).replayed).toBe(false)
       expect(attempted).toBe(true)
       expect(x.db.getSnapshotPair().map(row => row.revision)).toEqual([2, 2])
     } finally { other.close(); x.close() }
+  })
+
+  it('يقبل استعادة لقطة سابقة مشفرة بالمفتاح الصحيح دون تعديلها عند فشل المفتاح', async () => {
+    const x = await fixture()
+    try {
+      const secret = randomBytes(32), iv = randomBytes(12), cipher = createCipheriv('aes-256-gcm', secret, iv)
+      const plain = x.request.snapshots[1].payloadJson
+      const bytes = Buffer.concat([cipher.update(plain, 'utf8'), cipher.final(), cipher.getAuthTag()])
+      const encrypted = `enc:v1:${iv.toString('base64url')}:${bytes.toString('base64url')}`
+      x.db.raw.prepare("UPDATE snapshots SET payload_json=? WHERE store_name='shopsys-data'").run(encrypted)
+      const before = x.db.getSnapshotPair()
+      expect(() => commitHistoryCheckedRestorePair(x.db, x.request, randomBytes(32))).toThrow(/فكها/)
+      expect(x.db.getSnapshotPair()).toEqual(before)
+      expect(commitHistoryCheckedRestorePair(x.db, x.request, secret).replayed).toBe(false)
+      expect(x.db.getSnapshotPair()[1].payloadJson).toBe(plain)
+      expect(commitHistoryCheckedRestorePair(x.db, x.request, secret).replayed).toBe(true)
+    } finally { x.close() }
+  })
+
+  it('يربط تجربة الحجز بالتحقق الفعلي ويغلق بعد النجاح ويرفض النوافذ والمصدر غير الموثوق', async () => {
+    const x = await fixture()
+    try {
+      const guard = new AtomicRestoreReservation({ saveSnapshotPair: input => commitHistoryCheckedRestorePair(x.db, input, key) })
+      const identity = { senderId: 8, mainWindowId: 8, authorized: true, trusted: true, satelliteCount: 0 }
+      const before = x.db.getSnapshotPair()
+      expect(() => guard.commit({ ...identity, trusted: false }, x.request)).toThrow()
+      expect(() => guard.commit({ ...identity, satelliteCount: 1 }, x.request)).toThrow()
+      expect(x.db.getSnapshotPair()).toEqual(before)
+      expect(guard.commit(identity, x.request).replayed).toBe(false)
+      expect(guard.blocksWrites()).toBe(true)
+      expect(guard.blocksWindowOpen()).toBe(true)
+      expect(guard.mayRestart(8)).toBe(true)
+      expect(() => guard.commit(identity, x.request)).toThrow()
+    } finally { x.close() }
+  })
+  it('يحرر الحجز التجريبي عند رفض الأدلة ويتراجع عن اللقطتين', async () => {
+    const x = await fixture()
+    try {
+      const guard = new AtomicRestoreReservation({ saveSnapshotPair: input => commitHistoryCheckedRestorePair(x.db, input, key) })
+      const identity = { senderId: 8, mainWindowId: 8, authorized: true, trusted: true, satelliteCount: 0 }
+      x.request.snapshots[1].payloadJson = wrap({ journal: [], projects: [], customers: [], auditLog: [] })
+      const before = x.db.getSnapshotPair()
+      expect(() => guard.commit(identity, x.request)).toThrow(/customers/)
+      expect(guard.blocksWrites()).toBe(false)
+      expect(x.db.getSnapshotPair()).toEqual(before)
+    } finally { x.close() }
   })
 
 })

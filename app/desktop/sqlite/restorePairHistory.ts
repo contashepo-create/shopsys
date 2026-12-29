@@ -72,7 +72,7 @@ export function commitHistoryCheckedRestorePair(db: ShopsysDatabase, input: Pair
     const checked = db.raw.prepare('SELECT 1 FROM history_checked_restore_receipts WHERE idempotency_key = ?').get(input?.idempotencyKey)
     if (checked) {
       // saveSnapshotPair يفحص تطابق الطلب الكامل واللقطتين الحاليتين قبل رد الإيصال.
-      const replay = db.saveSnapshotPair(input)
+      const replay = db.saveRestorePairWithLegacyKey(input, key)
       if (!replay.replayed) throw new Error('إيصال الاستعادة المتحقق غير مطابق — راجع البيانات')
       const data = input.snapshots.find(row => row.storeName === 'shopsys-data')
       if (!data) throw new Error('لقطة البيانات مفقودة من الإيصال')
@@ -81,7 +81,7 @@ export function commitHistoryCheckedRestorePair(db: ShopsysDatabase, input: Pair
     }
     assertRestorePairHistory(db, input, key)
     const before = readRestoreEvidence(db.raw)
-    const saved = db.saveSnapshotPair(input)
+    const saved = db.saveRestorePairWithLegacyKey(input, key)
     // لا نمنح علامة تحقق لإيصال عادي قديم مرّ خارج هذا المسار.
     if (saved.replayed) throw new Error('إيصال الاستعادة لم يُتحقق من تاريخه — راجع البيانات')
     const data = input.snapshots.find(row => row.storeName === 'shopsys-data')!

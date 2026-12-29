@@ -25,6 +25,7 @@ import { projectJournalEntryLines, assertJournalLineProjectionCurrent } from './
 import { materializeUnifiedDomain, upgradeLegacyProjectCostProjection } from './unifiedDomainMigration.ts'
 import { readVerifiedUnifiedSnapshots, readVerifiedUnifiedState, type VerifiedDomainSnapshot } from './unifiedDomainReader.ts'
 import { refreshUnifiedDomain } from './unifiedDomainRefresh.ts'
+import { decryptSnapshot } from '../snapshotKeyProbe.ts'
 
 /* ── عقد الجسر (مطابق لـ src/data/desktopBridge.ts — المصدر: المُصيّر) ── */
 export interface SnapshotDto {
@@ -426,6 +427,23 @@ export class ShopsysDatabase {
   saveSnapshotPair(input: { idempotencyKey: string; snapshots: readonly SaveSnapshotInput[] }): { results: { storeName: string; revision: number; updatedAt: string }[]; replayed: boolean } {
     if(this.unifiedRuntime)return this.saveSnapshotPairWithUnifiedDomain(input,this.unifiedRuntime.key)
     return this.saveSnapshotPairLegacy(input)
+  }
+
+  /** مسار تجريبي داخلي: يفك اللقطات السابقة في الذاكرة فقط لتحديد ملكية المجموعات.
+   * لا يثبت التاريخ أو الصلاحية أو وجود نسخ؛ يجب استدعاؤه داخل حجز الاستعادة المتحقق. */
+  saveRestorePairWithLegacyKey(input: { idempotencyKey: string; snapshots: readonly SaveSnapshotInput[] }, key: Buffer): { results: { storeName: string; revision: number; updatedAt: string }[]; replayed: boolean } {
+    if (this.unifiedRuntime) return this.saveSnapshotPairWithUnifiedDomain(input, this.unifiedRuntime.key ?? key)
+    return this.db.transaction(() => {
+      const previous = this.getSnapshotPair().map(row => {
+        if (!row.payloadJson?.startsWith('enc:')) return row as VerifiedDomainSnapshot
+        if (key.length !== 32) throw new Error('مفتاح اللقطة القديمة غير متاح — لم تبدأ الاستعادة')
+        let payloadJson: string
+        try { payloadJson = decryptSnapshot(row.payloadJson, key) }
+        catch { throw new Error('تعذّر فك اللقطة القديمة — لم تبدأ الاستعادة') }
+        return { ...row, payloadJson } as VerifiedDomainSnapshot
+      })
+      return this.saveSnapshotPairLegacy(input, previous)
+    }).immediate()
   }
 
   private saveSnapshotPairLegacy(input: { idempotencyKey: string; snapshots: readonly SaveSnapshotInput[] }, verifiedPrevious?: readonly VerifiedDomainSnapshot[]): { results: { storeName: string; revision: number; updatedAt: string }[]; replayed: boolean } {
