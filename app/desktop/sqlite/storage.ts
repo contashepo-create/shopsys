@@ -91,6 +91,9 @@ export interface OutboxEventDto {
   sentAt: string | null
 }
 
+// الإصدار 4 حاجز توافق اختياري خاص بالتشغيل الموحّد، لا يُطبّق على القاعدة القديمة تلقائياً.
+const UNIFIED_GUARD_VERSION = 4
+const COMPATIBLE_MIGRATIONS = [...MIGRATIONS, { id: UNIFIED_GUARD_VERSION }]
 const COLLECTION_PREFIX = 'c_'
 const nowIso = () => new Date().toISOString()
 
@@ -135,6 +138,8 @@ export interface OpenOptions {
   backupsDir?: string
   /** تفعيل تجريبي صريح لقاعدة مُرحّلة ومتحقق منها مسبقاً. */
   unifiedRuntime?: { key?: Buffer }
+  /** مفتاح اختياري عند فتح قاعدة اختير تشغيلها الموحد سابقاً. */
+  unifiedRuntimeKey?: Buffer
 }
 
 export class ShopsysDatabase {
@@ -144,9 +149,16 @@ export class ShopsysDatabase {
   private readonly backupsDir: string
   private readonly db: Database.Database
   private readonly unifiedRuntime: { key?: Buffer } | undefined
+  private lifecycleSealed = false
+  private readonly openedLifecycleMode: string | null
+
+  private assertLifecycleWritable(): void {
+    if (this.isLifecycleSealed()) throw new Error('تغيّر وضع القاعدة — أغلق الاتصال وأعد تشغيل البرنامج قبل الكتابة')
+  }
 
   private constructor(db: Database.Database, deviceId: string, branchCode: string, backupsDir: string, unifiedRuntime?: { key?: Buffer }) {
     this.db = db
+    this.openedLifecycleMode = readMeta(db, 'unified_runtime_mode')
     this.unifiedRuntime = unifiedRuntime
     this.deviceId = deviceId
     this.branchCode = branchCode
@@ -167,7 +179,7 @@ export class ShopsysDatabase {
     const db = new Database(dbPath)
     try {
       // قبل تغيير وضع journal أو أي كتابة: قاعدة أحدث ليست تلفاً ولا يجوز تخفيضها.
-      assertCompatibleSchema(db, MIGRATIONS)
+      assertCompatibleSchema(db)
       db.pragma('journal_mode = WAL')
       db.pragma('synchronous = NORMAL')
       db.pragma('busy_timeout = 5000')
@@ -176,8 +188,13 @@ export class ShopsysDatabase {
       const backupsDir = options.backupsDir ?? join(dirname(dbPath), 'backups')
       mkdirSync(backupsDir, { recursive: true })
       await applyMigrationsTo(db, backupsDir)
-      if (options.unifiedRuntime) readVerifiedUnifiedState(db, options.unifiedRuntime.key)
-      return new ShopsysDatabase(db, options.deviceId ?? readOrCreateDeviceId(db), options.branchCode ?? readMeta(db, 'branch_code') ?? '', backupsDir, options.unifiedRuntime)
+      const mode = readMeta(db, 'unified_runtime_mode')
+      if (mode !== null && mode !== 'active') throw new Error('حالة تشغيل المجال غير معروفة — لم تُفتح القاعدة')
+      const guarded = Boolean(db.prepare('SELECT 1 FROM migrations WHERE id=?').get(UNIFIED_GUARD_VERSION))
+      if ((mode === 'active') !== guarded) throw new Error('حاجز توافق وضع المجال غير متطابق — لم تُفتح القاعدة')
+      const runtime = options.unifiedRuntime ?? (mode === 'active' ? { key: options.unifiedRuntimeKey } : undefined)
+      if (runtime) readVerifiedUnifiedState(db, runtime.key)
+      return new ShopsysDatabase(db, options.deviceId ?? readOrCreateDeviceId(db), options.branchCode ?? readMeta(db, 'branch_code') ?? '', backupsDir, runtime)
     } catch (error) {
       db.close()
       throw error
@@ -186,6 +203,7 @@ export class ShopsysDatabase {
 
   /** يبني إسقاطاً موحداً مع نسخة قبلية؛ تبقى اللقطات مصدر التشغيل حتى تغيير مسارات القراءة والكتابة. */
   async migrateUnifiedSnapshots(key?:Buffer): Promise<{backupPath:string;tables:number;rows:number}> {
+    this.assertLifecycleWritable()
     const migrated=await withVerifiedMigrationReservation(this.db,this.backupsDir,100,()=>{
       const result=materializeUnifiedDomain(this.db,key)
       // افحص الإسقاط الملفي لا نسخة الذاكرة فقط، داخل المعاملة قبل اعتمادها.
@@ -196,8 +214,80 @@ export class ShopsysDatabase {
     return {backupPath:migrated.backupPath,...migrated.result}
   }
 
+  /**
+   * نقطة رجوع مستقلة من الحالة الحالية، بعد التحقق من المجال وكل محتوى النسخة
+   * تحت حجز SQLite. لا تستبدل الملف الحي ولا تمنع كتابات تحدث بعد رجوع الدالة.
+   */
+  async createUnifiedRollbackCopy(key?: Buffer): Promise<{ backupPath: string; revisions: { storeName: string; revision: number }[] }> {
+    this.getVerifiedUnifiedSnapshotPair(key)
+    const { backupPath, result } = await withVerifiedMigrationReservation(this.db, this.backupsDir, 102, () => {
+      const snapshots = this.getVerifiedUnifiedSnapshotPair(key)
+      if (this.db.pragma('integrity_check', { simple: true }) !== 'ok') throw new Error('فشل فحص القاعدة قبل إنشاء نقطة الرجوع')
+      return snapshots.map(({ storeName, revision }) => ({ storeName, revision }))
+    })
+    // الحجز السابق طابق جميع الجداول. نتحقق أيضاً من صلاحية إسقاط الملف المنفصل
+    // حتى لا نقدم نسخة لا يستطيع المسار الموحد إعادة قراءتها.
+    const copy = new Database(backupPath, { fileMustExist: true })
+    try {
+      copy.pragma('foreign_keys = ON')
+      copy.transaction(() => {
+        assertCompatibleSchema(copy)
+        const snapshots = readVerifiedUnifiedSnapshots(copy, key)
+        if (snapshots.some((row, i) => row.storeName !== result[i]?.storeName || row.revision !== result[i]?.revision)) throw new Error('نقطة الرجوع لا تطابق مراجعات القاعدة المتحققة')
+        const marker = readMeta(copy, 'unified_runtime_mode')
+        if (marker !== null && marker !== 'active') throw new Error('حالة تشغيل نقطة الرجوع غير معروفة')
+        // نُعطّل الاختيار في النسخة المستقلة فقط، دون تغيير اللقطات أو الأدلة.
+        if (marker === 'active') {
+          const removed = copy.prepare('DELETE FROM migrations WHERE id=?').run(UNIFIED_GUARD_VERSION)
+          if (removed.changes !== 1) throw new Error('حاجز توافق نقطة الرجوع مفقود')
+          copy.prepare("DELETE FROM meta WHERE key='unified_runtime_mode'").run()
+          copy.prepare("INSERT INTO meta(key,value) VALUES('schema_version',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(String(SCHEMA_VERSION))
+        }
+        if (copy.pragma('integrity_check', { simple: true }) !== 'ok') throw new Error('فشل فحص سلامة نقطة الرجوع')
+      }).immediate()
+    } finally { copy.close() }
+    return { backupPath, revisions: result }
+  }
+
+  /** تحضير تفعيل/إيقاف دائم في معاملة؛ يجب إغلاق هذا الاتصال فور النجاح. */
+  isLifecycleSealed(): boolean {
+    if (this.lifecycleSealed) return true
+    try { return readMeta(this.db, 'unified_runtime_mode') !== this.openedLifecycleMode }
+    catch { return true }
+  }
+
+  async transitionUnifiedRuntime(mode: 'active' | 'legacy', key?: Buffer, assertReady?: () => void): Promise<{ backupPath: string }> {
+    this.assertLifecycleWritable()
+    if (mode !== 'active' && mode !== 'legacy') throw new Error('وضع تشغيل المجال غير صالح')
+    const result = await withVerifiedMigrationReservation(this.db, this.backupsDir, 103, () => {
+      this.assertLifecycleWritable()
+      assertCompatibleSchema(this.db)
+      assertReady?.()
+      const current = readMeta(this.db, 'unified_runtime_mode')
+      if (current !== null && current !== 'active') throw new Error('حالة تشغيل المجال غير معروفة')
+      if ((mode === 'active') === (current === 'active')) throw new Error('وضع تشغيل المجال المطلوب مفعّل بالفعل')
+      if (mode === 'active') {
+        const exists = this.db.prepare("SELECT 1 FROM sqlite_master WHERE name GLOB 'domain_*' LIMIT 1").get()
+        if (!exists) materializeUnifiedDomain(this.db, key)
+        this.getVerifiedUnifiedSnapshotPair(key)
+        this.db.prepare("INSERT INTO meta(key,value) VALUES('unified_runtime_mode','active')").run()
+        this.db.prepare('INSERT INTO migrations(id,name,at) VALUES(?,?,?)').run(UNIFIED_GUARD_VERSION, 'حاجز توافق التشغيل الموحّد', nowIso())
+        this.db.prepare("INSERT INTO meta(key,value) VALUES('schema_version',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(String(UNIFIED_GUARD_VERSION))
+      } else {
+        this.getVerifiedUnifiedSnapshotPair(key)
+        if (this.db.prepare('DELETE FROM migrations WHERE id=?').run(UNIFIED_GUARD_VERSION).changes !== 1) throw new Error('حاجز توافق وضع المجال مفقود')
+        this.db.prepare("DELETE FROM meta WHERE key='unified_runtime_mode'").run()
+        this.db.prepare("INSERT INTO meta(key,value) VALUES('schema_version',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(String(SCHEMA_VERSION))
+      }
+      if (this.db.pragma('integrity_check', { simple: true }) !== 'ok') throw new Error('فشل فحص سلامة القاعدة — أُلغي تغيير وضع التشغيل')
+    })
+    this.lifecycleSealed = true
+    return { backupPath: result.backupPath }
+  }
+
   /** ترقية اختبارية منفصلة للإسقاط القديم بعد نسخة وقفل؛ لا تُفعّل تلقائياً. */
   async upgradeLegacyUnifiedProjectCosts(key?:Buffer):Promise<{backupPath:string}> {
+    this.assertLifecycleWritable()
     const migrated=await withVerifiedMigrationReservation(this.db,this.backupsDir,101,()=>{
       upgradeLegacyProjectCostProjection(this.db)
       this.getVerifiedUnifiedSnapshotPair(key)
@@ -213,6 +303,7 @@ export class ShopsysDatabase {
 
   /** تجربة حصرية للكتابة الموحدة؛ لا تحل محل الحفظ المستخدم في التطبيق بعد. */
   saveSnapshotWithUnifiedDomain(input:SaveSnapshotInput,key?:Buffer): {revision:number;updatedAt:string;replayed?:boolean} {
+    this.assertLifecycleWritable()
     if(input.storeName!=='shopsys-data' && input.storeName!=='shopsys-app')throw new Error('مخزن غير مدعوم في تحديث المجال')
     return this.db.transaction(()=>{
       const verified=readVerifiedUnifiedState(this.db,key)
@@ -228,6 +319,7 @@ export class ShopsysDatabase {
 
   /** نسخة ذرية تجريبية للقطتين، تعيد تحديث صفوف المجال مرة واحدة. */
   saveSnapshotPairWithUnifiedDomain(input: { idempotencyKey:string; snapshots:readonly SaveSnapshotInput[] },key?:Buffer): { results:{storeName:string;revision:number;updatedAt:string}[];replayed:boolean } {
+    this.assertLifecycleWritable()
     return this.db.transaction(()=>{
       const verified=readVerifiedUnifiedState(this.db,key)
       const result=this.saveSnapshotPairLegacy(input, verified.snapshots)
@@ -242,6 +334,7 @@ export class ShopsysDatabase {
 
   /** يحجب اللقطة المحذوفة ويحفظ محتواها التاريخي في شجرة المجال. */
   deleteSnapshotWithUnifiedDomain(input:{storeName:string;expectedRevision:number},key?:Buffer):{revision:number;updatedAt:string} {
+    this.assertLifecycleWritable()
     if(input.storeName!=='shopsys-data' && input.storeName!=='shopsys-app')throw new Error('مخزن غير مدعوم في حذف المجال')
     return this.db.transaction(()=>{
       this.getVerifiedUnifiedSnapshotPair(key)
@@ -258,6 +351,8 @@ export class ShopsysDatabase {
 
   /* ── meta ── */
   setMeta(key: string, value: string): void {
+    this.assertLifecycleWritable()
+    if (key === 'unified_runtime_mode') throw new Error('تغيير وضع المجال يتطلب مسار الصيانة المحجوز')
     this.db.prepare('INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(key, value)
   }
 
@@ -288,6 +383,7 @@ export class ShopsysDatabase {
   }
 
   saveSnapshot(input: SaveSnapshotInput): { revision: number; updatedAt: string; replayed?: boolean } {
+    this.assertLifecycleWritable()
     if(this.unifiedRuntime)return this.saveSnapshotWithUnifiedDomain(input,this.unifiedRuntime.key)
     return this.saveSnapshotLegacy(input)
   }
@@ -295,6 +391,7 @@ export class ShopsysDatabase {
   private saveSnapshotLegacy(input: SaveSnapshotInput): { revision: number; updatedAt: string; replayed?: boolean } {
     const updated = nowIso()
     const write = this.db.transaction(() => {
+      this.assertLifecycleWritable()
       const row = this.db.prepare('SELECT revision, payload_json, idempotency_key, updated_at FROM snapshots WHERE store_name = ?').get(input.storeName) as
         | { revision: number; payload_json: string | null; idempotency_key: string | null; updated_at: string }
         | undefined
@@ -425,6 +522,7 @@ export class ShopsysDatabase {
    * مفتاح الدفعة يحفظ إيصالاً داخل المعاملة، فلا تعيد محاولة رد مفقود كتابتها.
    */
   saveSnapshotPair(input: { idempotencyKey: string; snapshots: readonly SaveSnapshotInput[] }): { results: { storeName: string; revision: number; updatedAt: string }[]; replayed: boolean } {
+    this.assertLifecycleWritable()
     if(this.unifiedRuntime)return this.saveSnapshotPairWithUnifiedDomain(input,this.unifiedRuntime.key)
     return this.saveSnapshotPairLegacy(input)
   }
@@ -432,6 +530,7 @@ export class ShopsysDatabase {
   /** مسار تجريبي داخلي: يفك اللقطات السابقة في الذاكرة فقط لتحديد ملكية المجموعات.
    * لا يثبت التاريخ أو الصلاحية أو وجود نسخ؛ يجب استدعاؤه داخل حجز الاستعادة المتحقق. */
   saveRestorePairWithLegacyKey(input: { idempotencyKey: string; snapshots: readonly SaveSnapshotInput[] }, key: Buffer): { results: { storeName: string; revision: number; updatedAt: string }[]; replayed: boolean } {
+    this.assertLifecycleWritable()
     if (this.unifiedRuntime) return this.saveSnapshotPairWithUnifiedDomain(input, this.unifiedRuntime.key ?? key)
     return this.db.transaction(() => {
       const previous = this.getSnapshotPair().map(row => {
@@ -457,6 +556,7 @@ export class ShopsysDatabase {
     if ((snapshots[0].journalEntries?.length ?? 0) || (snapshots[0].auditEvents?.length ?? 0)) throw new Error('الأدلة الدفترية تخص مخزن البيانات لا الإعدادات')
     const digest = createHash('sha256').update(JSON.stringify(snapshots)).digest('hex')
     const transaction = this.db.transaction(() => {
+      this.assertLifecycleWritable()
       this.db.exec('CREATE TABLE IF NOT EXISTS snapshot_pair_receipts (idempotency_key TEXT PRIMARY KEY, request_hash TEXT NOT NULL, result_json TEXT NOT NULL)')
       const receipt = this.db.prepare('SELECT request_hash, result_json FROM snapshot_pair_receipts WHERE idempotency_key = ?').get(input.idempotencyKey) as { request_hash: string; result_json: string } | undefined
       if (receipt) {
@@ -497,6 +597,7 @@ export class ShopsysDatabase {
 
   /** إبطال اللقطة (إعادة تعيين المتجر) — الأثر في journal/audit/المجموعات باقٍ */
   deleteSnapshot(input: { storeName: string; expectedRevision: number }): { revision: number; updatedAt: string } {
+    this.assertLifecycleWritable()
     if(this.unifiedRuntime)return this.deleteSnapshotWithUnifiedDomain(input,this.unifiedRuntime.key)
     return this.deleteSnapshotLegacy(input)
   }
@@ -504,6 +605,7 @@ export class ShopsysDatabase {
   private deleteSnapshotLegacy(input: { storeName: string; expectedRevision: number }): { revision: number; updatedAt: string } {
     const updated = nowIso()
     return this.db.transaction(() => {
+      this.assertLifecycleWritable()
       const result = this.db
         .prepare('UPDATE snapshots SET revision = revision + 1, payload_json = NULL, idempotency_key = NULL, updated_at = ? WHERE store_name = ? AND revision = ?')
         .run(updated, input.storeName, input.expectedRevision)
@@ -625,6 +727,7 @@ export class ShopsysDatabase {
 
   /* ── عقد الجسر: outbox (تُشغَّل في §103 — الآن تنفيذاً للعقد فقط) ── */
   enqueueOutbox(input: { id: string; aggregateType: string; aggregateId: string; eventType: string; payloadJson: string }): { created: boolean } {
+    this.assertLifecycleWritable()
     const result = this.db
       .prepare('INSERT OR IGNORE INTO sync_outbox (id, aggregate_type, aggregate_id, event_type, payload_json, status, attempts, created_at) VALUES (?, ?, ?, ?, ?, ?, 0, ?)')
       .run(input.id, input.aggregateType, input.aggregateId, input.eventType, input.payloadJson, 'pending', nowIso())
@@ -632,6 +735,7 @@ export class ShopsysDatabase {
   }
 
   claimOutbox(input?: { now?: string; limit?: number }): OutboxEventDto[] {
+    this.assertLifecycleWritable()
     const now = input?.now ?? nowIso()
     const limit = Math.max(1, Math.min(input?.limit ?? 50, 500))
     const rows = this.db
@@ -654,6 +758,7 @@ export class ShopsysDatabase {
   }
 
   completeOutbox(input: { id: string; status: 'sent' | 'failed'; nextAttemptAt?: string | null }): { updated: boolean } {
+    this.assertLifecycleWritable()
     /* الفاشل يعود pending بجدولة إعادة محاولة (next_attempt_at) — لا يُرمى
      * الحدث أبداً؛ والمرسل يقفل sent بطابعه الزمني. */
     const result = this.db
@@ -697,7 +802,7 @@ export class ShopsysDatabase {
  * قائمة الترحيلات معلمة — رحلة user_journey_exe_update تحاكي وصول تحديث
  * بترحيل v2 جديد على قاعدة v1 قائمة وتفحص الترتيب: نسخة ← ترحيل ← فحص. */
 /** يرفض المخطط المجهول قبل الترحيل؛ لا يحمي نسخ البرنامج القديمة المنشورة. */
-export function assertCompatibleSchema(db: Database.Database, migrations: readonly { id: number }[] = MIGRATIONS): void {
+export function assertCompatibleSchema(db: Database.Database, migrations: readonly { id: number }[] = COMPATIBLE_MIGRATIONS): void {
   const tableExists = (name: string) => Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(name))
   const ids = migrations.map(migration => migration.id)
   if (!ids.length || ids.some((id, i) => !Number.isSafeInteger(id) || id <= 0 || (i > 0 && id <= ids[i - 1]))) throw new Error('قائمة ترحيلات المخطط غير صالحة — لم تُعدّل البيانات')
@@ -722,6 +827,12 @@ export function assertCompatibleSchema(db: Database.Database, migrations: readon
       if (!applied.has(id)) missing = true
       else if (missing) throw new Error('سجل ترحيلات القاعدة غير متسلسل — لم تُعدّل البيانات')
     }
+  }
+  if (migrations === COMPATIBLE_MIGRATIONS && hasMeta) {
+    const marker = readMeta(db, 'unified_runtime_mode')
+    const guard = hasMigrations ? db.prepare('SELECT name FROM migrations WHERE id=?').get(UNIFIED_GUARD_VERSION) as { name: string } | undefined : undefined
+    if (marker !== null && marker !== 'active') throw new Error('وضع المجال غير معروف — لم تُعدّل البيانات')
+    if ((marker === 'active') !== !!guard || (guard && (guard.name !== 'حاجز توافق التشغيل الموحّد' || readMeta(db, 'schema_version') !== String(UNIFIED_GUARD_VERSION) || !tableExists('domain_migration_info')))) throw new Error('حاجز توافق المجال غير معروف — لم تُعدّل البيانات')
   }
   if (hasMeta) {
     const version = readMeta(db, 'schema_version')
@@ -825,7 +936,7 @@ export async function withVerifiedMigrationReservation<T>(db: Database.Database,
 }
 
 export async function applyMigrationsTo(db: Database.Database, backupsDir: string, migrations: readonly { id: number; name: string; sql: string; apply?: (db: Database.Database) => void }[] = MIGRATIONS): Promise<void> {
-  assertCompatibleSchema(db, migrations)
+  assertCompatibleSchema(db, migrations === MIGRATIONS ? COMPATIBLE_MIGRATIONS : migrations)
   const hasTable = db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='migrations'").get() as { name: string } | undefined
   const applied = hasTable
     ? new Set((db.prepare('SELECT id FROM migrations').all() as { id: number }[]).map((row) => row.id))

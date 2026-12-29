@@ -4,7 +4,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import Database from 'better-sqlite3'
 import { describe,expect,it } from 'vitest'
-import { ShopsysDatabase } from '../desktop/sqlite/storage.ts'
+import { ShopsysDatabase, assertCompatibleSchema } from '../desktop/sqlite/storage.ts'
+import { MIGRATIONS } from '../desktop/sqlite/schema.ts'
 import { commitHistoryCheckedRestorePair } from '../desktop/sqlite/restorePairHistory.ts'
 import { useRawDataStore } from '../src/data/repo.ts'
 import { useAppStore } from '../src/stores/app.store.ts'
@@ -256,6 +257,95 @@ describe('تركيب اللقطات في ملف SQLite منفصل تجريبيا
    expect(x.database.saveSnapshotPairWithUnifiedDomain(request,key).replayed).toBe(true)
    const after=x.database.getVerifiedUnifiedSnapshotPair(key)
    expect(JSON.parse(after[0].payloadJson!)).toEqual(app);expect(JSON.parse(after[1].payloadJson!)).toEqual(data)
+  }finally{x.close()}
+ })
+ it('يُفعّل الوضع الدائم ويعود للقديم بعد كتابات لاحقة دون فقدها',async()=>{
+  const x=await fixture();let runtime:ShopsysDatabase|undefined,legacy:ShopsysDatabase|undefined
+  try{
+   const before=x.database.getSnapshotPair(),activation=await x.database.transitionUnifiedRuntime('active')
+   const previous=new Database(activation.backupPath,{readonly:true});try{expect(previous.prepare("SELECT value FROM meta WHERE key='unified_runtime_mode'").get()).toBeUndefined()}finally{previous.close()}
+   expect(()=>x.database.saveSnapshot({storeName:'shopsys-app',expectedRevision:before[0].revision,payloadJson:before[0].payloadJson!})).toThrow(/أعد تشغيل/)
+   expect(()=>x.database.setMeta('unified_runtime_mode','active')).toThrow()
+   runtime=await ShopsysDatabase.open(join(x.dir,'source.db'),{backupsDir:join(x.dir,'backups'),deviceId:'test'})
+   expect(runtime.schemaVersion()).toBe(4)
+   expect(()=>assertCompatibleSchema(runtime!.raw, MIGRATIONS)).toThrow(/غير معروف/)
+   expect(runtime.getSnapshotPair().map(row=>row.revision)).toEqual(before.map(row=>row.revision))
+   const app=JSON.parse(before[0].payloadJson!),data=JSON.parse(before[1].payloadJson!)
+   app.state.theme=app.state.theme==='dark'?'light':'dark';data.state.unknownHistorical={nested:['كتابة لاحقة',null,123]}
+   runtime.saveSnapshotPair({idempotencyKey:'lifecycle-pair-01',snapshots:[{storeName:'shopsys-app',expectedRevision:before[0].revision,payloadJson:JSON.stringify(app)},{storeName:'shopsys-data',expectedRevision:before[1].revision,payloadJson:JSON.stringify(data)}]})
+   const updated=runtime.getSnapshotPair()
+   await runtime.transitionUnifiedRuntime('legacy')
+   expect(()=>runtime!.saveSnapshot({storeName:'shopsys-app',expectedRevision:updated[0].revision,payloadJson:updated[0].payloadJson!})).toThrow(/أعد تشغيل/)
+   runtime.close();runtime=undefined
+   legacy=await ShopsysDatabase.open(join(x.dir,'source.db'),{backupsDir:join(x.dir,'backups'),deviceId:'test'})
+   expect(legacy.getMeta('unified_runtime_mode')).toBeNull()
+   expect(legacy.schemaVersion()).toBe(3)
+   expect(()=>assertCompatibleSchema(legacy!.raw, MIGRATIONS)).not.toThrow()
+   expect(legacy.getSnapshotPair().map(row=>row.revision)).toEqual(updated.map(row=>row.revision))
+   expect(JSON.parse(legacy.getSnapshot('shopsys-data').payloadJson!)).toEqual(data)
+   expect(JSON.parse(legacy.getSnapshot('shopsys-app').payloadJson!)).toEqual(app)
+  }finally{runtime?.close();legacy?.close();x.close()}
+ })
+ it('يفتح الوضع الدائم بلقطة قديمة مشفرة عند توفير مفتاحها ويرفض المفتاح الخاطئ دون تغييرها',async()=>{
+  const x=await fixture();let runtime:ShopsysDatabase|undefined
+  try{
+   const prior=x.database.getSnapshot('shopsys-data'),key=randomBytes(32),iv=randomBytes(12),cipher=createCipheriv('aes-256-gcm',key,iv)
+   const encrypted=`enc:v1:${iv.toString('base64url')}:${Buffer.concat([cipher.update(prior.payloadJson!,'utf8'),cipher.final(),cipher.getAuthTag()]).toString('base64url')}`
+   x.database.raw.prepare("UPDATE snapshots SET payload_json=? WHERE store_name='shopsys-data'").run(encrypted)
+   await x.database.transitionUnifiedRuntime('active',key)
+   await expect(ShopsysDatabase.open(join(x.dir,'source.db'),{backupsDir:join(x.dir,'backups'),unifiedRuntimeKey:randomBytes(32)})).rejects.toThrow(/المفتاح غير مطابق/)
+   runtime=await ShopsysDatabase.open(join(x.dir,'source.db'),{backupsDir:join(x.dir,'backups'),unifiedRuntimeKey:key})
+   expect(JSON.parse(runtime.getSnapshot('shopsys-data').payloadJson!)).toEqual(JSON.parse(prior.payloadJson!))
+   const copy=await runtime.createUnifiedRollbackCopy(key)
+   const readonly=new Database(copy.backupPath,{readonly:true});try{
+    expect(readonly.prepare("SELECT value FROM meta WHERE key='unified_runtime_mode'").get()).toBeUndefined()
+    expect(()=>assertCompatibleSchema(readonly, MIGRATIONS)).not.toThrow()
+    expect(readonly.prepare("SELECT payload_json FROM snapshots WHERE store_name='shopsys-data'").get()).toEqual({payload_json:encrypted})
+   }finally{readonly.close()}
+   expect(runtime.getMeta('unified_runtime_mode')).toBe('active')
+  }finally{runtime?.close();x.close()}
+ })
+ it('يفشل إقلاع الوضع الدائم عند تقادم الإسقاط ولا يعود سراً للمخزن القديم',async()=>{
+  const x=await fixture();const other=await ShopsysDatabase.open(join(x.dir,'source.db'),{backupsDir:join(x.dir,'backups')});let runtime:ShopsysDatabase|undefined
+  try{
+   const initial=other.getSnapshot('shopsys-app')
+   await x.database.transitionUnifiedRuntime('active')
+   expect(()=>other.saveSnapshot({storeName:'shopsys-app',expectedRevision:initial.revision,payloadJson:initial.payloadJson!})).toThrow(/أعد تشغيل/)
+   runtime=await ShopsysDatabase.open(join(x.dir,'source.db'),{backupsDir:join(x.dir,'backups')})
+   x.database.raw.prepare("UPDATE snapshots SET revision=revision+1 WHERE store_name='shopsys-app'").run()
+   const before=x.database.getSnapshotPair()
+   await expect(ShopsysDatabase.open(join(x.dir,'source.db'),{backupsDir:join(x.dir,'backups')})).rejects.toThrow(/متقادم/)
+   expect(x.database.getSnapshotPair()).toEqual(before)
+   await expect(runtime.transitionUnifiedRuntime('legacy')).rejects.toThrow(/متقادم/)
+   expect(x.database.getMeta('unified_runtime_mode')).toBe('active')
+  }finally{runtime?.close();other.close();x.close()}
+ })
+ it('ينشئ نقطة رجوع مستقلة بعد كتابات المجال دون استبدال القاعدة أو إخفاء التغييرات اللاحقة',async()=>{
+  const x=await fixture();let copy:ShopsysDatabase|undefined
+  try{
+   await x.database.migrateUnifiedSnapshots()
+   const before=x.database.getSnapshot('shopsys-data'),data=JSON.parse(before.payloadJson!)
+   data.state.unknownHistorical={nested:['بعد الترحيل',null,{amountMinor:300}]}
+   x.database.saveSnapshotWithUnifiedDomain({storeName:'shopsys-data',expectedRevision:before.revision,payloadJson:JSON.stringify(data)})
+   const saved=x.database.getSnapshotPair(), rollback=await x.database.createUnifiedRollbackCopy()
+   expect(rollback.revisions).toEqual(saved.map(({storeName,revision})=>({storeName,revision})))
+   expect(x.database.getSnapshotPair()).toEqual(saved)
+   copy=await ShopsysDatabase.open(rollback.backupPath,{backupsDir:join(x.dir,'rollback-backups'),deviceId:'copy'})
+   expect(copy.getSnapshotPair()).toEqual(saved)
+   expect(JSON.parse(copy.getSnapshot('shopsys-data').payloadJson!).state.unknownHistorical).toEqual(data.state.unknownHistorical)
+   const next=JSON.parse(saved[0].payloadJson!);next.state.theme=next.state.theme==='dark'?'light':'dark'
+   x.database.saveSnapshotWithUnifiedDomain({storeName:'shopsys-app',expectedRevision:saved[0].revision,payloadJson:JSON.stringify(next)})
+   expect(copy.getSnapshotPair()).toEqual(saved)
+   expect(x.database.getSnapshot('shopsys-app').revision).toBe(saved[0].revision+1)
+  }finally{copy?.close();x.close()}
+ })
+ it('يرفض نقطة رجوع عند فساد الإسقاط ويبقي اللقطات الحية كما هي',async()=>{
+  const x=await fixture();try{
+   await x.database.migrateUnifiedSnapshots()
+   x.database.raw.prepare("UPDATE snapshots SET revision=revision+1 WHERE store_name='shopsys-app'").run()
+   const stale=x.database.getSnapshotPair()
+   await expect(x.database.createUnifiedRollbackCopy()).rejects.toThrow(/متقادم/)
+   expect(x.database.getSnapshotPair()).toEqual(stale)
   }finally{x.close()}
  })
  it('يرفض كتابة نافذة ثانية بمراجعة قديمة دون إسقاط التحديث الأول',async()=>{

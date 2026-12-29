@@ -870,7 +870,7 @@ async function openDatabase(): Promise<ShopsysDatabase> {
     try { shield = shieldDamagedDatabase(dbPath) } catch (e) { logLine('db-shield', `تخطي الفحص: ${(e as Error).message}`) }
     try {
       if (shield === 'corrupt-no-backup') throw new Error('قاعدة البيانات تالفة ولم يُعثر على نسخة سليمة في أي مكان')
-      const db = await ShopsysDatabase.open(dbPath, { backupsDir: join(dirname(dbPath), 'backups') })
+      const db = await ShopsysDatabase.open(dbPath, { backupsDir: join(dirname(dbPath), 'backups'), unifiedRuntimeKey: deviceEncryptionKey })
       logLine('db', `قاعدة SQLite جاهزة: ${dbPath}${isCustom ? ' (مكان مخصص)' : ' (افتراضي)'} (مخطط ${db.schemaVersion()})`)
       activeDatabasePath = dbPath
       rememberDatabaseIdentity(userDataDir(), db.origin.device)
@@ -1417,6 +1417,25 @@ function wireIpc(): void {
     if (!database) throw new Error(databaseInitializationFailure ?? 'قاعدة البيانات غير مهيأة بعد')
     return database
   }
+  const coordinatorFor = (target: ShopsysDatabase, sender: WebContents): RestorePairCoordinator => {
+    if (!restoreCoordinator || restoreCoordinatorDatabase !== target || restoreCoordinatorSender !== sender.id) {
+      restoreCoordinatorDatabase = target
+      restoreCoordinatorSender = sender.id
+      restoreCoordinator = new RestorePairCoordinator(target, deviceEncryptionKey, () => ({
+        senderId: sender.id, mainWindowId: mainWindow && !mainWindow.isDestroyed() ? mainWindow.webContents.id : null,
+        authorized: !sender.isDestroyed() && isAuthorizedWebContents(sender.id),
+        trusted: !sender.isDestroyed() && trustedAppSender(sender),
+        satelliteCount: satellitesOpenCount() + (lanHostIsRunning() ? 1 : 0),
+        writersDrained: unifiedMigrationPhase === 'writing' && !invoiceCommits.isBusy() && !shuttingDown,
+        database,
+      }), async () => {
+        const paths = await backupDatabaseFile('manual', target, resolveDbPath().dbPath)
+        await withAbortDeadline(signal => backupJobs.waitForIdle(signal), 30_000, 'لم تنتهِ النسخ الأخرى — لم تبدأ الاستعادة')
+        return paths
+      })
+    }
+    return restoreCoordinator!
+  }
   ipcMain.handle('device:getEncryptionKey', (): Uint8Array | null => deviceEncryptionKey.length === 32 ? new Uint8Array(deviceEncryptionKey) : null)
   ipcMain.handle('license:get-status', async (event) => {
     const senderId = event.sender.id
@@ -1580,29 +1599,14 @@ function wireIpc(): void {
     if (!mainWindow || mainWindow.isDestroyed() || mainWindow.webContents.id !== event.sender.id || !trustedAppSender(event.sender)) throw new Error('الاستعادة متاحة من النافذة الرئيسية الموثوقة فقط')
     if (unifiedMigrationPhase !== 'idle' || restoreCoordinator?.blocksWrites() || satellitesOpenCount() !== 0 || lanHostIsRunning() || invoiceCommits.isBusy() || shuttingDown) throw new Error('أغلق النوافذ الأخرى وأوقف خادم الشبكة قبل الاستعادة')
     const win = mainWindow, target = db(), sender = event.sender, wasEnabled = win.isEnabled()
-    if (!restoreCoordinator || restoreCoordinatorDatabase !== target || restoreCoordinatorSender !== sender.id) {
-      restoreCoordinatorDatabase = target
-      restoreCoordinatorSender = sender.id
-      restoreCoordinator = new RestorePairCoordinator(target, deviceEncryptionKey, () => ({
-        senderId: sender.id, mainWindowId: mainWindow && !mainWindow.isDestroyed() ? mainWindow.webContents.id : null,
-        authorized: !sender.isDestroyed() && isAuthorizedWebContents(sender.id),
-        trusted: !sender.isDestroyed() && trustedAppSender(sender),
-        satelliteCount: satellitesOpenCount() + (lanHostIsRunning() ? 1 : 0),
-        writersDrained: unifiedMigrationPhase === 'writing' && !invoiceCommits.isBusy() && !shuttingDown,
-        database,
-      }), async () => {
-        const paths = await backupDatabaseFile('manual', target, resolveDbPath().dbPath)
-        await withAbortDeadline(signal => backupJobs.waitForIdle(signal), 30_000, 'لم تنتهِ النسخ الأخرى — لم تبدأ الاستعادة')
-        return paths
-      })
-    }
+    const coordinator = coordinatorFor(target, sender)
     unifiedMigrationPhase = 'draining'
     try {
       if (wasEnabled) win.setEnabled(false)
       await flushRenderer()
       if (win.isDestroyed() || sender.isDestroyed() || database !== target || satellitesOpenCount() !== 0 || lanHostIsRunning() || invoiceCommits.isBusy() || !isAuthorizedWebContents(sender.id) || !trustedAppSender(sender) || shuttingDown) throw new Error('تغيّرت الجلسة أو النوافذ أو القاعدة قبل الاستعادة — لم تبدأ الكتابة')
       unifiedMigrationPhase = 'writing'
-      const result = await restoreCoordinator.restore({ senderId: sender.id, userId: args?.userId, pin: args?.pin, request: args?.request })
+      const result = await coordinator.restore({ senderId: sender.id, userId: args?.userId, pin: args?.pin, request: args?.request })
       // أعد تشغيل العملية بكاملها؛ لا نعيد تمكين متاجر الواجهة القديمة.
       app.relaunch()
       app.exit(0)
@@ -1612,6 +1616,37 @@ function wireIpc(): void {
       return { ok: false as const, error: error instanceof Error ? error.message : String(error) }
     } finally {
       if (!restoreCoordinator?.blocksWrites()) {
+        unifiedMigrationPhase = 'idle'
+        if (!win.isDestroyed()) { win.webContents.send('persistence:resume'); if (wasEnabled) win.setEnabled(true) }
+      }
+    }
+  })
+  ipcMain.handle('database:unifiedRuntimeStatus', (event) => {
+    requireAuthorizedWebContents(event.sender.id)
+    if (!trustedAppSender(event.sender)) throw new Error('مصدر الطلب غير موثوق')
+    return db().getMeta('unified_runtime_mode') === 'active' ? 'active' as const : 'legacy' as const
+  })
+  ipcMain.handle('database:transitionUnifiedRuntime', async (event, args: { userId: unknown; pin: unknown; mode: 'active' | 'legacy' }) => {
+    requireAuthorizedWebContents(event.sender.id)
+    if (!mainWindow || mainWindow.isDestroyed() || mainWindow.webContents.id !== event.sender.id || !trustedAppSender(event.sender)) throw new Error('افتح صيانة القاعدة من النافذة الرئيسية الموثوقة')
+    if (args?.mode !== 'active' && args?.mode !== 'legacy') throw new Error('وضع تشغيل القاعدة غير صالح')
+    if (unifiedMigrationPhase !== 'idle' || restoreCoordinator?.blocksWrites() || satellitesOpenCount() !== 0 || lanHostIsRunning() || invoiceCommits.isBusy() || shuttingDown) throw new Error('أغلق النوافذ الأخرى وأوقف الشبكة وانتظر العمليات قبل الصيانة')
+    const win = mainWindow, target = db(), sender = event.sender, wasEnabled = win.isEnabled()
+    const coordinator = coordinatorFor(target, sender)
+    unifiedMigrationPhase = 'draining'
+    try {
+      if (wasEnabled) win.setEnabled(false)
+      await flushRenderer()
+      if (win.isDestroyed() || sender.isDestroyed() || database !== target || satellitesOpenCount() !== 0 || lanHostIsRunning() || invoiceCommits.isBusy() || !isAuthorizedWebContents(sender.id) || !trustedAppSender(sender) || shuttingDown) throw new Error('تغيّرت الجلسة أو النوافذ أو القاعدة قبل الصيانة')
+      unifiedMigrationPhase = 'writing'
+      const result = await coordinator.transition({ senderId: sender.id, userId: args.userId, pin: args.pin, mode: args.mode })
+      app.relaunch(); app.exit(0)
+      return { ok: true as const, ...result }
+    } catch (error) {
+      if (coordinator.blocksWrites()) throw error
+      return { ok: false as const, error: error instanceof Error ? error.message : String(error) }
+    } finally {
+      if (!coordinator.blocksWrites()) {
         unifiedMigrationPhase = 'idle'
         if (!win.isDestroyed()) { win.webContents.send('persistence:resume'); if (wasEnabled) win.setEnabled(true) }
       }
@@ -2094,7 +2129,7 @@ function wireIpc(): void {
         close: () => { if (unifiedMigrationPhase !== 'idle') throw new Error('استعادة أو صيانة القاعدة جارية'); if (!database) throw new Error('قاعدة البيانات غير مفتوحة'); backupJobs.assertIdleBeforeClose(); database.close(); database = null },
         copy: () => copyDatabaseSafely(dbPath, dest),
         point: () => writeDbLocation({ ...readDbLocation(), customDbPath: dest, customDbOpenedAt: null }),
-        reopenOriginal: async () => { database = await ShopsysDatabase.open(dbPath, { backupsDir: join(dirname(dbPath), 'backups') }) },
+        reopenOriginal: async () => { database = await ShopsysDatabase.open(dbPath, { backupsDir: join(dirname(dbPath), 'backups'), unifiedRuntimeKey: deviceEncryptionKey }) },
         resume: () => {
           if (unifiedMigrationPhase !== 'idle') return
           mainWindow?.webContents.send('persistence:resume')

@@ -29,6 +29,7 @@ import { listPreWipeBackups, readPreWipeBackup, type PreWipeBackupMeta } from '.
 import { desktopBridge, desktopDatabaseStorage, desktopBackupNow, isElectronRuntime, desktopKeyRecoveryBridge } from '../../data/desktopBridge.ts'
 import { Btn, Modal, inputCls, useToast } from '../components/ui.tsx'
 import { DesktopKeyRecoveryCard } from '../components/DesktopKeyRecovery.tsx'
+import { UnifiedDatabaseCard } from '../components/UnifiedDatabaseCard.tsx'
 import { flushSecureStorageWrites, getDeviceSecret, isStorageSealed, setDeviceSecret, storageWriteGeneration } from '../../data/secureStorage.ts'
 import { wrapSecretWithPassword, unwrapSecretWithPassword, parseKeyFile, keyFileName, type SecretKeyFile } from '../../core/secretTransfer.ts'
 import { buildFullExportSheets, sheetsToExcelXml, sheetToCsv, downloadTextFile, exportFileName, type ExportSheet } from '../../core/fullExport.ts'
@@ -416,6 +417,8 @@ export function BackupPage() {
         <div className="text-[11px] text-slate-500">الفحص لا يستعيد النسخة ولا يثبت سلامة البيانات أو اكتمالها. قد تتغير المخازن من نافذة أو جهاز آخر؛ احتفظ بنسخ مستقلة واختبر الاستعادة في بيئة معزولة.</div>
         {lastVerification && <div className="rounded-xl bg-emerald-500/10 p-3 text-xs text-emerald-700">آخر فحص صيغة وبصمة: {lastVerification.at.slice(0,16).replace('T',' ')} · حجم النسخة {lastVerification.bytes.toLocaleString('ar-EG')} بايت</div>}
       </div>
+
+      <UnifiedDatabaseCard />
 
       {/* 1.0.80: نسخ تلقائية قبل تصفير بيانات فرع */}
       <div className={`anim-up ${card} space-y-3`} data-pre-wipe-card>
