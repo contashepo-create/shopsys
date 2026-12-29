@@ -120,6 +120,7 @@ const DOCUMENTED_DEAD_FILES = new Map([
   ['desktop/sqlite/ledgerReconciliation.ts', 'مطابقة اليومية والتدقيق للقراءة فقط — أداة اختبار غير موصلة بالإنتاج'],
   ['desktop/sqlite/ledgerRepairTrial.ts', 'تجربة تصحيح أدلة على نسخة معزولة — غير موصلة بالإنتاج'],
   ['desktop/sqlite/shadowProjection.ts', 'إسقاط لقطات معزول — مختبر وغير موصل بالإنتاج'],
+  ['desktop/sqlite/restorePairHistory.ts', 'فحص تجريبي لتاريخ دفعة الاستعادة داخل حجز SQLite، لم يُربط بإنتاج'],
   ['desktop/sqlite/atomicRestoreReservation.ts', 'حجز تجريبي للاستعادة الذرية — اختبارات مستقلة بلا ربط IPC أو واجهة'],
   ['desktop/sqlite/snapshotBundleTrial.ts', 'حزمة قاعدة ومرفقات تجريبية معزولة — مختبرة وغير موصلة بالإنتاج'],
   ['src/vite-env.d.ts', 'بيان أنواع لـVite لا يُستورد وقت التشغيل'],
