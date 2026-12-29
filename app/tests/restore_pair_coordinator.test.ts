@@ -115,4 +115,18 @@ describe('المنسق المعزول للاستعادة والصلاحية وا
     } finally { x.close() }
   })
 
+  it('يرفض عميل الشبكة الحالي أو في النسخة قبل بدء النسخ', async () => {
+    const x = await fixture()
+    try {
+      let calls = 0
+      const coordinator = new RestorePairCoordinator(x.db, Buffer.alloc(0), () => x.ctx, async () => { calls++; return x.backup() })
+      x.request.snapshots[0].payloadJson = wrap({ fiscalYears: [], lanClient: { enabled: true } })
+      await expect(coordinator.restore({ senderId: 1, userId: null, pin, request: x.request })).rejects.toThrow(/عميل الشبكة/)
+      x.request.snapshots[0].payloadJson = wrap({ fiscalYears: [], lanClient: { enabled: false } })
+      x.db.saveSnapshot({ storeName: 'shopsys-app', expectedRevision: 1, payloadJson: wrap({ fiscalYears: [], lanClient: { enabled: true } }) })
+      await expect(coordinator.restore({ senderId: 1, userId: null, pin, request: x.request })).rejects.toThrow(/عميل الشبكة/)
+      expect(calls).toBe(0)
+    } finally { x.close() }
+  })
+
 })

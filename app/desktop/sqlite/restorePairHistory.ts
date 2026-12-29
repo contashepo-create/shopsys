@@ -1,4 +1,5 @@
 /** تحقق محافظ من زوج الاستعادة في العملية الرئيسية؛ لا يستبدل الصلاحية والنسخ والحاجز. */
+import { isDeepStrictEqual } from 'node:util'
 import type { ShopsysDatabase } from './storage.ts'
 import { assertRestoreEvidence, readRestoreEvidence } from './restorePairEvidence.ts'
 import { decryptSnapshot } from '../snapshotKeyProbe.ts'
@@ -48,6 +49,18 @@ export function assertRestorePairHistory(db: Pick<ShopsysDatabase, 'getSnapshotP
   const years = oldApp.fiscalYears === undefined ? [] : oldApp.fiscalYears
   assertJournalHistoryPreserved(journal as JournalEntry[], data.journal)
   assertFiscalYearsPreserved(years as FiscalYear[], app.fiscalYears)
+  const oldAudit = oldData.auditLog === undefined ? [] : oldData.auditLog
+  const nextAudit = data.auditLog === undefined ? [] : data.auditLog
+  if (!Array.isArray(oldAudit) || !Array.isArray(nextAudit)) throw new Error('سجل التدقيق غير صالح')
+  const oldAuditIds = new Set<number>()
+  for (const event of oldAudit) {
+    if (!event || typeof event !== 'object' || Array.isArray(event)) throw new Error('حدث التدقيق المحلي غير صالح')
+    const id = (event as Record<string, unknown>).id
+    if (typeof id !== 'number' || !Number.isSafeInteger(id) || id <= 0 || oldAuditIds.has(id)) throw new Error('معرف التدقيق المحلي غير صالح أو مكرر')
+    oldAuditIds.add(id)
+    const matches = nextAudit.filter(item => item && typeof item === 'object' && !Array.isArray(item) && (item as Record<string, unknown>).id === id)
+    if (matches.length !== 1 || !isDeepStrictEqual(matches[0], event)) throw new Error('الاستعادة تسقط أو تغيّر حدث تدقيق محلياً')
+  }
   if (Array.isArray(data.journal) && data.journal.length > (journal as unknown[]).length) {
     const nextYears = Array.isArray(app.fiscalYears) ? app.fiscalYears as FiscalYear[] : []
     assertJournalSnapshotSafe({ ...data, fiscalYears: nextYears }, nextYears, undefined, journal as JournalEntry[])

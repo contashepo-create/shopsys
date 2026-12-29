@@ -37,18 +37,18 @@ function linesMatch(a: unknown, b: unknown): boolean {
 /** يرفض أيضاً نقص الأدلة القديمة بدلاً من اختلاقها أو إعادة كتابتها. */
 export function assertRestoreEvidence(db: Database.Database, data: Row, before: RestoreEvidenceBefore): void {
   const after = readRestoreEvidence(db), journal = records(data.journal, 'اليومية'), audit = records(data.auditLog, 'التدقيق')
-  const journalById = new Map(journal.map(row => [row.id, row])), auditById = new Map(audit.map(row => [row.id, row]))
-  if (journal.length !== after.journal.length || audit.length !== after.audit.length) throw new Error('أدلة SQLite لا تطابق عدد سجلات اللقطة — راجع البيانات')
-  for (const row of after.journal) {
-    const item = journalById.get(row.id)
-    if (!item) throw new Error('قيد SQLite غير موجود في اللقطة')
+  const journalById = new Map(after.journal.map(row => [row.id, row])), auditById = new Map(after.audit.map(row => [row.id, row]))
+  // أدلة أقدم موجودة في SQL وحده تبقى كما هي؛ لا نختلق لها صفوفاً في اللقطة.
+  for (const item of journal) {
+    const row = journalById.get(item.id)
+    if (!row) throw new Error('أدلة SQLite لا تتضمن قيد اللقطة — راجع البيانات')
     let lines: unknown
     try { lines = JSON.parse(String(row.lines_json)) as unknown } catch { throw new Error('أسطر قيد SQLite غير صالحة') }
     if (row.entry_number !== (item.entryNumber ?? item.id) || row.date !== item.date || row.description !== item.description || row.source_type !== item.sourceType || row.source_id !== (item.sourceId ?? null) || row.created_by !== item.createdBy || row.created_at !== item.createdAt || row.reversed_by_entry_id !== (item.reversedByEntryId ?? null) || row.reverses_entry_id !== (item.reversesEntryId ?? null) || !linesMatch(lines, item.lines)) throw new Error(`قيد SQLite #${String(row.id)} لا يطابق اللقطة`)
   }
-  for (const row of after.audit) {
-    const item = auditById.get(row.id)
-    if (!item || row.at !== item.at || row.user !== item.user || row.kind !== item.kind || row.title !== item.title || row.ref_key !== (item.refKey ?? null)) throw new Error(`حدث التدقيق #${String(row.id)} لا يطابق اللقطة`)
+  for (const item of audit) {
+    const row = auditById.get(item.id)
+    if (!row || row.at !== item.at || row.user !== item.user || row.kind !== item.kind || row.title !== item.title || row.ref_key !== (item.refKey ?? null)) throw new Error(`حدث التدقيق #${String(item.id)} لا يطابق اللقطة`)
   }
   const nextJournal = new Map(after.journal.map(row => [row.id, row])), nextAudit = new Map(after.audit.map(row => [row.id, row]))
   for (const row of before.journal) {

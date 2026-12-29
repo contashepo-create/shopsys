@@ -1,9 +1,10 @@
-/** منسّق تجريبي فقط؛ غير متصل بـ IPC أو واجهة الإنتاج. */
+/** منسّق الصلاحية والنسخ والمعاملة الذرية في العملية الرئيسية. */
 import Database from 'better-sqlite3'
 import { lstatSync, realpathSync, statSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { backupDestinationsDistinct } from '../backupRetentionSafety.ts'
 import { assertBackupRestoreHistory, assertFileRestoreHistory } from '../fileRestoreHistory.ts'
+import { fingerprintRestoreFile } from '../fileRestoreStage.ts'
 import { decryptSnapshot } from '../snapshotKeyProbe.ts'
 import { authorizeRestorePermission } from '../restoreAuthorization.ts'
 import { AtomicRestoreReservation, type AtomicRestoreAuthority } from './atomicRestoreReservation.ts'
@@ -40,13 +41,35 @@ export class RestorePairCoordinator {
     const plain = (payload: string | null) => payload?.startsWith('enc:') ? decryptSnapshot(payload, this.key) : payload
     return authorizeRestorePermission({ appPayload: plain(app.payloadJson), dataPayload: plain(data.payloadJson), userId, pin, now })
   }
-  private verifyBackups(paths: string[]): void {
+  private rejectLanClient(request: Request): void {
+    const [currentApp] = this.db.getSnapshotPair()
+    const incoming = request?.snapshots?.filter(row => row?.storeName === 'shopsys-app')
+    if (!Array.isArray(incoming) || incoming.length !== 1) throw new Error('لقطة الإعدادات غير صالحة')
+    const check = (raw: string | null) => {
+      if (!raw) throw new Error('لقطة الإعدادات غير متاحة')
+      const plain = raw.startsWith('enc:') ? decryptSnapshot(raw, this.key) : raw
+      let parsed: unknown
+      try { parsed = JSON.parse(plain) as unknown } catch { throw new Error('لقطة الإعدادات غير صالحة') }
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('لقطة الإعدادات غير صالحة')
+      const root = parsed as Record<string, unknown>, state = Object.hasOwn(root, 'state') ? root.state : root
+      if (!state || typeof state !== 'object' || Array.isArray(state)) throw new Error('حالة الإعدادات غير صالحة')
+      const client = (state as Record<string, unknown>).lanClient
+      if (client === undefined || client === null) return
+      if (typeof client !== 'object' || Array.isArray(client)) throw new Error('إعداد عميل الشبكة غير صالح')
+      const enabled = (client as Record<string, unknown>).enabled
+      if (enabled !== undefined && typeof enabled !== 'boolean') throw new Error('إعداد عميل الشبكة غير صالح')
+      if (enabled === true) throw new Error('أوقف وضع عميل الشبكة قبل استعادة النسخة المحلية')
+    }
+    check(currentApp.payloadJson); check(incoming[0].payloadJson)
+  }
+  private verifyBackups(paths: string[]): Array<{ path: string; fingerprint: string }> {
     if (!Array.isArray(paths) || paths.length !== 2 || paths.some(path => typeof path !== 'string') || !backupDestinationsDistinct(paths.map(dirname))) throw new Error('يلزم وجود نسختين سليمتين في مجلدين مختلفين')
     const livePath = this.db.raw.name
     const live = statSync(livePath), first = lstatSync(paths[0]), second = lstatSync(paths[1])
     const same = (a: typeof live, b: typeof live) => a.dev === b.dev && a.ino !== 0 && a.ino === b.ino
     if (!first.isFile() || first.isSymbolicLink() || !second.isFile() || second.isSymbolicLink() || same(first, second) || same(first, live) || same(second, live) || realpathSync(paths[0]) === realpathSync(paths[1]) || realpathSync(paths[0]) === realpathSync(livePath) || realpathSync(paths[1]) === realpathSync(livePath)) throw new Error('ملفات النسخ ليست مستقلة')
     const current = this.db.getSnapshotPair()
+    const verified: Array<{ path: string; fingerprint: string }> = []
     for (const path of paths) {
       // النسخة يجب أن تكون مكتفية بذاتها، لا تعتمد على WAL أو journal جانبي.
       for (const suffix of ['-wal', '-shm', '-journal']) {
@@ -56,6 +79,7 @@ export class RestorePairCoordinator {
         }
         throw new Error('النسخة الاحتياطية لها ملفات جانبية — لم تبدأ الاستعادة')
       }
+      const fingerprint = fingerprintRestoreFile(path)
       const snapshot = new Database(path, { readonly: true, fileMustExist: true })
       try {
         if (snapshot.pragma('quick_check', { simple: true }) !== 'ok') throw new Error('نسخة احتياطية تالفة')
@@ -64,7 +88,10 @@ export class RestorePairCoordinator {
         assertFileRestoreHistory(this.db.raw, path, this.key)
       } finally { snapshot.close() }
       assertBackupRestoreHistory(path, livePath, this.key)
+      if (!lstatSync(path).isFile() || fingerprintRestoreFile(path) !== fingerprint) throw new Error('تغيّرت نسخة الأمان أثناء التحقق')
+      verified.push({ path, fingerprint })
     }
+    return verified
   }
   async restore(args: { senderId: number; userId: unknown; pin: unknown; request: Request }, now = Date.now()): Promise<Result> {
     if (this.phase !== 'idle') throw new Error('عملية استعادة أخرى جارية أو اكتملت — أعد التشغيل')
@@ -79,14 +106,17 @@ export class RestorePairCoordinator {
       throw new Error('تعذر اعتماد صلاحية الاستعادة')
     }
     this.attempts.delete(args.senderId)
+    this.rejectLanClient(args.request)
     this.phase = 'preparing'
     let reservation: AtomicRestoreReservation | null = null
     try {
       const files = await this.backup()
       this.checkContext(args.senderId)
-      this.verifyBackups(files)
+      const verified = this.verifyBackups(files)
       this.checkContext(args.senderId)
       if (!this.permitted(args.userId, args.pin, Date.now())) throw new Error('تغيّرت صلاحية الاستعادة أثناء النسخ')
+      this.rejectLanClient(args.request)
+      for (const { path, fingerprint } of verified) if (!lstatSync(path).isFile() || fingerprintRestoreFile(path) !== fingerprint) throw new Error('تغيّرت نسخة الأمان قبل الاستعادة')
       reservation = new AtomicRestoreReservation({ saveSnapshotPair: request => commitHistoryCheckedRestorePair(this.db, request, this.key) })
       const result = reservation.commit(this.checkContext(args.senderId), args.request)
       this.phase = 'sealed'; this.owner = args.senderId

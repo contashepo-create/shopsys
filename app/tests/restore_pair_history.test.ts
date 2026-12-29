@@ -116,7 +116,7 @@ describe('فحص مستقل لتاريخ الاستعادة تحت حجز SQLite
       const event = { id: 51, at: '2026-01-01', user: 'مالك', kind: 'test', title: 'تدقيق' }
       x.request.snapshots[1].payloadJson = wrap({ journal: [], projects: [], customers: [{ id: 1 }], auditLog: [event] })
       const before = x.db.getSnapshotPair()
-      expect(() => commitHistoryCheckedRestorePair(x.db, x.request, key)).toThrow(/أدلة SQLite/)
+      expect(() => commitHistoryCheckedRestorePair(x.db, x.request, key)).toThrow(/التدقيق/)
       expect(x.db.getSnapshotPair()).toEqual(before)
       const withEvidence = { ...x.request, snapshots: [x.request.snapshots[0], { ...x.request.snapshots[1], auditEvents: [event] }] }
       expect(commitHistoryCheckedRestorePair(x.db, withEvidence, key).replayed).toBe(false)
@@ -135,7 +135,7 @@ describe('فحص مستقل لتاريخ الاستعادة تحت حجز SQLite
       x.request.snapshots[1].payloadJson = wrap({ journal: [], projects: [], customers: [{ id: 1 }], auditLog: [altered] })
       const before = x.db.getSnapshotPair()
       const request = { ...x.request, snapshots: [x.request.snapshots[0], { ...x.request.snapshots[1], auditEvents: [altered] }] }
-      expect(() => commitHistoryCheckedRestorePair(x.db, request, key)).toThrow(/تغيّر دليل التدقيق/)
+      expect(() => commitHistoryCheckedRestorePair(x.db, request, key)).toThrow(/تغيّر حدث تدقيق/)
       expect(x.db.getSnapshotPair()).toEqual(before)
       expect(x.db.raw.prepare('SELECT title FROM audit_log WHERE id = ?').get(52)).toEqual({ title: 'قديم' })
     } finally { x.close() }
@@ -221,6 +221,17 @@ describe('فحص مستقل لتاريخ الاستعادة تحت حجز SQLite
       expect(() => guard.commit(identity, x.request)).toThrow(/customers/)
       expect(guard.blocksWrites()).toBe(false)
       expect(x.db.getSnapshotPair()).toEqual(before)
+    } finally { x.close() }
+  })
+
+  it('يحافظ على دليل تدقيق قديم موجود في SQL وحده دون اختلاقه في اللقطة', async () => {
+    const x = await fixture()
+    try {
+      x.db.raw.prepare("INSERT INTO audit_log (id, at, user, kind, title, ref_key, origin_device, origin_branch, updated_at) VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?)").run(95, '2020', 'مالك', 'old', 'قديم', 'test', '', '2020')
+      const row = x.db.raw.prepare('SELECT id, title FROM audit_log WHERE id=95').get()
+      expect(commitHistoryCheckedRestorePair(x.db, x.request, key).replayed).toBe(false)
+      expect(x.db.raw.prepare('SELECT id, title FROM audit_log WHERE id=95').get()).toEqual(row)
+      expect(JSON.parse(x.db.getSnapshotPair()[1].payloadJson!).state.auditLog).toEqual([])
     } finally { x.close() }
   })
 

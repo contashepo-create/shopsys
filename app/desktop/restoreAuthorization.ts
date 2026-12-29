@@ -1,4 +1,4 @@
-/** تخويل تجريبي للاستعادة يراجع هوية صاحب رقم الاعتماد وصلاحياته المحفوظة في Main. */
+/** تخويل الاستعادة يراجع هوية صاحب رقم الاعتماد وصلاحياته المحفوظة في Main. */
 import { authorizeDesktopIdentity, hasConfiguredDesktopAuth, persistedAuthState } from './sessionAuthorization.ts'
 import { effectivePermissionsFor, rolesWithOverrides, type CustomRoleDef } from '../src/core/permissions.ts'
 

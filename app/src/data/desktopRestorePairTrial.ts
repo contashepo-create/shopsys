@@ -1,4 +1,4 @@
-/** تجربة إعداد معاملة استعادة مزدوجة؛ لا تتصل بواجهة الاستعادة أو IPC الإنتاجي. */
+/** إعداد معاملة استعادة مزدوجة بعد تصريف كتّاب المصيّر. */
 import { DesktopStateStorage } from './persistentStorage.ts'
 import { restoreLocalWritesAreSealed } from './restoreWriterBarrier.ts'
 
@@ -8,7 +8,7 @@ export type RestorePairRequest = { idempotencyKey: string; snapshots: readonly [
 /**
  * يفترض أن الاستدعاء جاء بعد حراس التاريخ والنسخ وتصريف الكتّاب. لا يحل الحاجز
  * المحلي محل منع النوافذ الأخرى؛ يظل ترقيم SQLite المتفائل هو الحكم على التعارض.
- * يعيد الطلب فقط لتمكين اختباره على قاعدة معزولة؛ لا يكتب ولا يحدّث المتاجر.
+ * يعيد الطلب فقط؛ الحفظ والتاريخ والنسخ والصلاحية يتحقق منها Main.
  */
 export async function prepareDesktopRestorePairTrial(args: {
   app: DesktopStateStorage; data: DesktopStateStorage

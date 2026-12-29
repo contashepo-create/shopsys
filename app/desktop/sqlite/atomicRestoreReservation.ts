@@ -1,4 +1,4 @@
-/** تنسيق تجريبي لعملية الاستعادة الذرية في العملية الرئيسية، دون أي IPC أو تفعيل إنتاجي. */
+/** حجز عملية الاستعادة الذرية في العملية الرئيسية. */
 import type { ShopsysDatabase } from './storage.ts'
 
 export type AtomicRestoreAuthority = {

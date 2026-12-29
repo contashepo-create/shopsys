@@ -19,6 +19,8 @@ async function selectBackup(value: ReturnType<typeof backup>) {
   fireEvent.change(view.container.querySelector('input[type="file"]')!, { target: { files: [new File([JSON.stringify(value)], 'backup.json', { type: 'application/json' })] } })
   await screen.findByText('نسخة سليمة — البصمة مطابقة')
   fireEvent.change(screen.getByPlaceholderText('اكتب هنا…'), { target: { value: 'استبدال' } })
+  const pin = view.container.querySelector('input[type="password"]')
+  if (pin) fireEvent.change(pin, { target: { value: '123456' } })
   return screen.getByText('استعادة الآن')
 }
 const acquiredBarriers: Array<() => void> = []
@@ -372,6 +374,7 @@ function desktopRestoreStorage(write: (...args: never[]) => unknown): persistenc
   const store = Object.create(persistence.DesktopStateStorage.prototype) as persistence.DesktopStateStorage
   store.prepareRestoreRevision = vi.fn().mockResolvedValue(0)
   store.setRestoreItem = write as persistence.DesktopStateStorage['setRestoreItem']
+  store.prepareRestorePairItem = vi.fn(async (storeName, payloadJson, expectedRevision) => ({ storeName, payloadJson, expectedRevision }))
   return store
 }
 
@@ -396,58 +399,67 @@ it('تغيّر الحالة أثناء تحضير مراجعة المخزن يم
   expect(takeBackup).not.toHaveBeenCalled(); expect(setting).not.toHaveBeenCalled(); expect(write).not.toHaveBeenCalled()
 })
 
-it('سطح المكتب يرفض بدء استعادة JSON إذا تعذرت نسخة الأمان القبلية', async () => {
+it('سطح المكتب يرفض الاستعادة عندما تفشل نسخة الأمان في العملية الرئيسية', async () => {
   vi.spyOn(desktop, 'isElectronRuntime').mockReturnValue(true)
   const flush = vi.spyOn(persistence, 'flushPendingDesktopSnapshots').mockResolvedValue()
-  const takeBackup = vi.fn(async () => { throw new Error('قرص النسخ غير متاح') })
-  vi.spyOn(desktop, 'desktopBackupNow').mockReturnValue(takeBackup)
+  vi.spyOn(secure, 'flushSecureStorageWrites').mockResolvedValue()
+  const pair = vi.fn(async () => ({ ok: false as const, error: 'قرص النسخ غير متاح' }))
+  vi.spyOn(desktop, 'desktopBridge').mockReturnValue({ database: { checkRestoreReady: async () => true, restoreSnapshotPair: pair } } as never)
   const setting = vi.fn(), store = vi.fn()
   vi.spyOn(persistence, 'settingsAppStorage').mockReturnValue(desktopRestoreStorage(setting))
   vi.spyOn(persistence, 'appStorage').mockReturnValue(desktopRestoreStorage(store))
   fireEvent.click(await selectBackup(backup({ journal: [], treasuries: [] }, { state: { fiscalYears: years } })))
   await waitFor(() => expect(useToast.getState().msg).toContain('قرص النسخ غير متاح'))
-  expect(flush).toHaveBeenCalledTimes(1); expect(takeBackup).toHaveBeenCalledTimes(1)
+  expect(flush).toHaveBeenCalledTimes(1); expect(pair).toHaveBeenCalledTimes(1)
   expect(setting).not.toHaveBeenCalled(); expect(store).not.toHaveBeenCalled()
+  expect(restoreBarrier.restoreWriterBarrierActive()).toBe(false)
 })
 
-it('سطح المكتب يرفض بدء الاستعادة إذا حُفظت نسخة واحدة فقط', async () => {
+it('سطح المكتب يرفض الاستعادة عند نقص النسخ دون كتابة منفردة', async () => {
   vi.spyOn(desktop, 'isElectronRuntime').mockReturnValue(true)
   vi.spyOn(persistence, 'flushPendingDesktopSnapshots').mockResolvedValue()
-  vi.spyOn(desktop, 'desktopBackupNow').mockReturnValue(async () => ['available.db'])
+  vi.spyOn(secure, 'flushSecureStorageWrites').mockResolvedValue()
+  const pair = vi.fn(async () => ({ ok: false as const, error: 'لم تكتمل نسخة الأمان' }))
+  vi.spyOn(desktop, 'desktopBridge').mockReturnValue({ database: { checkRestoreReady: async () => true, restoreSnapshotPair: pair } } as never)
   const setting = vi.fn(), store = vi.fn()
   vi.spyOn(persistence, 'settingsAppStorage').mockReturnValue(desktopRestoreStorage(setting))
   vi.spyOn(persistence, 'appStorage').mockReturnValue(desktopRestoreStorage(store))
   fireEvent.click(await selectBackup(backup({ journal: [], treasuries: [] }, { state: { fiscalYears: years } })))
   await waitFor(() => expect(useToast.getState().msg).toContain('لم تكتمل نسخة الأمان'))
-  expect(setting).not.toHaveBeenCalled(); expect(store).not.toHaveBeenCalled()
+  expect(pair).toHaveBeenCalledTimes(1); expect(setting).not.toHaveBeenCalled(); expect(store).not.toHaveBeenCalled()
 })
 
-it('تغيّر الحالة أثناء أخذ نسخة ما قبل الاستعادة يمنع البدء', async () => {
+it('تغيّر الحالة أثناء إعداد الزوج يمنع الإرسال قبل الاستعادة', async () => {
   vi.spyOn(desktop, 'isElectronRuntime').mockReturnValue(true)
   vi.spyOn(persistence, 'flushPendingDesktopSnapshots').mockResolvedValue()
-  vi.spyOn(desktop, 'desktopBackupNow').mockReturnValue(async () => {
+  vi.spyOn(secure, 'flushSecureStorageWrites').mockResolvedValue()
+  const pair = vi.fn()
+  vi.spyOn(desktop, 'desktopBridge').mockReturnValue({ database: { checkRestoreReady: async () => true, restoreSnapshotPair: pair } } as never)
+  const setting = vi.fn(), store = vi.fn(), settings = desktopRestoreStorage(setting)
+  settings.prepareRestorePairItem = vi.fn(async (storeName, payloadJson, expectedRevision) => {
     useAppStore.setState({ fiscalYears: [...years, { ...years[0], id: 77 }] })
-    return ['one.db', 'two.db']
+    return { storeName, payloadJson, expectedRevision }
   })
+  vi.spyOn(persistence, 'settingsAppStorage').mockReturnValue(settings)
+  vi.spyOn(persistence, 'appStorage').mockReturnValue(desktopRestoreStorage(store))
+  fireEvent.click(await selectBackup(backup({ journal: [], treasuries: [] }, { state: { fiscalYears: years } })))
+  await waitFor(() => expect(useToast.getState().msg).toContain('العمل متوقف أثناء الاستعادة'))
+  expect(pair).not.toHaveBeenCalled(); expect(setting).not.toHaveBeenCalled(); expect(store).not.toHaveBeenCalled()
+})
+
+it('يصرف المخزنين ويرسل الزوج الذري دون كتابة منفردة على سطح المكتب', async () => {
+  const order: string[] = []
+  vi.spyOn(desktop, 'isElectronRuntime').mockReturnValue(true)
+  vi.spyOn(persistence, 'flushPendingDesktopSnapshots').mockImplementation(async () => { order.push('flush') })
+  vi.spyOn(secure, 'flushSecureStorageWrites').mockImplementation(async () => { order.push('secure') })
+  const pair = vi.fn(async () => { order.push('pair'); return { ok: false as const, error: 'فشل تجريبي' } })
+  vi.spyOn(desktop, 'desktopBridge').mockReturnValue({ database: { checkRestoreReady: async () => true, restoreSnapshotPair: pair } } as never)
   const setting = vi.fn(), store = vi.fn()
   vi.spyOn(persistence, 'settingsAppStorage').mockReturnValue(desktopRestoreStorage(setting))
   vi.spyOn(persistence, 'appStorage').mockReturnValue(desktopRestoreStorage(store))
   fireEvent.click(await selectBackup(backup({ journal: [], treasuries: [] }, { state: { fiscalYears: years } })))
-  await waitFor(() => expect(useToast.getState().msg).toContain('تغيرت البيانات أو الإعدادات أثناء الاستعادة'))
-  expect(setting).not.toHaveBeenCalled(); expect(store).not.toHaveBeenCalled()
-})
-
-it('يصرف المخزنين ويأخذ نسخة المكانين قبل أول كتابة في سطح المكتب', async () => {
-  const order: string[] = []
-  vi.spyOn(desktop, 'isElectronRuntime').mockReturnValue(true)
-  vi.spyOn(persistence, 'flushPendingDesktopSnapshots').mockImplementation(async () => { order.push('flush') })
-  vi.spyOn(desktop, 'desktopBackupNow').mockReturnValue(async () => { order.push('backup'); return ['one.db', 'two.db'] })
-  const setting = vi.fn(async () => { order.push('settings'); throw new Error('فشل تجريبي') }), store = vi.fn()
-  vi.spyOn(persistence, 'settingsAppStorage').mockReturnValue(desktopRestoreStorage(setting))
-  vi.spyOn(persistence, 'appStorage').mockReturnValue(desktopRestoreStorage(store))
-  fireEvent.click(await selectBackup(backup({ journal: [], treasuries: [] }, { state: { fiscalYears: years } })))
-  await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('فشل تجريبي'))
-  expect(order).toEqual(['flush', 'backup', 'settings']); expect(store).not.toHaveBeenCalled()
+  await waitFor(() => expect(useToast.getState().msg).toContain('فشل تجريبي'))
+  expect(order).toEqual(['flush', 'secure', 'pair']); expect(setting).not.toHaveBeenCalled(); expect(store).not.toHaveBeenCalled()
 })
 
 it('فشل تصريف الطوابير يمنع النسخ والكتابة قبل الاستعادة', async () => {
@@ -504,4 +516,50 @@ it('استعادة JSON تنتظر كاتباً مقبولاً في النافذ
     expect(restoreWriterBarrierActive()).toBe(true)
     expect(store).not.toHaveBeenCalled()
   } finally { leave() }
+})
+
+it('يرسل الزوج إلى العملية الرئيسية مع هوية الجلسة ويترك الكتابات مختومة بعد النجاح', async () => {
+  vi.spyOn(desktop, 'isElectronRuntime').mockReturnValue(true)
+  vi.spyOn(persistence, 'flushPendingDesktopSnapshots').mockResolvedValue()
+  vi.spyOn(secure, 'flushSecureStorageWrites').mockResolvedValue()
+  const pair = vi.fn(async (_input: { userId: number | null; pin: string; request: import('../src/data/desktopRestorePairTrial.ts').RestorePairRequest }) => ({ ok: true as const, results: [], replayed: false }))
+  vi.spyOn(desktop, 'desktopBridge').mockReturnValue({ database: { checkRestoreReady: async () => true, restoreSnapshotPair: pair } } as never)
+  const setting = vi.fn(), store = vi.fn()
+  vi.spyOn(persistence, 'settingsAppStorage').mockReturnValue(desktopRestoreStorage(setting))
+  vi.spyOn(persistence, 'appStorage').mockReturnValue(desktopRestoreStorage(store))
+  fireEvent.click(await selectBackup(backup({ journal: [], treasuries: [] }, { state: { fiscalYears: years } })))
+  await waitFor(() => expect(pair).toHaveBeenCalledTimes(1))
+  const sent = pair.mock.calls[0][0]
+  expect(sent.pin).toBe('123456')
+  expect(sent.request.snapshots.map(item => item.storeName)).toEqual(['shopsys-app', 'shopsys-data'])
+  expect(setting).not.toHaveBeenCalled(); expect(store).not.toHaveBeenCalled()
+  expect(restoreBarrier.restoreLocalWritesAreSealed()).toBe(true)
+})
+
+it('نتيجة رد مفقود تبقي الحاجز مختوماً وتنبه للمراجعة بدلاً من إعادة المحاولة', async () => {
+  vi.spyOn(desktop, 'isElectronRuntime').mockReturnValue(true)
+  vi.spyOn(persistence, 'flushPendingDesktopSnapshots').mockResolvedValue()
+  vi.spyOn(secure, 'flushSecureStorageWrites').mockResolvedValue()
+  const pair = vi.fn(async () => { throw new Error('انقطع الرد') })
+  vi.spyOn(desktop, 'desktopBridge').mockReturnValue({ database: { checkRestoreReady: async () => true, restoreSnapshotPair: pair } } as never)
+  const setting = vi.fn(), store = vi.fn()
+  vi.spyOn(persistence, 'settingsAppStorage').mockReturnValue(desktopRestoreStorage(setting))
+  vi.spyOn(persistence, 'appStorage').mockReturnValue(desktopRestoreStorage(store))
+  fireEvent.click(await selectBackup(backup({ journal: [], treasuries: [] }, { state: { fiscalYears: years } })))
+  await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('انقطع الرد'))
+  expect(restoreBarrier.restoreLocalWritesAreSealed()).toBe(true)
+  expect(setting).not.toHaveBeenCalled(); expect(store).not.toHaveBeenCalled()
+})
+
+it('يرفض نافذة أخرى قبل ختم الكتّاب أو إرسال الزوج', async () => {
+  vi.spyOn(desktop, 'isElectronRuntime').mockReturnValue(true)
+  vi.spyOn(persistence, 'flushPendingDesktopSnapshots').mockResolvedValue()
+  const pair = vi.fn()
+  vi.spyOn(desktop, 'desktopBridge').mockReturnValue({ database: { checkRestoreReady: async () => { throw new Error('أغلق النوافذ الأخرى') }, restoreSnapshotPair: pair } } as never)
+  const single = vi.fn()
+  vi.spyOn(persistence, 'settingsAppStorage').mockReturnValue(desktopRestoreStorage(single))
+  vi.spyOn(persistence, 'appStorage').mockReturnValue(desktopRestoreStorage(single))
+  fireEvent.click(await selectBackup(backup({ journal: [], treasuries: [] }, { state: { fiscalYears: years } })))
+  await waitFor(() => expect(useToast.getState().msg).toContain('أغلق النوافذ الأخرى'))
+  expect(pair).not.toHaveBeenCalled(); expect(restoreBarrier.restoreWriterBarrierActive()).toBe(false)
 })
