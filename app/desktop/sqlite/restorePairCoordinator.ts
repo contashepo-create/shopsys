@@ -6,6 +6,7 @@ import { backupDestinationsDistinct } from '../backupRetentionSafety.ts'
 import { assertBackupRestoreHistory, assertFileRestoreHistory } from '../fileRestoreHistory.ts'
 import { fingerprintRestoreFile } from '../fileRestoreStage.ts'
 import { decryptSnapshot } from '../snapshotKeyProbe.ts'
+import { assertLanClientStopped } from '../maintenanceLanClient.ts'
 import { authorizeRestorePermission } from '../restoreAuthorization.ts'
 import { AtomicRestoreReservation, type AtomicRestoreAuthority } from './atomicRestoreReservation.ts'
 import { commitHistoryCheckedRestorePair } from './restorePairHistory.ts'
@@ -45,22 +46,8 @@ export class RestorePairCoordinator {
     const [currentApp] = this.db.getSnapshotPair()
     const incoming = request?.snapshots?.filter(row => row?.storeName === 'shopsys-app')
     if (!Array.isArray(incoming) || incoming.length !== 1) throw new Error('لقطة الإعدادات غير صالحة')
-    const check = (raw: string | null) => {
-      if (!raw) throw new Error('لقطة الإعدادات غير متاحة')
-      const plain = raw.startsWith('enc:') ? decryptSnapshot(raw, this.key) : raw
-      let parsed: unknown
-      try { parsed = JSON.parse(plain) as unknown } catch { throw new Error('لقطة الإعدادات غير صالحة') }
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('لقطة الإعدادات غير صالحة')
-      const root = parsed as Record<string, unknown>, state = Object.hasOwn(root, 'state') ? root.state : root
-      if (!state || typeof state !== 'object' || Array.isArray(state)) throw new Error('حالة الإعدادات غير صالحة')
-      const client = (state as Record<string, unknown>).lanClient
-      if (client === undefined || client === null) return
-      if (typeof client !== 'object' || Array.isArray(client)) throw new Error('إعداد عميل الشبكة غير صالح')
-      const enabled = (client as Record<string, unknown>).enabled
-      if (enabled !== undefined && typeof enabled !== 'boolean') throw new Error('إعداد عميل الشبكة غير صالح')
-      if (enabled === true) throw new Error('أوقف وضع عميل الشبكة قبل استعادة النسخة المحلية')
-    }
-    check(currentApp.payloadJson); check(incoming[0].payloadJson)
+    assertLanClientStopped(currentApp.payloadJson, this.key)
+    assertLanClientStopped(incoming[0].payloadJson, this.key)
   }
   private verifyBackups(paths: string[]): Array<{ path: string; fingerprint: string }> {
     if (!Array.isArray(paths) || paths.length !== 2 || paths.some(path => typeof path !== 'string') || !backupDestinationsDistinct(paths.map(dirname))) throw new Error('يلزم وجود نسختين سليمتين في مجلدين مختلفين')

@@ -21,6 +21,8 @@ import { persistedAuthState, authorizeDesktopIdentity, hasConfiguredDesktopAuth,
 import { generateDeviceIdFromBytes, mergeDeviceIdentity } from './deviceIdentity.ts'
 import { initLanHostIpc, lanHostIsRunning } from './hostServerMain.ts'
 import { RestorePairCoordinator } from './sqlite/restorePairCoordinator.ts'
+import { MaintenanceActivity, maintenanceQuitDecision } from './maintenanceActivity.ts'
+import { assertLanClientStopped } from './maintenanceLanClient.ts'
 import { initSatelliteWindows, broadcastSnapshotChanged, satellitesOpenCount, satelliteWebContents, confirmAndCloseAllSatellites } from './satelliteWindows.ts'
 import { createLicenseAuthority } from './licenseAuthority.ts'
 import Database from 'better-sqlite3'
@@ -89,6 +91,7 @@ let unifiedMigrationPhase: 'idle' | 'draining' | 'writing' = 'idle'
 let restoreCoordinator: RestorePairCoordinator | null = null
 let restoreCoordinatorDatabase: ShopsysDatabase | null = null
 let restoreCoordinatorSender: number | null = null
+const invoiceCommits = new MaintenanceActivity()
 let invoiceCommitQueue: Promise<void> = Promise.resolve()
 const invoiceCommitLocks = new Map<string, { senderId: number; unlock: () => void; onDestroyed: () => void; sender: WebContents }>()
 
@@ -1455,16 +1458,25 @@ function wireIpc(): void {
   })
   ipcMain.handle('invoice-commit:acquire', async (event): Promise<string | null> => {
     if (!isAuthorizedWebContents(event.sender.id) || event.sender.isDestroyed()) return null
+    const leave = invoiceCommits.enter(unifiedMigrationPhase === 'idle' && !shuttingDown)
+    if (!leave) return null
     const previous = invoiceCommitQueue
     let unlock!: () => void
     invoiceCommitQueue = new Promise<void>((resolve) => { unlock = resolve })
-    await previous
-    if (event.sender.isDestroyed() || !isAuthorizedWebContents(event.sender.id)) { unlock(); return null }
-    const token = randomBytes(24).toString('hex')
-    const onDestroyed = () => releaseInvoiceCommitLock(token)
-    invoiceCommitLocks.set(token, { senderId: event.sender.id, unlock, onDestroyed, sender: event.sender })
-    event.sender.once('destroyed', onDestroyed)
-    return token
+    let token: string | null = null
+    try {
+      await previous
+      if (event.sender.isDestroyed() || !isAuthorizedWebContents(event.sender.id) || unifiedMigrationPhase !== 'idle' || shuttingDown) { leave(); unlock(); return null }
+      token = randomBytes(24).toString('hex')
+      const onDestroyed = () => { if (token) releaseInvoiceCommitLock(token) }
+      invoiceCommitLocks.set(token, { senderId: event.sender.id, unlock: () => { leave(); unlock() }, onDestroyed, sender: event.sender })
+      event.sender.once('destroyed', onDestroyed)
+      return token
+    } catch (error) {
+      if (token && invoiceCommitLocks.has(token)) releaseInvoiceCommitLock(token)
+      else { leave(); unlock() }
+      throw error
+    }
   })
   ipcMain.on('invoice-commit:release', (event, token: unknown) => {
     if (typeof token !== 'string') return
@@ -1560,13 +1572,13 @@ function wireIpc(): void {
   ipcMain.handle('database:checkRestoreReady', (event) => {
     requireAuthorizedWebContents(event.sender.id)
     if (!mainWindow || mainWindow.isDestroyed() || mainWindow.webContents.id !== event.sender.id || !trustedAppSender(event.sender)) throw new Error('افتح الاستعادة من النافذة الرئيسية')
-    if (unifiedMigrationPhase !== 'idle' || restoreCoordinator?.blocksWrites() || satellitesOpenCount() !== 0 || lanHostIsRunning() || shuttingDown) throw new Error('أغلق النوافذ الأخرى وأوقف خادم الشبكة قبل الاستعادة')
+    if (unifiedMigrationPhase !== 'idle' || restoreCoordinator?.blocksWrites() || satellitesOpenCount() !== 0 || lanHostIsRunning() || invoiceCommits.isBusy() || shuttingDown) throw new Error('أغلق النوافذ الأخرى وأوقف خادم الشبكة قبل الاستعادة')
     return true
   })
   ipcMain.handle('database:restoreSnapshotPair', async (event, args: { userId: unknown; pin: unknown; request: Parameters<ShopsysDatabase['saveSnapshotPair']>[0] }) => {
     requireAuthorizedWebContents(event.sender.id)
     if (!mainWindow || mainWindow.isDestroyed() || mainWindow.webContents.id !== event.sender.id || !trustedAppSender(event.sender)) throw new Error('الاستعادة متاحة من النافذة الرئيسية الموثوقة فقط')
-    if (unifiedMigrationPhase !== 'idle' || restoreCoordinator?.blocksWrites() || satellitesOpenCount() !== 0 || lanHostIsRunning() || shuttingDown) throw new Error('أغلق النوافذ الأخرى وأوقف خادم الشبكة قبل الاستعادة')
+    if (unifiedMigrationPhase !== 'idle' || restoreCoordinator?.blocksWrites() || satellitesOpenCount() !== 0 || lanHostIsRunning() || invoiceCommits.isBusy() || shuttingDown) throw new Error('أغلق النوافذ الأخرى وأوقف خادم الشبكة قبل الاستعادة')
     const win = mainWindow, target = db(), sender = event.sender, wasEnabled = win.isEnabled()
     if (!restoreCoordinator || restoreCoordinatorDatabase !== target || restoreCoordinatorSender !== sender.id) {
       restoreCoordinatorDatabase = target
@@ -1576,7 +1588,7 @@ function wireIpc(): void {
         authorized: !sender.isDestroyed() && isAuthorizedWebContents(sender.id),
         trusted: !sender.isDestroyed() && trustedAppSender(sender),
         satelliteCount: satellitesOpenCount() + (lanHostIsRunning() ? 1 : 0),
-        writersDrained: unifiedMigrationPhase === 'writing' && !shuttingDown,
+        writersDrained: unifiedMigrationPhase === 'writing' && !invoiceCommits.isBusy() && !shuttingDown,
         database,
       }), async () => {
         const paths = await backupDatabaseFile('manual', target, resolveDbPath().dbPath)
@@ -1588,7 +1600,7 @@ function wireIpc(): void {
     try {
       if (wasEnabled) win.setEnabled(false)
       await flushRenderer()
-      if (win.isDestroyed() || sender.isDestroyed() || database !== target || satellitesOpenCount() !== 0 || lanHostIsRunning() || !isAuthorizedWebContents(sender.id) || !trustedAppSender(sender) || shuttingDown) throw new Error('تغيّرت الجلسة أو النوافذ أو القاعدة قبل الاستعادة — لم تبدأ الكتابة')
+      if (win.isDestroyed() || sender.isDestroyed() || database !== target || satellitesOpenCount() !== 0 || lanHostIsRunning() || invoiceCommits.isBusy() || !isAuthorizedWebContents(sender.id) || !trustedAppSender(sender) || shuttingDown) throw new Error('تغيّرت الجلسة أو النوافذ أو القاعدة قبل الاستعادة — لم تبدأ الكتابة')
       unifiedMigrationPhase = 'writing'
       const result = await restoreCoordinator.restore({ senderId: sender.id, userId: args?.userId, pin: args?.pin, request: args?.request })
       // أعد تشغيل العملية بكاملها؛ لا نعيد تمكين متاجر الواجهة القديمة.
@@ -1608,15 +1620,16 @@ function wireIpc(): void {
   ipcMain.handle('database:migrateUnifiedSnapshots', async (event) => {
     requireAuthorizedWebContents(event.sender.id)
     if (!mainWindow || mainWindow.isDestroyed() || mainWindow.webContents.id !== event.sender.id || !trustedAppSender(event.sender)) throw new Error('الترحيل متاح من النافذة الرئيسية الموثوقة فقط')
-    if (unifiedMigrationPhase !== 'idle' || satellitesOpenCount() !== 0) throw new Error('أغلق النوافذ الأخرى وانتظر الترحيل الجاري')
+    if (unifiedMigrationPhase !== 'idle' || satellitesOpenCount() !== 0 || lanHostIsRunning() || invoiceCommits.isBusy() || shuttingDown) throw new Error('أغلق النوافذ وأوقف الشبكة وانتظر العمليات الجارية قبل الترحيل')
+    const win=mainWindow, target=db(), wasEnabled=win.isEnabled()
     unifiedMigrationPhase = 'draining'
-    const win=mainWindow, wasEnabled=win.isEnabled()
     try {
       if (wasEnabled) win.setEnabled(false)
       await flushRenderer()
-      if (win.isDestroyed() || event.sender.isDestroyed() || satellitesOpenCount() !== 0 || !isAuthorizedWebContents(event.sender.id)) throw new Error('تغيّرت النوافذ أو الجلسة قبل الترحيل — لم تبدأ الكتابة')
+      if (win.isDestroyed() || event.sender.isDestroyed() || database !== target || satellitesOpenCount() !== 0 || lanHostIsRunning() || invoiceCommits.isBusy() || shuttingDown || !isAuthorizedWebContents(event.sender.id) || !trustedAppSender(event.sender)) throw new Error('تغيّرت النوافذ أو الجلسة أو القاعدة أو الكتّاب قبل الترحيل — لم تبدأ الكتابة')
+      assertLanClientStopped(target.getSnapshot('shopsys-app').payloadJson, deviceEncryptionKey)
       unifiedMigrationPhase = 'writing'
-      return await db().migrateUnifiedSnapshots(deviceEncryptionKey)
+      return await target.migrateUnifiedSnapshots(deviceEncryptionKey)
     } catch (error) {
       logLine('database-migration', `فشل ترحيل اللقطات: ${error instanceof Error ? error.message : String(error)}`)
       throw error
@@ -2303,6 +2316,13 @@ if (!gotLock) {
 
   app.on('before-quit', (event) => {
     if (updateLaunchInProgress) { event.preventDefault(); return }
+    const quit = maintenanceQuitDecision(unifiedMigrationPhase, !!mainWindow && !!restoreCoordinator?.mayRestart(mainWindow.webContents.id))
+    if (quit !== 'normal') {
+      event.preventDefault()
+      if (quit === 'restart') { app.relaunch(); app.exit(0) }
+      else logLine('shutdown', 'تأجيل الإغلاق حتى تنتهي صيانة القاعدة')
+      return
+    }
     if (!database) return
     event.preventDefault()
     if (shuttingDown) return
