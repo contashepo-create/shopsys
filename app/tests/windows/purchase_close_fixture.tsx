@@ -6,9 +6,10 @@ import { flushPendingDesktopSnapshots } from '../../src/data/persistentStorage.t
 import { useRawDataStore } from '../../src/data/repo.ts'
 import { useAppStore } from '../../src/stores/app.store.ts'
 import { SatelliteViewRoot } from '../../src/ui/windows/satellite.tsx'
+import { UnifiedDatabaseCard } from '../../src/ui/components/UnifiedDatabaseCard.tsx'
 import type { SatelliteDescriptor } from '../../src/data/desktopBridge.ts'
 
-type SmokeWindow = Window & { __smokeReady?: boolean; __smokeError?: string; __smokeStage?: string; __orderId?: number }
+type SmokeWindow = Window & { __smokeReady?: boolean; __smokeError?: string; __smokeStage?: string; __orderId?: number; __mountUnified?: () => void }
 const smoke = window as SmokeWindow
 
 async function start() {
@@ -16,6 +17,12 @@ async function start() {
   smoke.__smokeStage = 'rehydrating stores'
   await Promise.all([useRawDataStore.persist.rehydrate(), useAppStore.persist.rehydrate()])
   smoke.__smokeStage = 'hydrated'
+  smoke.__mountUnified = () => { createRoot(document.getElementById('root')!).render(<UnifiedDatabaseCard />) }
+  if (new URL(location.href).searchParams.get('review') === '1') {
+    smoke.__mountUnified()
+    smoke.__smokeReady = true
+    return
+  }
   const token = new URL(location.href).searchParams.get('sat')
   if (token) {
     const descriptor = await window.shopsysDesktop!.windows!.claim(token) as SatelliteDescriptor | null
