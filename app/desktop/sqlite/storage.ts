@@ -832,7 +832,7 @@ export function assertCompatibleSchema(db: Database.Database, migrations: readon
     const marker = readMeta(db, 'unified_runtime_mode')
     const guard = hasMigrations ? db.prepare('SELECT name FROM migrations WHERE id=?').get(UNIFIED_GUARD_VERSION) as { name: string } | undefined : undefined
     if (marker !== null && marker !== 'active') throw new Error('وضع المجال غير معروف — لم تُعدّل البيانات')
-    if ((marker === 'active') !== !!guard || (guard && (guard.name !== 'حاجز توافق التشغيل الموحّد' || readMeta(db, 'schema_version') !== String(UNIFIED_GUARD_VERSION) || !tableExists('domain_migration_info')))) throw new Error('حاجز توافق المجال غير معروف — لم تُعدّل البيانات')
+    if ((marker === 'active') !== !!guard || (guard && (guard.name !== 'حاجز توافق التشغيل الموحّد' || readMeta(db, 'schema_version') !== String(UNIFIED_GUARD_VERSION) || !tableExists('domain_migration_info')))) throw new Error('حاجز توافق مخطط قاعدة البيانات غير معروف — لم تُعدّل البيانات')
   }
   if (hasMeta) {
     const version = readMeta(db, 'schema_version')
