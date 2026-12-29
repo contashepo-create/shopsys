@@ -171,7 +171,9 @@ async function run(): Promise<void> {
   let lateRejected = false
   try { database.saveSnapshot({ storeName: 'shopsys-data', expectedRevision: snapshot.revision + 1, payloadJson: snapshot.payloadJson }) } catch { lateRejected = true }
   check(lateRejected, 'Old connection accepted a late write')
-  main.destroy(); database.close(); database = await ShopsysDatabase.open(dbPath)
+  const firstMain = main
+  main = new BrowserWindow({ show: false, webPreferences: { preload, contextIsolation: true, nodeIntegration: false, sandbox: true } })
+  firstMain.destroy(); database.close(); database = await ShopsysDatabase.open(dbPath)
   check(database.schemaVersion() === 4, 'Unified mode not reopened')
   const activeSettings = database.getSnapshot('shopsys-app')
   check(activeSettings.payloadJson, 'Unified settings missing')
@@ -179,7 +181,6 @@ async function run(): Promise<void> {
   editedSettings.state.theme = editedSettings.state.theme === 'dark' ? 'light' : 'dark'
   database.saveSnapshot({ storeName: 'shopsys-app', expectedRevision: activeSettings.revision, payloadJson: JSON.stringify(editedSettings) })
   coordinator = null
-  main = new BrowserWindow({ show: false, webPreferences: { preload, contextIsolation: true, nodeIntegration: false, sandbox: true } })
   await bounded(main.loadFile(fixture, { query: { review: '1' } }), 'unified review renderer load', 120_000)
   await until(async () => (await execute<string>(main, 'document.body.innerText')).includes('الوضع الحالي: الموحّد'), 'reopened unified card', 90_000)
   mark('unified runtime: rollback through real renderer and preload')
