@@ -1,5 +1,6 @@
 /** تحقق محافظ من زوج الاستعادة في العملية الرئيسية؛ لا يستبدل الصلاحية والنسخ والحاجز. */
 import type { ShopsysDatabase } from './storage.ts'
+import { assertRestoreEvidence, readRestoreEvidence } from './restorePairEvidence.ts'
 import { decryptSnapshot } from '../snapshotKeyProbe.ts'
 import { assertJournalHistoryPreserved, assertFiscalYearsPreserved } from '../../src/core/ledgerHistoryGuard.ts'
 import { assertJournalSnapshotSafe } from '../../src/core/ledgerSnapshotGuard.ts'
@@ -65,7 +66,27 @@ export function assertRestorePairHistory(db: Pick<ShopsysDatabase, 'getSnapshotP
 /** تجربة معزولة: الفحص والحفظ تحت حجز كتابة واحد، دون تعريض IPC. */
 export function commitHistoryCheckedRestorePair(db: ShopsysDatabase, input: Pair, key: Buffer): ReturnType<ShopsysDatabase['saveSnapshotPair']> {
   return db.raw.transaction(() => {
+    // علامة مستقلة لا تُنشأ إلا في المعاملة التي اجتازت فحص التاريخ. لا
+    // نثق بإيصال عادي ربما أنشأته قناة حفظ أخرى دون هذا الفحص.
+    db.raw.exec('CREATE TABLE IF NOT EXISTS history_checked_restore_receipts (idempotency_key TEXT PRIMARY KEY)')
+    const checked = db.raw.prepare('SELECT 1 FROM history_checked_restore_receipts WHERE idempotency_key = ?').get(input?.idempotencyKey)
+    if (checked) {
+      // saveSnapshotPair يفحص تطابق الطلب الكامل واللقطتين الحاليتين قبل رد الإيصال.
+      const replay = db.saveSnapshotPair(input)
+      if (!replay.replayed) throw new Error('إيصال الاستعادة المتحقق غير مطابق — راجع البيانات')
+      const data = input.snapshots.find(row => row.storeName === 'shopsys-data')
+      if (!data) throw new Error('لقطة البيانات مفقودة من الإيصال')
+      assertRestoreEvidence(db.raw, state(data.payloadJson, key, true), readRestoreEvidence(db.raw))
+      return replay
+    }
     assertRestorePairHistory(db, input, key)
-    return db.saveSnapshotPair(input)
+    const before = readRestoreEvidence(db.raw)
+    const saved = db.saveSnapshotPair(input)
+    // لا نمنح علامة تحقق لإيصال عادي قديم مرّ خارج هذا المسار.
+    if (saved.replayed) throw new Error('إيصال الاستعادة لم يُتحقق من تاريخه — راجع البيانات')
+    const data = input.snapshots.find(row => row.storeName === 'shopsys-data')!
+    assertRestoreEvidence(db.raw, state(data.payloadJson, key, true), before)
+    db.raw.prepare('INSERT INTO history_checked_restore_receipts (idempotency_key) VALUES (?)').run(input.idempotencyKey)
+    return saved
   }).immediate()
 }

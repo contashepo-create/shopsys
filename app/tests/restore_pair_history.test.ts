@@ -86,4 +86,95 @@ describe('فحص مستقل لتاريخ الاستعادة تحت حجز SQLite
     } finally { x.close() }
   })
 
+  it('يؤكد إعادة إرسال الدفعة المتحققة ويرفض تغييرها أو تغير المخزن بعدها', async () => {
+    const x = await fixture()
+    try {
+      expect(commitHistoryCheckedRestorePair(x.db, x.request, key).replayed).toBe(false)
+      expect(commitHistoryCheckedRestorePair(x.db, x.request, key).replayed).toBe(true)
+      const changed = { ...x.request, snapshots: x.request.snapshots.map(row => ({ ...row })) }
+      changed.snapshots[0].payloadJson = wrap({ fiscalYears: [], theme: 'other' })
+      expect(() => commitHistoryCheckedRestorePair(x.db, changed, key)).toThrow()
+      const app = x.db.getSnapshotPair()[0]
+      x.db.saveSnapshot({ storeName: 'shopsys-app', expectedRevision: app.revision, payloadJson: app.payloadJson! })
+      expect(() => commitHistoryCheckedRestorePair(x.db, x.request, key)).toThrow()
+    } finally { x.close() }
+  })
+  it('لا يعتبر إيصال دفعة قديمة غير متحققة دليلاً لصحة تاريخها', async () => {
+    const x = await fixture()
+    try {
+      x.db.saveSnapshotPair(x.request)
+      const before = x.db.getSnapshotPair()
+      expect(() => commitHistoryCheckedRestorePair(x.db, x.request, key)).toThrow(/تعارض/)
+      expect(x.db.getSnapshotPair()).toEqual(before)
+    } finally { x.close() }
+  })
+
+  it('يرفض نقص أدلة التدقيق ويتراجع، ويقبل دليلاً مطابقاً، ويرفض تغيير الجدول بعد الإيصال', async () => {
+    const x = await fixture()
+    try {
+      const event = { id: 51, at: '2026-01-01', user: 'مالك', kind: 'test', title: 'تدقيق' }
+      x.request.snapshots[1].payloadJson = wrap({ journal: [], projects: [], customers: [{ id: 1 }], auditLog: [event] })
+      const before = x.db.getSnapshotPair()
+      expect(() => commitHistoryCheckedRestorePair(x.db, x.request, key)).toThrow(/أدلة SQLite/)
+      expect(x.db.getSnapshotPair()).toEqual(before)
+      const withEvidence = { ...x.request, snapshots: [x.request.snapshots[0], { ...x.request.snapshots[1], auditEvents: [event] }] }
+      expect(commitHistoryCheckedRestorePair(x.db, withEvidence, key).replayed).toBe(false)
+      expect(commitHistoryCheckedRestorePair(x.db, withEvidence, key).replayed).toBe(true)
+      x.db.raw.prepare('UPDATE audit_log SET title=? WHERE id=?').run('تغيير', event.id)
+      expect(() => commitHistoryCheckedRestorePair(x.db, withEvidence, key)).toThrow(/التدقيق/)
+    } finally { x.close() }
+  })
+  it('لا يسمح بتعديل حدث تدقيق محلي حتى إن طابق اللقطة الجديدة', async () => {
+    const x = await fixture()
+    try {
+      const original = { id: 52, at: '2026-01-01', user: 'مالك', kind: 'test', title: 'قديم' }
+      const altered = { ...original, title: 'مغيّر' }
+      x.db.saveSnapshot({ storeName: 'shopsys-data', expectedRevision: 1, payloadJson: wrap({ journal: [], projects: [], customers: [{ id: 1 }], auditLog: [original] }), auditEvents: [original] })
+      x.request.snapshots[1].expectedRevision = 2
+      x.request.snapshots[1].payloadJson = wrap({ journal: [], projects: [], customers: [{ id: 1 }], auditLog: [altered] })
+      const before = x.db.getSnapshotPair()
+      const request = { ...x.request, snapshots: [x.request.snapshots[0], { ...x.request.snapshots[1], auditEvents: [altered] }] }
+      expect(() => commitHistoryCheckedRestorePair(x.db, request, key)).toThrow(/تغيّر دليل التدقيق/)
+      expect(x.db.getSnapshotPair()).toEqual(before)
+      expect(x.db.raw.prepare('SELECT title FROM audit_log WHERE id = ?').get(52)).toEqual({ title: 'قديم' })
+    } finally { x.close() }
+  })
+
+  it('يتحقق من دليل القيد الجديد ويرفض دليلاً ناقصاً أو مختلفاً', async () => {
+    const x = await fixture()
+    try {
+      const entry = { id: 77, entryNumber: 77, date: '2026-01-01', description: 'قيد', sourceType: 'manual', sourceId: null, lines: [{ accountCode: '5108', debit: 100, credit: 0 }, { accountCode: '1101', debit: 0, credit: 100 }], createdBy: 'مالك', createdAt: '2026-01-01', reversedByEntryId: null, reversesEntryId: null }
+      x.request.snapshots[1].payloadJson = wrap({ journal: [entry], projects: [], customers: [{ id: 1 }], auditLog: [], treasuries: [] })
+      const before = x.db.getSnapshotPair()
+      expect(() => commitHistoryCheckedRestorePair(x.db, x.request, key)).toThrow(/أدلة SQLite/)
+      expect(x.db.getSnapshotPair()).toEqual(before)
+      const wrong = { ...entry, description: 'مختلف' }
+      const request = { ...x.request, snapshots: [x.request.snapshots[0], { ...x.request.snapshots[1], journalEntries: [wrong] }] }
+      expect(() => commitHistoryCheckedRestorePair(x.db, request, key)).toThrow(/لا يطابق/)
+      expect(x.db.getSnapshotPair()).toEqual(before)
+      request.snapshots[1] = { ...x.request.snapshots[1], journalEntries: [entry] }
+      expect(commitHistoryCheckedRestorePair(x.db, request, key).replayed).toBe(false)
+      expect(x.db.raw.prepare('SELECT id FROM journal WHERE id=77').get()).toEqual({ id: 77 })
+    } finally { x.close() }
+  })
+
+  it('يمنع اتصال SQLite آخر من الكتابة بين فحص التاريخ وحفظ الزوج', async () => {
+    const x = await fixture()
+    const Database = (await import('better-sqlite3')).default
+    const other = new Database(join((x.db.raw as unknown as { name: string }).name))
+    other.pragma('busy_timeout = 0')
+    const save = x.db.saveSnapshotPair.bind(x.db)
+    try {
+      let attempted = false
+      x.db.saveSnapshotPair = (input) => {
+        attempted = true
+        expect(() => other.prepare("UPDATE snapshots SET revision=revision+1 WHERE store_name='shopsys-data'").run()).toThrow(/locked/)
+        return save(input)
+      }
+      expect(commitHistoryCheckedRestorePair(x.db, x.request, key).replayed).toBe(false)
+      expect(attempted).toBe(true)
+      expect(x.db.getSnapshotPair().map(row => row.revision)).toEqual([2, 2])
+    } finally { other.close(); x.close() }
+  })
+
 })
