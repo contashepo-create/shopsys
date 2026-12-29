@@ -136,6 +136,7 @@ async function run(): Promise<void> {
       const result = await coordinator.transition({ senderId: sender.id, ...input })
       return { ok: true, ...result }
     } catch (error) {
+      logs.push(`unified transition error: ${error instanceof Error ? error.stack : String(error)}`)
       if (coordinator.blocksWrites()) throw error
       main.webContents.send('persistence:resume')
       return { ok: false, error: error instanceof Error ? error.message : String(error) }
@@ -160,7 +161,12 @@ async function run(): Promise<void> {
   check(database.getMeta('unified_runtime_mode') === null, 'Wrong PIN activated runtime')
   mark('unified runtime: activate through real renderer and preload')
   await fill('تفعيل', pin)
-  await until(() => coordinator?.mayRestart(main.webContents.id) === true, 'committed unified activation', 90_000)
+  await until(async () => {
+    if (coordinator?.mayRestart(main.webContents.id)) return true
+    const alert = await execute<string | null>(main, "document.querySelector('[role=alert]')?.textContent ?? null")
+    if (alert) throw new Error(`Activation failed: ${alert}`)
+    return false
+  }, 'committed unified activation', 90_000)
   check(database.getMeta('unified_runtime_mode') === 'active', 'Unified runtime marker missing')
   let lateRejected = false
   try { database.saveSnapshot({ storeName: 'shopsys-data', expectedRevision: snapshot.revision + 1, payloadJson: snapshot.payloadJson }) } catch { lateRejected = true }
