@@ -10,7 +10,7 @@ function fixture(){
  return db
 }
 const records={
- dailyWorkers:[{id:1,nameAr:'عامل',phone:'',dailyWageMinor:20000,active:true,legacy:{note:'قديم'}}],
+ dailyWorkers:[{id:1,nameAr:'عامل \ud800',phone:'',dailyWageMinor:20000,active:true,legacy:{note:'قديم'}}],
  dailyWorkRecords:[
   {id:1,workerId:1,projectId:4,date:'2026-01-01',days:1,wageMinor:15000,notes:'عمل',settled:false,settlementId:null,payments:[{entryId:7,amountMinor:5000,legacy:'محفوظ'}]},
   {id:2,workerId:1,projectId:null,date:'2026-01-02',days:2.5,wageMinor:50000,settled:true,settlementId:8},

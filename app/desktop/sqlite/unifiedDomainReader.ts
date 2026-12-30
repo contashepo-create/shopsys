@@ -2,6 +2,7 @@
 import Database from 'better-sqlite3'
 import { isDeepStrictEqual } from 'node:util'
 import { UNIFIED_DOMAIN_SQL } from './unifiedDomainSql.ts'
+import { optionalUnifiedDomainSql } from './optionalUnifiedDomainSql.ts'
 import { exportUnifiedDomainDraft } from './design/unified-domain-codec.ts'
 import { decryptSnapshot } from '../snapshotKeyProbe.ts'
 
@@ -25,7 +26,7 @@ function readState(db:Database.Database, key?:Buffer, archived=false):{snapshots
   if((db.pragma('foreign_key_check') as unknown[]).length)throw new Error('مراجع قاعدة المجال غير صالحة')
   const memory=new Database(':memory:')
   try{
-   memory.pragma('foreign_keys=ON');for(const sql of UNIFIED_DOMAIN_SQL)memory.exec(sql)
+   memory.pragma('foreign_keys=ON');for(const sql of [...UNIFIED_DOMAIN_SQL,...optionalUnifiedDomainSql(db)])memory.exec(sql)
    return memory.transaction(()=>{
     memory.pragma('defer_foreign_keys=ON')
     const tables=(memory.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name GLOB 'domain_*' ORDER BY name").all() as {name:string}[]).map(row=>row.name)

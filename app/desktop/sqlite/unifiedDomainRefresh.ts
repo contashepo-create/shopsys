@@ -3,6 +3,7 @@ import Database from 'better-sqlite3'
 import { isDeepStrictEqual } from 'node:util'
 import { importUnifiedDomainDraft,exportUnifiedDomainDraft } from './design/unified-domain-codec.ts'
 import { UNIFIED_DOMAIN_SQL } from './unifiedDomainSql.ts'
+import { optionalUnifiedDomainSql } from './optionalUnifiedDomainSql.ts'
 import { decryptSnapshot } from '../snapshotKeyProbe.ts'
 const quote=(value:string):string=>`"${value.replace(/"/g,'""')}"`
 type Snapshot={store_name:string;revision:number;payload_json:string|null}
@@ -41,7 +42,7 @@ export function refreshUnifiedDomain(db:Database.Database, archived:Record<'shop
  }
  const memory=new Database(':memory:')
  try{
-  memory.pragma('foreign_keys=ON');for(const sql of UNIFIED_DOMAIN_SQL)memory.exec(sql)
+  memory.pragma('foreign_keys=ON');for(const sql of [...UNIFIED_DOMAIN_SQL,...optionalUnifiedDomainSql(db)])memory.exec(sql)
   importUnifiedDomainDraft(memory,{'shopsys-app':snapshots[0].payload_json??archived['shopsys-app'],'shopsys-data':snapshots[1].payload_json??archived['shopsys-data']})
   exportUnifiedDomainDraft(memory)
   const tables=(memory.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name GLOB 'domain_*' ORDER BY name").all() as {name:string}[]).map(row=>row.name)

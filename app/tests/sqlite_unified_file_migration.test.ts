@@ -6,6 +6,9 @@ import Database from 'better-sqlite3'
 import { describe,expect,it } from 'vitest'
 import { ShopsysDatabase, assertCompatibleSchema } from '../desktop/sqlite/storage.ts'
 import { MIGRATIONS } from '../desktop/sqlite/schema.ts'
+import { createOptionalUnifiedDomainSql } from '../desktop/sqlite/optionalUnifiedDomainSql.ts'
+import { populateOptionalUnifiedDomain } from '../desktop/sqlite/optionalUnifiedDomainUpgrade.ts'
+import { readVerifiedUnifiedState } from '../desktop/sqlite/unifiedDomainReader.ts'
 import { commitHistoryCheckedRestorePair } from '../desktop/sqlite/restorePairHistory.ts'
 import { useRawDataStore } from '../src/data/repo.ts'
 import { useAppStore } from '../src/stores/app.store.ts'
@@ -30,6 +33,36 @@ describe('تركيب اللقطات في ملف SQLite منفصل تجريبيا
    const backup=new Database(result.backupPath,{readonly:true});try{expect(backup.pragma('integrity_check',{simple:true})).toBe('ok');expect(backup.prepare("SELECT name FROM sqlite_master WHERE name='domain_migration_info'").get()).toBeUndefined()}finally{backup.close()}
    x.database.raw.prepare("UPDATE snapshots SET revision=revision+1 WHERE store_name='shopsys-app'").run()
    expect(x.database.raw.prepare('SELECT stale FROM domain_migration_info').get()).toEqual({stale:1})
+  }finally{x.close()}
+ })
+ it('يملأ المجالات الاختيارية داخل الحجز ويحفظ تحديثاتها مع شجرة التوافق',async()=>{
+  const x=await fixture();try{
+   await x.database.migrateUnifiedSnapshots()
+   const before=x.database.getSnapshotPair(),roots=readVerifiedUnifiedState(x.database.raw).roots
+   x.database.raw.transaction(()=>{
+    createOptionalUnifiedDomainSql(x.database.raw)
+    populateOptionalUnifiedDomain(x.database.raw,roots)
+    expect(x.database.getVerifiedUnifiedSnapshotPair().map(row=>row.revision)).toEqual(before.map(row=>row.revision))
+   }).immediate()
+   const payload=JSON.parse(before[1].payloadJson!)
+   payload.state.dailyWorkers=[{id:1,nameAr:'عامل',phone:'',dailyWageMinor:20000,active:true}]
+   payload.state.dailyWorkRecords=[{id:1,workerId:1,projectId:null,date:'2026-01-01',days:1,wageMinor:15000,settled:false,settlementId:null}]
+   x.database.saveSnapshotWithUnifiedDomain({storeName:'shopsys-data',expectedRevision:before[1].revision,payloadJson:JSON.stringify(payload)})
+   expect(x.database.raw.prepare('SELECT wage_minor FROM domain_daily_work_records').get()).toEqual({wage_minor:15000})
+   expect(JSON.parse(x.database.getVerifiedUnifiedSnapshotPair()[1].payloadJson!)).toEqual(payload)
+  }finally{x.close()}
+ })
+ it('يرجع إنشاء المجالات الاختيارية إذا فشل نقل مرجع تاريخي',async()=>{
+  const x=await fixture();try{
+   const before=x.database.getSnapshot('shopsys-data'),payload=JSON.parse(before.payloadJson!)
+   payload.state.dailyWorkers=[]
+   payload.state.dailyWorkRecords=[{id:1,workerId:999,projectId:null,date:'2026-01-01',days:1,wageMinor:15000,settled:false,settlementId:null}]
+   x.database.raw.prepare("UPDATE snapshots SET payload_json=? WHERE store_name='shopsys-data'").run(JSON.stringify(payload))
+   await x.database.migrateUnifiedSnapshots()
+   const roots=readVerifiedUnifiedState(x.database.raw).roots
+   expect(()=>x.database.raw.transaction(()=>{createOptionalUnifiedDomainSql(x.database.raw);populateOptionalUnifiedDomain(x.database.raw,roots)})()).toThrow()
+   expect(x.database.raw.prepare("SELECT name FROM sqlite_master WHERE name='domain_daily_workers'").get()).toBeUndefined()
+   expect(x.database.getVerifiedUnifiedSnapshotPair()).toHaveLength(2)
   }finally{x.close()}
  })
  it('يقرأ الحالتين من جداول المجال ويمنع القراءة بعد تغير اللقطة',async()=>{

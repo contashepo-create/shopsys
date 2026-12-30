@@ -9,13 +9,13 @@ const record:Field[]=[{key:'id',column:'id',kind:'int'},{key:'workerId',column:'
 const payment:Field[]=[{key:'entryId',column:'entry_id',kind:'int'},{key:'amountMinor',column:'amount_minor',kind:'int'}]
 const object=(value:unknown):value is Row=>value!==null&&typeof value==='object'&&!Array.isArray(value)
 function isolated(db:Database.Database):void{if(db.name!==':memory:'||db.readonly||db.pragma('foreign_keys',{simple:true})!==1)throw new Error('يتطلب تصميم اليومية قاعدة ذاكرة ومفاتيح خارجية')}
-function encode(row:Row,field:Field):string|number|null{
+function encode(row:Row,field:Field):Buffer|number|null{
  if(!Object.hasOwn(row,field.key)){if(field.optional)return null;throw new Error(`حقل اليومية مفقود: ${field.key}`)}
  const value=row[field.key]
  if(value===null&&field.nullable)return null
  if(field.kind==='int'&&typeof value==='number'&&Number.isSafeInteger(value))return value
  if(field.kind==='real'&&typeof value==='number'&&Number.isFinite(value))return value
- if(field.kind==='text'&&typeof value==='string')return value
+ if(field.kind==='text'&&typeof value==='string')return Buffer.from(value,'utf16le')
  if(field.kind==='bool'&&typeof value==='boolean')return value?1:0
  throw new Error(`حقل اليومية غير صالح: ${field.key}`)
 }
@@ -33,8 +33,10 @@ function decode(row:Row,fields:Field[],special:Row={}):Row{
  const values:Row={...extra,...special}
  for(const field of fields){
   const value=row[field.column]
-  if(keys.includes(field.key))values[field.key]=field.kind==='bool'&&value!==null?value===1:value
-  else if(value!==null)throw new Error(`حقل يومية غير معلن: ${field.key}`)
+  if(keys.includes(field.key)){
+   if(field.kind==='text'&&value!==null){if(!Buffer.isBuffer(value)||value.length%2!==0)throw new Error('نص اليومية غير صالح');values[field.key]=value.toString('utf16le')}
+   else values[field.key]=field.kind==='bool'&&value!==null?value===1:value
+  }else if(value!==null)throw new Error(`حقل يومية غير معلن: ${field.key}`)
   encode(values,field)
  }
  if(Object.keys(values).length!==keys.length||keys.some(key=>!Object.hasOwn(values,key)))throw new Error('ترتيب حقول اليومية غير مكتمل')

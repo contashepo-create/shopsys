@@ -2,7 +2,7 @@
 -- لا نستنتج تخصيصات للسجلات التاريخية التي سُددت قبل تسجيل الدفعات.
 CREATE TABLE domain_daily_workers (
  id INTEGER PRIMARY KEY, position INTEGER NOT NULL UNIQUE CHECK(position >= 0),
- name_ar TEXT NOT NULL, phone TEXT NOT NULL, daily_wage_minor INTEGER NOT NULL,
+ name_ar BLOB NOT NULL, phone BLOB NOT NULL, daily_wage_minor INTEGER NOT NULL,
  active INTEGER NOT NULL CHECK(active IN (0,1)),
  keys_json TEXT NOT NULL CHECK(json_valid(keys_json) AND json_type(keys_json)='array'),
  extension_json TEXT NOT NULL CHECK(json_valid(extension_json) AND json_type(extension_json)='object')
@@ -11,8 +11,8 @@ CREATE TABLE domain_daily_work_records (
  id INTEGER PRIMARY KEY, position INTEGER NOT NULL UNIQUE CHECK(position >= 0),
  worker_id INTEGER NOT NULL REFERENCES domain_daily_workers(id) DEFERRABLE INITIALLY DEFERRED,
  project_id INTEGER REFERENCES domain_projects(id) DEFERRABLE INITIALLY DEFERRED,
- work_date TEXT NOT NULL, days REAL NOT NULL, wage_minor INTEGER NOT NULL,
- notes TEXT, settled INTEGER NOT NULL CHECK(settled IN (0,1)),
+ work_date BLOB NOT NULL, days REAL NOT NULL, wage_minor INTEGER NOT NULL,
+ notes BLOB, settled INTEGER NOT NULL CHECK(settled IN (0,1)),
  settlement_id INTEGER REFERENCES domain_journal_entries(id) DEFERRABLE INITIALLY DEFERRED,
  payment_count INTEGER CHECK(payment_count IS NULL OR payment_count >= 0),
  keys_json TEXT NOT NULL CHECK(json_valid(keys_json) AND json_type(keys_json)='array'),
