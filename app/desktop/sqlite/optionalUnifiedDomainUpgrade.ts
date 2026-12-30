@@ -4,6 +4,7 @@ import { isDeepStrictEqual } from 'node:util'
 import { importUnifiedDomainDraft,exportUnifiedDomainDraft } from './design/unified-domain-codec.ts'
 import { UNIFIED_DOMAIN_SQL } from './unifiedDomainSql.ts'
 import { optionalUnifiedDomainSql } from './optionalUnifiedDomainSql.ts'
+import { assertUnifiedTableShape } from './unifiedDomainSchema.ts'
 
 type Store='shopsys-app'|'shopsys-data'
 const quote=(value:string)=>`"${value.replace(/"/g,'""')}"`
@@ -26,10 +27,8 @@ export function populateOptionalUnifiedDomain(db:Database.Database,roots:Record<
   db.pragma('defer_foreign_keys=ON')
   for(const table of tables){
    if(!/^domain_[a-z0-9_]+$/.test(table))throw new Error('اسم جدول مجال غير صالح')
-   const expected=memory.pragma(`table_info(${quote(table)})`) as {name:string;type:string;notnull:number;pk:number}[]
-   const actual=db.pragma(`table_info(${quote(table)})`) as {name:string;type:string;notnull:number;pk:number}[]
-   const shape=(rows:typeof expected)=>rows.map(({name,type,notnull,pk})=>({name,type,notnull,pk}))
-   if(!expected.length||!isDeepStrictEqual(shape(expected),shape(actual)))throw new Error(`مخطط جدول المجال غير مطابق: ${table}`)
+   assertUnifiedTableShape(memory,db,table)
+   const expected=memory.pragma(`table_info(${quote(table)})`) as {name:string}[]
    if(preserve.has(table))continue
    const columns=expected.map(col=>quote(col.name)).join(','),query=`SELECT ${columns} FROM ${quote(table)} ORDER BY rowid`
    if((db.prepare(`SELECT COUNT(*) n FROM ${quote(table)}`).get() as {n:number}).n!==0)throw new Error(`هدف المجال الاختياري ليس فارغاً: ${table}`)

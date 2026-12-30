@@ -74,6 +74,19 @@ describe('تركيب اللقطات في ملف SQLite منفصل تجريبيا
    expect(()=>x.database.getVerifiedUnifiedSnapshotPair()).toThrow(/متقادم/)
   }finally{x.close()}
  })
+ it('يرفض القراءة والكتابة الفعلية عند فقد فهرس المجال دون تغيير اللقطات',async()=>{
+  const x=await fixture();let runtime:ShopsysDatabase|undefined
+  try{
+   await x.database.transitionUnifiedRuntime('active')
+   runtime=await ShopsysDatabase.open(join(x.dir,'source.db'))
+   const before=runtime.getSnapshotPair(),app=JSON.parse(before[0].payloadJson!)
+   runtime.raw.exec('DROP INDEX domain_bonds_project')
+   expect(()=>runtime!.getSnapshot('shopsys-app')).toThrow(/مخطط جدول المجال/)
+   app.state.theme=app.state.theme==='dark'?'light':'dark'
+   expect(()=>runtime!.saveSnapshot({storeName:'shopsys-app',expectedRevision:before[0].revision,payloadJson:JSON.stringify(app)})).toThrow(/مخطط جدول المجال/)
+   expect(runtime.raw.prepare("SELECT revision,payload_json FROM snapshots WHERE store_name='shopsys-app'").get()).toEqual({revision:before[0].revision,payload_json:before[0].payloadJson})
+  }finally{runtime?.close();x.close()}
+ })
  it('يرحّل لقطة مشفرة بمفتاحها فقط ويتراجع كاملاً عند المفتاح الخاطئ أو تلف البيانات',async()=>{
   const x=await fixture();try{
    const previous=x.database.getSnapshot('shopsys-data'),history=JSON.parse(previous.payloadJson!)

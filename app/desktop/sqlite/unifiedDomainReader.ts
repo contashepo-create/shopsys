@@ -5,6 +5,7 @@ import { UNIFIED_DOMAIN_SQL } from './unifiedDomainSql.ts'
 import { optionalUnifiedDomainSql } from './optionalUnifiedDomainSql.ts'
 import { exportUnifiedDomainDraft } from './design/unified-domain-codec.ts'
 import { decryptSnapshot } from '../snapshotKeyProbe.ts'
+import { assertUnifiedTableShape } from './unifiedDomainSchema.ts'
 
 const quote=(value:string):string=>`"${value.replace(/"/g,'""')}"`
 type Store='shopsys-app'|'shopsys-data'
@@ -32,10 +33,8 @@ function readState(db:Database.Database, key?:Buffer, archived=false):{snapshots
     const tables=(memory.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name GLOB 'domain_*' ORDER BY name").all() as {name:string}[]).map(row=>row.name)
     for(const table of tables){
      if(!/^domain_[a-z0-9_]+$/.test(table))throw new Error('اسم جدول مجال غير صالح')
-     const expected=memory.pragma(`table_info(${quote(table)})`) as {name:string;type:string;notnull:number;pk:number}[]
-     const actual=db.pragma(`table_info(${quote(table)})`) as {name:string;type:string;notnull:number;pk:number}[]
-     const shape=(rows:typeof expected)=>rows.map(({name,type,notnull,pk})=>({name,type,notnull,pk}))
-     if(!expected.length||!isDeepStrictEqual(shape(expected),shape(actual)))throw new Error(`مخطط جدول المجال غير مطابق: ${table}`)
+     assertUnifiedTableShape(memory,db,table)
+     const expected=memory.pragma(`table_info(${quote(table)})`) as {name:string}[]
      const names=expected.map(col=>quote(col.name)).join(','),insert=memory.prepare(`INSERT INTO ${quote(table)} (${names}) VALUES (${expected.map(()=>'?').join(',')})`)
      const rows=db.prepare(`SELECT ${names} FROM ${quote(table)} ORDER BY rowid`).safeIntegers(true).raw().iterate() as Iterable<unknown[]>
      for(const row of rows)insert.run(...row)
