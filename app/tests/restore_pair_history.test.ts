@@ -55,6 +55,17 @@ describe('فحص مستقل لتاريخ الاستعادة تحت حجز SQLite
       expect(x.db.getSnapshotPair()).toEqual(before)
     } finally { x.close() }
   })
+  it('يرفض إسقاط خطاب ضمان محفوظ في استعادة الزوج دون كتابة', async () => {
+    const x=await fixture()
+    try {
+      const old=x.db.getSnapshot('shopsys-data'),bond={id:10,status:'active',amountMinor:1000,marginMinor:100,feesMinor:10,bank:'1101',issueDate:'2026-01-01',issueEntryId:3,settleEntryId:null}
+      x.db.saveSnapshot({storeName:'shopsys-data',expectedRevision:old.revision,payloadJson:wrap({journal:[],projects:[],customers:[{id:1}],auditLog:[],bonds:[bond]})})
+      const before=x.db.getSnapshotPair();x.request.snapshots[1].expectedRevision=before[1].revision
+      x.request.snapshots[1].payloadJson=wrap({journal:[],projects:[],customers:[{id:1}],auditLog:[],bonds:[]})
+      expect(()=>commitHistoryCheckedRestorePair(x.db,x.request,key)).toThrow(/خطاب الضمان/)
+      expect(x.db.getSnapshotPair()).toEqual(before)
+    } finally { x.close() }
+  })
   it('يرفض إسقاط سجل عميل دون كتابة أي لقطة', async () => {
     const x = await fixture()
     try {

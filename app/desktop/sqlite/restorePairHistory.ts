@@ -12,6 +12,7 @@ import { assertProjectFinancialHistoryPreserved } from '../../src/core/projectFi
 import { assertPayrollProjectHistoryPreserved } from '../../src/core/payrollProjectHistoryGuard.ts'
 import { assertMaterialIssueHistoryPreserved } from '../../src/core/materialIssueHistoryGuard.ts'
 import { assertDailyWorkHistoryPreserved } from '../../src/core/dailyWorkHistoryGuard.ts'
+import { assertBondHistoryPreserved } from '../../src/core/bondHistoryGuard.ts'
 import { assertContactHistoriesPreserved } from '../../src/core/customerProfile.ts'
 import { assertLetterCountersPreserved } from '../../src/core/letterCounterHistoryGuard.ts'
 import { assertRestoreRecordsPreserved } from '../../src/core/restoreRecordsGuard.ts'
@@ -75,6 +76,7 @@ export function assertRestorePairHistory(db: Pick<ShopsysDatabase, 'getSnapshotP
   assertMaterialIssueHistoryPreserved(oldData, data)
   assertContactHistoriesPreserved(oldData, data)
   assertDailyWorkHistoryPreserved(oldData, data)
+  assertBondHistoryPreserved(oldData, data)
   assertLetterCountersPreserved(oldData, data)
   assertRestoreRecordsPreserved(oldData, data)
   assertAttachmentRestorePreserved(oldData, data)

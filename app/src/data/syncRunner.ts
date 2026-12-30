@@ -16,6 +16,7 @@ import { assertJournalHistoryPreserved } from '../core/ledgerHistoryGuard.ts'
 import { reapplyBranchWipes, wipedBranchIds, withoutWipedBranchRows } from '../core/branchWipe.ts'
 import { assertProjectDeletionSnapshotSafe } from '../core/projectDeletionSnapshotGuard.ts'
 import { assertDailyWorkHistoryPreserved } from '../core/dailyWorkHistoryGuard.ts'
+import { assertBondHistoryPreserved } from '../core/bondHistoryGuard.ts'
 import { assertContactHistoriesPreserved } from '../core/customerProfile.ts'
 import { assertLetterCountersPreserved } from '../core/letterCounterHistoryGuard.ts'
 import { assertMaterialIssueHistoryPreserved } from '../core/materialIssueHistoryGuard.ts'
@@ -228,6 +229,7 @@ export async function restoreConflictSnapshot(at: string): Promise<{ ok: boolean
       assertProjectDeletionSnapshotSafe(current, effective)
       assertContactHistoriesPreserved(currentForGuards, reapplied)
       assertDailyWorkHistoryPreserved(currentForGuards, effective)
+      assertBondHistoryPreserved(currentForGuards, effective)
       assertMaterialIssueHistoryPreserved(currentForGuards, reapplied)
       assertProjectDocumentHistoryPreserved(currentForGuards, effective)
       assertProjectSurveyHistoryPreserved(currentForGuards, effective)
@@ -300,6 +302,7 @@ export async function runSyncCycle(): Promise<CycleResult> {
         assertProjectDeletionSnapshotSafe(localNow, { ...localNow, ...parsed })
         assertContactHistoriesPreserved(localForGuards, parsed)
         assertDailyWorkHistoryPreserved(localForGuards, { ...localForGuards, ...parsed })
+        assertBondHistoryPreserved(localForGuards, { ...localForGuards, ...parsed })
         assertMaterialIssueHistoryPreserved(localForGuards, parsed)
         assertProjectDocumentHistoryPreserved(localForGuards, { ...localForGuards, ...parsed })
         assertProjectSurveyHistoryPreserved(localForGuards, { ...localForGuards, ...parsed })

@@ -11,6 +11,7 @@ import { buildBackup, parseBackup, summarizeBackup, backupFileName, type BackupS
 import { BACKUP_INTERVAL_CHOICES } from '../../core/security.ts'
 import { assertJournalSnapshotSafe } from '../../core/ledgerSnapshotGuard.ts'
 import { assertDailyWorkHistoryPreserved } from '../../core/dailyWorkHistoryGuard.ts'
+import { assertBondHistoryPreserved } from '../../core/bondHistoryGuard.ts'
 import { assertContactHistoriesPreserved } from '../../core/customerProfile.ts'
 import { assertLetterCountersPreserved } from '../../core/letterCounterHistoryGuard.ts'
 import { assertMaterialIssueHistoryPreserved } from '../../core/materialIssueHistoryGuard.ts'
@@ -269,6 +270,7 @@ export function BackupPage() {
       assertProjectDeletionSnapshotSafe(localForGuards, restoredStore)
       assertContactHistoriesPreserved(localForGuards, restoredForGuards)
       assertDailyWorkHistoryPreserved(localForGuards, restoredForGuards)
+      assertBondHistoryPreserved(localForGuards, restoredForGuards)
       assertLetterCountersPreserved(localForGuards, restoredStore)
       assertMaterialIssueHistoryPreserved(localForGuards, restoredForGuards)
       assertProjectDocumentHistoryPreserved(localForGuards, restoredForGuards)

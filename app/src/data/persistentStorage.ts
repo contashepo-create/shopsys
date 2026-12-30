@@ -4,6 +4,7 @@ import { secureStorage } from './secureStorage.ts'
 import { assertQuantityChangeLinks } from '../core/projectExtractQuantity.ts'
 import { assertFinancialEntityProfiles, type FinancialEntityProfile } from '../core/financialEntities.ts'
 import { assertDailyWorkHistoryPreserved } from '../core/dailyWorkHistoryGuard.ts'
+import { assertBondHistoryPreserved } from '../core/bondHistoryGuard.ts'
 import { assertContactHistoriesPreserved } from '../core/customerProfile.ts'
 import { assertLetterCountersPreserved } from '../core/letterCounterHistoryGuard.ts'
 import { assertMaterialIssueHistoryPreserved } from '../core/materialIssueHistoryGuard.ts'
@@ -213,6 +214,7 @@ export function mergeConcurrentSnapshots(base: string | null, local: string, rem
         const prior = wipedMerge.size ? withoutWipedBranchRows(previous, wipedMerge) : previous
         assertContactHistoriesPreserved(prior, state)
         assertDailyWorkHistoryPreserved(prior, state)
+        assertBondHistoryPreserved(prior, state)
         assertLetterCountersPreserved(prior, state)
         assertMaterialIssueHistoryPreserved(prior, state)
         assertProjectDocumentHistoryPreserved(prior, state)
@@ -555,6 +557,10 @@ export function newJournalEntries(nextPayloadJson: string, previousPayloadJson: 
   if (next) assertPurchaseExpenseCancellationsSafe(next)
   if (next) assertPurchaseExpenseReversalsSafe(next)
   if (next) assertProjectContractFieldsSafe(next as unknown as Record<string, unknown>)
+  if (previousForGuards && JSON.stringify(previousForGuards.bonds) !== JSON.stringify(next?.bonds)) {
+    if (!next) throw new Error('تعذّر قراءة اللقطة الجديدة للتحقق من خطابات الضمان')
+    assertBondHistoryPreserved(previousForGuards, next)
+  }
   // لا يجوز إسقاط تخصيص أجر معروف حتى عند حفظ لقطة بلا تعارض مراجعات.
   if (previousForGuards && Array.isArray(previousForGuards.dailyWorkRecords)) {
     if (!next) throw new Error('تعذّر قراءة اللقطة الجديدة للتحقق من أجور اليومية — لم يُحفظ التغيير')
