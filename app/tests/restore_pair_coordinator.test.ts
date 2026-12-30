@@ -195,7 +195,7 @@ describe('المنسق المعزول للاستعادة والصلاحية وا
       await c.restore({ senderId:1, userId:null, pin, request })
       expect(c.mayRestart(1)).toBe(true)
       expect(live.getSnapshotPair().map(row=>row.revision)).toEqual(before.map(row=>row.revision+1))
-      expect(live.schemaVersion()).toBe(8)
+      expect(live.schemaVersion()).toBe(9)
     } finally { runtime?.close(); x.close() }
   })
 
@@ -208,8 +208,8 @@ describe('المنسق المعزول للاستعادة والصلاحية وا
       await x.db.transitionUnifiedRuntime('active')
       active=await ShopsysDatabase.open(join(x.dir,'main.db'),{backupsDir:join(x.dir,'backup'),deviceId:'test'})
       active.raw.transaction(()=>{
-        active!.raw.exec('DROP TABLE domain_project_tasks; DROP TABLE domain_project_task_manifest; DROP TABLE domain_voucher_allocations; DROP TABLE domain_voucher_transfers; DROP TABLE domain_voucher_fx; DROP TABLE domain_vouchers; DROP TABLE domain_voucher_manifest')
-        active!.raw.prepare('DELETE FROM migrations WHERE id IN (7,8)').run()
+        active!.raw.exec('DROP TABLE domain_bonds; DROP TABLE domain_bond_manifest; DROP TABLE domain_project_tasks; DROP TABLE domain_project_task_manifest; DROP TABLE domain_voucher_allocations; DROP TABLE domain_voucher_transfers; DROP TABLE domain_voucher_fx; DROP TABLE domain_vouchers; DROP TABLE domain_voucher_manifest')
+        active!.raw.prepare('DELETE FROM migrations WHERE id IN (7,8,9)').run()
         active!.raw.prepare("UPDATE meta SET value='6' WHERE key='schema_version'").run()
       }).immediate()
       active.close();active=await ShopsysDatabase.open(join(x.dir,'main.db'),{backupsDir:join(x.dir,'backup'),deviceId:'test'})
@@ -220,7 +220,7 @@ describe('المنسق المعزول للاستعادة والصلاحية وا
       })
       await coordinator.transition({senderId:1,userId:null,pin,mode:'active'})
       expect(coordinator.mayRestart(1)).toBe(true)
-      expect(live.schemaVersion()).toBe(8)
+      expect(live.schemaVersion()).toBe(9)
       expect(live.getSnapshotPair()).toEqual(before)
       expect(()=>live.setMeta('late','write')).toThrow(/أعد تشغيل/)
     } finally { active?.close();x.close() }

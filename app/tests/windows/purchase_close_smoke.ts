@@ -175,7 +175,7 @@ async function run(): Promise<void> {
   const firstMain = main
   main = new BrowserWindow({ show: false, webPreferences: { preload, contextIsolation: true, nodeIntegration: false, sandbox: true } })
   firstMain.destroy(); database.close(); database = await ShopsysDatabase.open(dbPath)
-  check(database.schemaVersion() === 8, 'Unified mode not reopened')
+  check(database.schemaVersion() === 9, 'Unified mode not reopened')
   const activeSettings = database.getSnapshot('shopsys-app')
   check(activeSettings.payloadJson, 'Unified settings missing')
   const editedSettings = JSON.parse(activeSettings.payloadJson)
@@ -211,7 +211,7 @@ async function run(): Promise<void> {
   }, 'committed reactivation after legacy write', 90_000)
   main.destroy(); database.close(); database = await ShopsysDatabase.open(dbPath)
   const finalSettings = database.getSnapshot('shopsys-app'), finalData = database.getSnapshot('shopsys-data')
-  check(database.schemaVersion() === 8 && finalSettings.payloadJson && JSON.parse(finalSettings.payloadJson).state.theme === legacySettings.state.theme, 'Reactivation lost legacy write')
+  check(database.schemaVersion() === 9 && finalSettings.payloadJson && JSON.parse(finalSettings.payloadJson).state.theme === legacySettings.state.theme, 'Reactivation lost legacy write')
   check(finalData.payloadJson && JSON.parse(finalData.payloadJson).state.purchases?.length === 1, 'Reactivation lost purchase history')
   check(database.integrityCheck().ok, 'Post-reactivation SQLite integrity failed')
   database.close()

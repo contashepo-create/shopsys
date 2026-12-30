@@ -101,7 +101,8 @@ const OPTIONAL_DOMAIN_GUARD_VERSION = 5
 const SURVEY_DOMAIN_GUARD_VERSION = 6
 const VOUCHER_DOMAIN_GUARD_VERSION = 7
 const TASK_DOMAIN_GUARD_VERSION = 8
-const COMPATIBLE_MIGRATIONS = [...MIGRATIONS, { id: UNIFIED_GUARD_VERSION }, { id: OPTIONAL_DOMAIN_GUARD_VERSION }, { id: SURVEY_DOMAIN_GUARD_VERSION }, { id: VOUCHER_DOMAIN_GUARD_VERSION }, { id: TASK_DOMAIN_GUARD_VERSION }]
+const BOND_DOMAIN_GUARD_VERSION = 9
+const COMPATIBLE_MIGRATIONS = [...MIGRATIONS, { id: UNIFIED_GUARD_VERSION }, { id: OPTIONAL_DOMAIN_GUARD_VERSION }, { id: SURVEY_DOMAIN_GUARD_VERSION }, { id: VOUCHER_DOMAIN_GUARD_VERSION }, { id: TASK_DOMAIN_GUARD_VERSION }, { id: BOND_DOMAIN_GUARD_VERSION }]
 const COLLECTION_PREFIX = 'c_'
 const nowIso = () => new Date().toISOString()
 
@@ -250,6 +251,7 @@ export class ShopsysDatabase {
         // نُعطّل الاختيار في النسخة المستقلة فقط، دون تغيير اللقطات أو الأدلة.
         if (marker === 'active') {
           dropOptionalUnifiedDomainSql(copy)
+          copy.prepare('DELETE FROM migrations WHERE id=?').run(BOND_DOMAIN_GUARD_VERSION)
           copy.prepare('DELETE FROM migrations WHERE id=?').run(TASK_DOMAIN_GUARD_VERSION)
           copy.prepare('DELETE FROM migrations WHERE id=?').run(VOUCHER_DOMAIN_GUARD_VERSION)
           copy.prepare('DELETE FROM migrations WHERE id=?').run(SURVEY_DOMAIN_GUARD_VERSION)
@@ -285,15 +287,15 @@ export class ShopsysDatabase {
         // ترقية صريحة من مخطط موحّد سابق دون الرجوع للوضع القديم. النوافذ
         // صُرّفت والنسخة طوبقت قبل الحجز؛ يبقى تاريخ المجال السابق بلا حذف.
         const version=Number(readMeta(this.db,'schema_version'))
-        if(!Number.isSafeInteger(version)||version<UNIFIED_GUARD_VERSION||version>=TASK_DOMAIN_GUARD_VERSION)throw new Error('وضع تشغيل المجال المطلوب مفعّل بالفعل')
+        if(!Number.isSafeInteger(version)||version<UNIFIED_GUARD_VERSION||version>=BOND_DOMAIN_GUARD_VERSION)throw new Error('وضع تشغيل المجال المطلوب مفعّل بالفعل')
         const verified=readVerifiedUnifiedState(this.db,key)
         const existing=createMissingOptionalUnifiedDomainSql(this.db)
         populateOptionalUnifiedDomain(this.db,verified.roots,existing)
         this.getVerifiedUnifiedSnapshotPair(key)
-        for(const [id,name] of [[OPTIONAL_DOMAIN_GUARD_VERSION,'حاجز مجالات اليومية والكميات'],[SURVEY_DOMAIN_GUARD_VERSION,'حاجز مجال الحصر'],[VOUCHER_DOMAIN_GUARD_VERSION,'حاجز مجال السندات'],[TASK_DOMAIN_GUARD_VERSION,'حاجز مهام المشروع']] as const){
+        for(const [id,name] of [[OPTIONAL_DOMAIN_GUARD_VERSION,'حاجز مجالات اليومية والكميات'],[SURVEY_DOMAIN_GUARD_VERSION,'حاجز مجال الحصر'],[VOUCHER_DOMAIN_GUARD_VERSION,'حاجز مجال السندات'],[TASK_DOMAIN_GUARD_VERSION,'حاجز مهام المشروع'],[BOND_DOMAIN_GUARD_VERSION,'حاجز خطابات الضمان']] as const){
           if(id>version)this.db.prepare('INSERT INTO migrations(id,name,at) VALUES(?,?,?)').run(id,name,nowIso())
         }
-        this.db.prepare("UPDATE meta SET value=? WHERE key='schema_version'").run(String(TASK_DOMAIN_GUARD_VERSION))
+        this.db.prepare("UPDATE meta SET value=? WHERE key='schema_version'").run(String(BOND_DOMAIN_GUARD_VERSION))
         if(this.db.pragma('integrity_check',{simple:true})!=='ok')throw new Error('فشل فحص سلامة القاعدة — أُلغيت ترقية المجال')
         return
       }
@@ -343,7 +345,8 @@ export class ShopsysDatabase {
         this.db.prepare('INSERT INTO migrations(id,name,at) VALUES(?,?,?)').run(SURVEY_DOMAIN_GUARD_VERSION, 'حاجز مجال الحصر', nowIso())
         this.db.prepare('INSERT INTO migrations(id,name,at) VALUES(?,?,?)').run(VOUCHER_DOMAIN_GUARD_VERSION, 'حاجز مجال السندات', nowIso())
         this.db.prepare('INSERT INTO migrations(id,name,at) VALUES(?,?,?)').run(TASK_DOMAIN_GUARD_VERSION, 'حاجز مهام المشروع', nowIso())
-        this.db.prepare("INSERT INTO meta(key,value) VALUES('schema_version',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(String(TASK_DOMAIN_GUARD_VERSION))
+        this.db.prepare('INSERT INTO migrations(id,name,at) VALUES(?,?,?)').run(BOND_DOMAIN_GUARD_VERSION, 'حاجز خطابات الضمان', nowIso())
+        this.db.prepare("INSERT INTO meta(key,value) VALUES('schema_version',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(String(BOND_DOMAIN_GUARD_VERSION))
       } else {
         const archived = readVerifiedUnifiedState(this.db, key)
         const evidenceJson = JSON.stringify(readRestoreEvidence(this.db))
@@ -351,6 +354,7 @@ export class ShopsysDatabase {
         this.db.prepare("INSERT INTO meta(key,value) VALUES('unified_rollback_sql_evidence',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(evidenceJson)
         this.db.prepare("INSERT INTO meta(key,value) VALUES('unified_rollback_roots_digest',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(digest)
         dropOptionalUnifiedDomainSql(this.db)
+        this.db.prepare('DELETE FROM migrations WHERE id=?').run(BOND_DOMAIN_GUARD_VERSION)
         this.db.prepare('DELETE FROM migrations WHERE id=?').run(TASK_DOMAIN_GUARD_VERSION)
         this.db.prepare('DELETE FROM migrations WHERE id=?').run(VOUCHER_DOMAIN_GUARD_VERSION)
         this.db.prepare('DELETE FROM migrations WHERE id=?').run(SURVEY_DOMAIN_GUARD_VERSION)
@@ -938,9 +942,10 @@ export function assertCompatibleSchema(db: Database.Database, migrations: readon
     const surveyGuard = hasMigrations ? db.prepare('SELECT name FROM migrations WHERE id=?').get(SURVEY_DOMAIN_GUARD_VERSION) as { name: string } | undefined : undefined
     const voucherGuard = hasMigrations ? db.prepare('SELECT name FROM migrations WHERE id=?').get(VOUCHER_DOMAIN_GUARD_VERSION) as { name: string } | undefined : undefined
     const taskGuard = hasMigrations ? db.prepare('SELECT name FROM migrations WHERE id=?').get(TASK_DOMAIN_GUARD_VERSION) as { name: string } | undefined : undefined
+    const bondGuard = hasMigrations ? db.prepare('SELECT name FROM migrations WHERE id=?').get(BOND_DOMAIN_GUARD_VERSION) as { name: string } | undefined : undefined
     const optionalCount=optionalUnifiedDomainSql(db).length
     if (marker !== null && marker !== 'active') throw new Error('وضع المجال غير معروف — لم تُعدّل البيانات')
-    if ((marker === 'active') !== !!guard || (guard && (guard.name !== 'حاجز توافق التشغيل الموحّد' || readMeta(db, 'schema_version') !== String(taskGuard ? TASK_DOMAIN_GUARD_VERSION : voucherGuard ? VOUCHER_DOMAIN_GUARD_VERSION : surveyGuard ? SURVEY_DOMAIN_GUARD_VERSION : optionalGuard ? OPTIONAL_DOMAIN_GUARD_VERSION : UNIFIED_GUARD_VERSION) || !tableExists('domain_migration_info'))) || (taskGuard && (taskGuard.name !== 'حاجز مهام المشروع' || !voucherGuard)) || (voucherGuard && (voucherGuard.name !== 'حاجز مجال السندات' || !surveyGuard)) || (surveyGuard && (surveyGuard.name !== 'حاجز مجال الحصر' || !optionalGuard)) || (optionalGuard ? optionalGuard.name !== 'حاجز مجالات اليومية والكميات' || !guard || optionalCount !== (taskGuard ? 5 : voucherGuard ? 4 : surveyGuard ? 3 : 2) : optionalCount !== 0)) throw new Error('حاجز توافق مخطط قاعدة البيانات غير معروف — لم تُعدّل البيانات')
+    if ((marker === 'active') !== !!guard || (guard && (guard.name !== 'حاجز توافق التشغيل الموحّد' || readMeta(db, 'schema_version') !== String(bondGuard ? BOND_DOMAIN_GUARD_VERSION : taskGuard ? TASK_DOMAIN_GUARD_VERSION : voucherGuard ? VOUCHER_DOMAIN_GUARD_VERSION : surveyGuard ? SURVEY_DOMAIN_GUARD_VERSION : optionalGuard ? OPTIONAL_DOMAIN_GUARD_VERSION : UNIFIED_GUARD_VERSION) || !tableExists('domain_migration_info'))) || (bondGuard && (bondGuard.name !== 'حاجز خطابات الضمان' || !taskGuard)) || (taskGuard && (taskGuard.name !== 'حاجز مهام المشروع' || !voucherGuard)) || (voucherGuard && (voucherGuard.name !== 'حاجز مجال السندات' || !surveyGuard)) || (surveyGuard && (surveyGuard.name !== 'حاجز مجال الحصر' || !optionalGuard)) || (optionalGuard ? optionalGuard.name !== 'حاجز مجالات اليومية والكميات' || !guard || optionalCount !== (bondGuard ? 6 : taskGuard ? 5 : voucherGuard ? 4 : surveyGuard ? 3 : 2) : optionalCount !== 0)) throw new Error('حاجز توافق مخطط قاعدة البيانات غير معروف — لم تُعدّل البيانات')
   }
   if (hasMeta) {
     const version = readMeta(db, 'schema_version')

@@ -100,6 +100,18 @@ describe('تركيب تصميم اللقطتين كاملاً في ذاكرة SQ
    expect(()=>exportUnifiedDomainDraft(db)).toThrow(/اختلاف/)
   }finally{db.close()}
  })
+ it('يركب خطاب الضمان من صفوفه ويفشل عند تغير المبلغ',()=>{
+  const db=memory(),raw=snapshots(),data=JSON.parse(raw['shopsys-data'])
+  data.state.bonds=[{id:31,projectId:6,bondNumber:'B-31',type:'performance',beneficiary:'جهة',amountMinor:1000,marginMinor:100,feesMinor:10,bank:'1102',issueDate:'2026-01-01',expiryDate:'2027-01-01',status:'active',issueEntryId:9,settleEntryId:null}]
+  raw['shopsys-data']=JSON.stringify(data)
+  try{
+   db.exec(readFileSync(new URL('../desktop/sqlite/design/bond-domain.sql',import.meta.url),'utf8'))
+   importUnifiedDomainDraft(db,raw)
+   expect(JSON.parse(JSON.stringify(exportUnifiedDomainDraft(db)['shopsys-data']))).toEqual(data)
+   db.exec('UPDATE domain_bonds SET amount_minor=999')
+   expect(()=>exportUnifiedDomainDraft(db)).toThrow(/اختلاف/)
+  }finally{db.close()}
+ })
  it('يرفض مخطط اليومية الجزئي قبل نشر نتيجة تركيب',()=>{
   const db=memory();try{
    db.exec('CREATE TABLE domain_daily_workers(id INTEGER PRIMARY KEY)')

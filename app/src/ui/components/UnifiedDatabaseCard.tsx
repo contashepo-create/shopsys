@@ -25,7 +25,7 @@ export function UnifiedDatabaseCard() {
     return () => { mounted = false }
   }, [])
   if (!isElectronRuntime() || !desktopBridge()?.database?.transitionUnifiedRuntime) return null
-  const upgradeAvailable = mode === 'active' && schemaVersion != null && schemaVersion >= 4 && schemaVersion < 8
+  const upgradeAvailable = mode === 'active' && schemaVersion != null && schemaVersion >= 4 && schemaVersion < 9
   const expected = mode === 'active' ? 'رجوع' : 'تفعيل'
   const run = async (target: 'active' | 'legacy') => {
     const phrase = mode === 'active' && target === 'active' ? 'ترقية' : expected
