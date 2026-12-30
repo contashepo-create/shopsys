@@ -39,6 +39,26 @@ describe('تركيب تصميم اللقطتين كاملاً في ذاكرة SQ
    expect(db.prepare('SELECT entry_id,line_position,presence,branch_id FROM domain_journal_line_branch_history ORDER BY entry_id,line_position').all()).toEqual([{entry_id:9,line_position:0,presence:2,branch_id:101},{entry_id:9,line_position:1,presence:1,branch_id:null}])
   }finally{db.close()}
  })
+ it('يركب سجلات اليومية وتخصيصاتها من الجداول الإضافية عند توفر تصميمها',()=>{
+  const db=memory(),raw=snapshots(),data=JSON.parse(raw['shopsys-data'])
+  data.state.dailyWorkers=[{id:1,nameAr:'عامل',phone:'',dailyWageMinor:20000,active:true}]
+  data.state.dailyWorkRecords=[{id:2,workerId:1,projectId:6,date:'2026-01-01',days:1,wageMinor:15000,settled:false,settlementId:null,payments:[{entryId:9,amountMinor:5000}]}]
+  raw['shopsys-data']=JSON.stringify(data)
+  try{
+   db.exec(readFileSync(new URL('../desktop/sqlite/design/daily-work-domain.sql',import.meta.url),'utf8'))
+   importUnifiedDomainDraft(db,raw)
+   expect(JSON.parse(JSON.stringify(exportUnifiedDomainDraft(db)['shopsys-data']))).toEqual(data)
+   db.exec('UPDATE domain_daily_work_payments SET amount_minor=6000')
+   expect(()=>exportUnifiedDomainDraft(db)).toThrow(/اختلاف/)
+  }finally{db.close()}
+ })
+ it('يرفض مخطط اليومية الجزئي قبل نشر نتيجة تركيب',()=>{
+  const db=memory();try{
+   db.exec('CREATE TABLE domain_daily_workers(id INTEGER PRIMARY KEY)')
+   expect(()=>importUnifiedDomainDraft(db,snapshots())).toThrow(/مخطط اليومية غير مكتمل/)
+   expect(db.prepare('SELECT COUNT(*) n FROM domain_state_tree_nodes').get()).toEqual({n:0})
+  }finally{db.close()}
+ })
  it('يميّز فرع السطر الغائب وnull والرقم التاريخي، ويرفض قيمة غير قابلة للتمثيل',()=>{
   for(const value of ['absent',null,101,'invalid'] as const){
    const raw=snapshots(),data=JSON.parse(raw['shopsys-data']);if(value==='absent')delete data.state.journal[0].lines[0].branchId;else data.state.journal[0].lines[0].branchId=value;raw['shopsys-data']=JSON.stringify(data);const db=memory()
