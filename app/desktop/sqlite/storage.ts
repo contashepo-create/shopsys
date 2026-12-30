@@ -207,6 +207,7 @@ export class ShopsysDatabase {
   async migrateUnifiedSnapshots(key?:Buffer): Promise<{backupPath:string;tables:number;rows:number}> {
     this.assertLifecycleWritable()
     const migrated=await withVerifiedMigrationReservation(this.db,this.backupsDir,100,()=>{
+      this.assertLifecycleWritable()
       const result=materializeUnifiedDomain(this.db,key)
       // افحص الإسقاط الملفي لا نسخة الذاكرة فقط، داخل المعاملة قبل اعتمادها.
       this.getVerifiedUnifiedSnapshotPair(key)
@@ -327,6 +328,7 @@ export class ShopsysDatabase {
   async upgradeLegacyUnifiedProjectCosts(key?:Buffer):Promise<{backupPath:string}> {
     this.assertLifecycleWritable()
     const migrated=await withVerifiedMigrationReservation(this.db,this.backupsDir,101,()=>{
+      this.assertLifecycleWritable()
       upgradeLegacyProjectCostProjection(this.db)
       this.getVerifiedUnifiedSnapshotPair(key)
       if(this.db.pragma('integrity_check',{simple:true})!=='ok')throw new Error('فشل فحص قاعدة المجال — أُلغيت الترقية')
@@ -782,51 +784,56 @@ export class ShopsysDatabase {
 
   /* ── عقد الجسر: outbox (تُشغَّل في §103 — الآن تنفيذاً للعقد فقط) ── */
   enqueueOutbox(input: { id: string; aggregateType: string; aggregateId: string; eventType: string; payloadJson: string }): { created: boolean } {
-    this.assertLifecycleWritable()
-    const result = this.db
-      .prepare('INSERT OR IGNORE INTO sync_outbox (id, aggregate_type, aggregate_id, event_type, payload_json, status, attempts, created_at) VALUES (?, ?, ?, ?, ?, ?, 0, ?)')
-      .run(input.id, input.aggregateType, input.aggregateId, input.eventType, input.payloadJson, 'pending', nowIso())
-    return { created: result.changes > 0 }
+    return this.db.transaction(() => {
+      this.assertLifecycleWritable()
+      const result = this.db
+        .prepare('INSERT OR IGNORE INTO sync_outbox (id, aggregate_type, aggregate_id, event_type, payload_json, status, attempts, created_at) VALUES (?, ?, ?, ?, ?, ?, 0, ?)')
+        .run(input.id, input.aggregateType, input.aggregateId, input.eventType, input.payloadJson, 'pending', nowIso())
+      return { created: result.changes > 0 }
+    }).immediate()
   }
 
   claimOutbox(input?: { now?: string; limit?: number }): OutboxEventDto[] {
-    this.assertLifecycleWritable()
-    const now = input?.now ?? nowIso()
-    const limit = Math.max(1, Math.min(input?.limit ?? 50, 500))
-    const rows = this.db
-      .prepare(`SELECT id, aggregate_type, aggregate_id, event_type, payload_json, attempts, next_attempt_at, created_at FROM sync_outbox WHERE status = 'pending' AND (next_attempt_at IS NULL OR next_attempt_at <= ?) ORDER BY created_at LIMIT ?`)
-      .all(now, limit) as {
-      id: string; aggregate_type: string; aggregate_id: string; event_type: string; payload_json: string
-      attempts: number; next_attempt_at: string | null; created_at: string
-    }[]
-    const claim = this.db.prepare("UPDATE sync_outbox SET status = 'sending' WHERE id = ? AND status = 'pending'")
-    const out: OutboxEventDto[] = []
-    for (const row of rows) {
-      if (claim.run(row.id).changes === 0) continue
-      out.push({
-        id: row.id, aggregateType: row.aggregate_type, aggregateId: row.aggregate_id, eventType: row.event_type,
-        payloadJson: row.payload_json, status: 'sending', attempts: row.attempts, nextAttemptAt: row.next_attempt_at,
-        createdAt: row.created_at, sentAt: null,
-      })
-    }
-    return out
+    return this.db.transaction(() => {
+      this.assertLifecycleWritable()
+      const now = input?.now ?? nowIso()
+      const limit = Math.max(1, Math.min(input?.limit ?? 50, 500))
+      const rows = this.db
+        .prepare(`SELECT id, aggregate_type, aggregate_id, event_type, payload_json, attempts, next_attempt_at, created_at FROM sync_outbox WHERE status = 'pending' AND (next_attempt_at IS NULL OR next_attempt_at <= ?) ORDER BY created_at LIMIT ?`)
+        .all(now, limit) as {
+        id: string; aggregate_type: string; aggregate_id: string; event_type: string; payload_json: string
+        attempts: number; next_attempt_at: string | null; created_at: string
+      }[]
+      const claim = this.db.prepare("UPDATE sync_outbox SET status = 'sending' WHERE id = ? AND status = 'pending'")
+      const out: OutboxEventDto[] = []
+      for (const row of rows) {
+        if (claim.run(row.id).changes === 0) continue
+        out.push({
+          id: row.id, aggregateType: row.aggregate_type, aggregateId: row.aggregate_id, eventType: row.event_type,
+          payloadJson: row.payload_json, status: 'sending', attempts: row.attempts, nextAttemptAt: row.next_attempt_at,
+          createdAt: row.created_at, sentAt: null,
+        })
+      }
+      return out
+    }).immediate()
   }
 
   completeOutbox(input: { id: string; status: 'sent' | 'failed'; nextAttemptAt?: string | null }): { updated: boolean } {
-    this.assertLifecycleWritable()
-    /* الفاشل يعود pending بجدولة إعادة محاولة (next_attempt_at) — لا يُرمى
-     * الحدث أبداً؛ والمرسل يقفل sent بطابعه الزمني. */
-    const result = this.db
-      .prepare(`UPDATE sync_outbox SET
-          status = CASE WHEN ? = 'sent' THEN 'sent' ELSE 'pending' END,
-          attempts = attempts + 1,
-          sent_at = CASE WHEN ? = 'sent' THEN ? ELSE sent_at END,
-          next_attempt_at = CASE WHEN ? = 'sent' THEN NULL ELSE ? END
-        WHERE id = ? AND status = 'sending'`)
-      .run(input.status, input.status, nowIso(), input.status, input.nextAttemptAt ?? null, input.id)
-    return { updated: result.changes > 0 }
+    return this.db.transaction(() => {
+      this.assertLifecycleWritable()
+      /* الفاشل يعود pending بجدولة إعادة محاولة (next_attempt_at) — لا يُرمى
+       * الحدث أبداً؛ والمرسل يقفل sent بطابعه الزمني. */
+      const result = this.db
+        .prepare(`UPDATE sync_outbox SET
+            status = CASE WHEN ? = 'sent' THEN 'sent' ELSE 'pending' END,
+            attempts = attempts + 1,
+            sent_at = CASE WHEN ? = 'sent' THEN ? ELSE sent_at END,
+            next_attempt_at = CASE WHEN ? = 'sent' THEN NULL ELSE ? END
+          WHERE id = ? AND status = 'sending'`)
+        .run(input.status, input.status, nowIso(), input.status, input.nextAttemptAt ?? null, input.id)
+      return { updated: result.changes > 0 }
+    }).immediate()
   }
-
   /* ── عقد الجسر: السلامة والمخطط ── */
   integrityCheck(): { ok: boolean; message: string } {
     const result = this.db.pragma('integrity_check', { simple: true }) as unknown

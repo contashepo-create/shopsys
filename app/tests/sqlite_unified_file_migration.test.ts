@@ -350,6 +350,49 @@ describe('تركيب اللقطات في ملف SQLite منفصل تجريبيا
    expect(x.database.getMeta('test-maintenance-marker')).toBe('before')
   }finally{competitor?.close();old?.close();x.close()}
  })
+ it('يعيد التحقق من وضع الاتصال بعد النسخ وتحت حجز الترحيل والترقية',async()=>{
+  const x=await fixture();try{
+   const original=x.database.isLifecycleSealed.bind(x.database)
+   let checks=0
+   x.database.isLifecycleSealed=()=>{checks++;return checks>1||original()}
+   await expect(x.database.migrateUnifiedSnapshots()).rejects.toThrow(/أعد تشغيل/)
+   expect(checks).toBe(2)
+   expect(x.database.raw.prepare("SELECT name FROM sqlite_master WHERE name='domain_migration_info'").get()).toBeUndefined()
+   checks=0
+   await expect(x.database.upgradeLegacyUnifiedProjectCosts()).rejects.toThrow(/أعد تشغيل/)
+   expect(checks).toBe(2)
+   expect(x.database.raw.prepare("SELECT name FROM sqlite_master WHERE name='domain_project_costs'").get()).toBeUndefined()
+  }finally{x.close()}
+ })
+ it('يحجز عمليات outbox ويمنع الكاتب المتأخر ويرجع دفعة المطالبة عند فشلها',async()=>{
+  const x=await fixture();let competitor:Database.Database|undefined,old:ShopsysDatabase|undefined
+  try{
+   old=await ShopsysDatabase.open(join(x.dir,'source.db'))
+   competitor=new Database(join(x.dir,'source.db'));competitor.pragma('busy_timeout=0')
+   const input=(id:string)=>({id,aggregateType:'test',aggregateId:id,eventType:'test',payloadJson:'{}'})
+   const original=x.database.isLifecycleSealed.bind(x.database);let checks=0
+   x.database.isLifecycleSealed=()=>{
+    expect(x.database.raw.inTransaction).toBe(true)
+    expect(()=>competitor!.prepare("INSERT INTO meta(key,value) VALUES('unified_runtime_mode','active')").run()).toThrow(/locked|busy/i)
+    checks++
+    return original()
+   }
+   x.database.enqueueOutbox(input('a'));x.database.enqueueOutbox(input('b'))
+   x.database.raw.exec("CREATE TRIGGER fail_second_outbox BEFORE UPDATE ON sync_outbox WHEN NEW.id='b' BEGIN SELECT RAISE(ABORT,'claim failure'); END")
+   expect(()=>x.database.claimOutbox()).toThrow(/claim failure/)
+   expect(x.database.raw.prepare("SELECT id,status FROM sync_outbox ORDER BY id").all()).toEqual([{id:'a',status:'pending'},{id:'b',status:'pending'}])
+   x.database.raw.exec('DROP TRIGGER fail_second_outbox')
+   expect(x.database.claimOutbox()).toHaveLength(2)
+   expect(x.database.completeOutbox({id:'a',status:'sent'})).toEqual({updated:true})
+   expect(checks).toBe(5)
+   x.database.isLifecycleSealed=original
+   await x.database.transitionUnifiedRuntime('active')
+   expect(()=>old!.enqueueOutbox(input('c'))).toThrow(/أعد تشغيل/)
+   expect(()=>old!.claimOutbox()).toThrow(/أعد تشغيل/)
+   expect(()=>old!.completeOutbox({id:'b',status:'sent'})).toThrow(/أعد تشغيل/)
+   expect(x.database.raw.prepare("SELECT id,status FROM sync_outbox ORDER BY id").all()).toEqual([{id:'a',status:'sent'},{id:'b',status:'sending'}])
+  }finally{competitor?.close();old?.close();x.close()}
+ })
  it('يُفعّل الوضع الدائم ويعود للقديم بعد كتابات لاحقة دون فقدها',async()=>{
   const x=await fixture();let runtime:ShopsysDatabase|undefined,legacy:ShopsysDatabase|undefined
   try{
