@@ -554,7 +554,7 @@ export function newJournalEntries(nextPayloadJson: string, previousPayloadJson: 
   if (next) assertPurchaseExpenseReversalsSafe(next)
   if (next) assertProjectContractFieldsSafe(next as unknown as Record<string, unknown>)
   // لا يجوز إسقاط تخصيص أجر معروف حتى عند حفظ لقطة بلا تعارض مراجعات.
-  if (previousForGuards && Array.isArray(previousForGuards.dailyWorkRecords) && previousForGuards.dailyWorkRecords.some(row => row && typeof row === 'object' && (row.settled === true || row.settlementId != null || (Array.isArray(row.payments) && row.payments.length > 0)))) {
+  if (previousForGuards && Array.isArray(previousForGuards.dailyWorkRecords)) {
     if (!next) throw new Error('تعذّر قراءة اللقطة الجديدة للتحقق من أجور اليومية — لم يُحفظ التغيير')
     if (JSON.stringify(previousForGuards.dailyWorkRecords) !== JSON.stringify(next.dailyWorkRecords) || JSON.stringify(previousForGuards.journal) !== JSON.stringify(next.journal)) assertDailyWorkHistoryPreserved(previousForGuards, next)
   }

@@ -9,11 +9,40 @@ function same(a:unknown,b:unknown):boolean{
  return keys.length===other.length&&keys.every((key,i)=>key===other[i]&&same(a[key],b[key]))
 }
 function base(row:Row):Row{const copy={...row};delete copy.payments;delete copy.settled;delete copy.settlementId;return copy}
+/** يطابق فقط تخصيصات القيود المستجدة المعروفة؛ لا يخمّن تفاصيل تسوية قديمة. */
+function assertNewDailyAllocations(current:Row,incoming:Row):void{
+ if(!Array.isArray(current.dailyWorkRecords)||!Array.isArray(current.journal)||!Array.isArray(incoming.dailyWorkRecords)||!Array.isArray(incoming.journal))return
+ const oldIds=new Set(current.journal.filter(object).map(entry=>entry.id))
+ const added=incoming.journal.filter(entry=>object(entry)&&entry.sourceType==='daily_wages'&&!oldIds.has(entry.id)) as Row[]
+ for(const entry of added){
+  const referenced=incoming.dailyWorkRecords.filter(record=>object(record)&&Array.isArray(record.payments)&&record.payments.some((payment:unknown)=>object(payment)&&payment.entryId===entry.id)) as Row[]
+  // الدفتر القديم قد لا يتضمن تخصيصات؛ لا نختلقها إن لم يرد أي تخصيص.
+  if(!referenced.length)continue
+  let project=0,overhead=0
+  for(const record of referenced){
+   if(record.workerId!==entry.sourceId||!Array.isArray(record.payments))throw new Error('تخصيص الأجر لا يطابق عامل القيد')
+   const payments=record.payments.filter(payment=>object(payment)&&payment.entryId===entry.id) as Row[]
+   if(payments.length!==1||!Number.isSafeInteger(payments[0].amountMinor)||(payments[0].amountMinor as number)<=0)throw new Error('تخصيص الأجر مكرر أو غير صالح')
+   if(record.projectId==null)overhead+=payments[0].amountMinor as number
+   else project+=payments[0].amountMinor as number
+  }
+  if(!Number.isSafeInteger(project)||!Number.isSafeInteger(overhead)||!Number.isSafeInteger(project+overhead)||!Array.isArray(entry.lines)||entry.reversedByEntryId!=null)throw new Error('قيد تخصيص الأجر غير صالح')
+  let projectDebit=0,overheadDebit=0,credit=0
+  for(const line of entry.lines){
+   if(!object(line)||!Number.isSafeInteger(line.debit)||!Number.isSafeInteger(line.credit)||(line.debit as number)<0||(line.credit as number)<0)throw new Error('سطر قيد الأجر غير صالح')
+   const debit=line.debit as number,paid=line.credit as number
+   if(debit>0){if(paid!==0)throw new Error('سطر قيد الأجر غير صالح');if(line.accountCode==='5110')projectDebit+=debit;else if(line.accountCode==='5108')overheadDebit+=debit;else throw new Error('حساب تكلفة الأجر غير صالح')}
+   if(paid>0){if(debit!==0)throw new Error('سطر قيد الأجر غير صالح');credit+=paid}
+  }
+  if(projectDebit!==project||overheadDebit!==overhead||credit!==project+overhead)throw new Error('تخصيصات الأجر لا تطابق مبلغ قيد التسوية')
+ }
+}
 /** لا يحمي الدفعات المحذوفة قبل النسخة المحلية ولا يحل حارس القيود أو الصلاحيات. */
 export function assertDailyWorkHistoryPreserved(current:Row,incoming:Row):void{
  const previous=current.dailyWorkRecords
  if(previous===undefined)return
  if(!Array.isArray(previous))throw new Error('سجلات الأجور المحلية غير صالحة')
+ assertNewDailyAllocations(current,incoming)
  const protectedRows=previous.filter(row=>object(row)&&(row.settled===true||row.settlementId!=null||(Array.isArray(row.payments)&&row.payments.length>0))) as Row[]
  if(!protectedRows.length)return
  const next=incoming.dailyWorkRecords
