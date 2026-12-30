@@ -88,6 +88,18 @@ describe('تركيب تصميم اللقطتين كاملاً في ذاكرة SQ
    expect(()=>exportUnifiedDomainDraft(db)).toThrow(/اختلاف/)
   }finally{db.close()}
  })
+ it('يركب مهام المشروع المتحققة من صفوفها',()=>{
+  const db=memory(),raw=snapshots(),data=JSON.parse(raw['shopsys-data'])
+  data.state.projectTasks=[{id:30,projectId:6,nameAr:'تنفيذ',startDate:'2026-01-01',endDate:'2026-02-01',progressPercent:50,status:'in_progress',boqItemId:null}]
+  raw['shopsys-data']=JSON.stringify(data)
+  try{
+   db.exec(readFileSync(new URL('../desktop/sqlite/design/project-task-domain.sql',import.meta.url),'utf8'))
+   importUnifiedDomainDraft(db,raw)
+   expect(JSON.parse(JSON.stringify(exportUnifiedDomainDraft(db)['shopsys-data']))).toEqual(data)
+   db.exec('UPDATE domain_project_tasks SET progress_percent=55')
+   expect(()=>exportUnifiedDomainDraft(db)).toThrow(/اختلاف/)
+  }finally{db.close()}
+ })
  it('يرفض مخطط اليومية الجزئي قبل نشر نتيجة تركيب',()=>{
   const db=memory();try{
    db.exec('CREATE TABLE domain_daily_workers(id INTEGER PRIMARY KEY)')

@@ -15,6 +15,7 @@ import { importDailyWorkDraft,exportDailyWorkDraft } from './daily-work-domain-c
 import { importBoqDraft,exportBoqDraft } from './boq-domain-codec.ts'
 import { importProjectSurveyDraft,exportProjectSurveyDraft } from './project-survey-domain-codec.ts'
 import { importVoucherDraft,exportVoucherDraft } from './voucher-domain-codec.ts'
+import { importProjectTaskDraft,exportProjectTaskDraft } from './project-task-domain-codec.ts'
 
 type Store='shopsys-data'|'shopsys-app'
 type Row=Record<string,unknown>
@@ -57,6 +58,12 @@ function hasVoucherSchema(db:Database.Database):boolean{
  if(found.length!==0&&found.length!==names.length)throw new Error('مخطط السندات غير مكتمل')
  return found.length===names.length
 }
+function hasProjectTaskSchema(db:Database.Database):boolean{
+ const names=['domain_project_tasks','domain_project_task_manifest']
+ const found=names.filter(name=>db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(name))
+ if(found.length!==0&&found.length!==names.length)throw new Error('مخطط مهام المشروع غير مكتمل')
+ return found.length===names.length
+}
 function subset(source:Row,keys:readonly string[]):Row{return Object.fromEntries(keys.map(key=>[key,source[key]]))}
 /** يحفظ ترتيب مفاتيح اللقطة القديمة عند إعادة تسلسل جذور المجال المختومة. */
 function inTreeOrder(template:unknown,relational:unknown):unknown{
@@ -69,7 +76,7 @@ function inTreeOrder(template:unknown,relational:unknown):unknown{
  return relational
 }
 type Accounting = {journal:Row[];fiscalYears:Row[]}
-type Collections = {core:Record<string,Row[]>;accounting:Accounting;inventory:Record<string,Row[]>;finance:Record<string,Row[]>;daily?:Record<string,Row[]>;boq?:Row[];surveys?:Row[];vouchers?:Row[]}
+type Collections = {core:Record<string,Row[]>;accounting:Accounting;inventory:Record<string,Row[]>;finance:Record<string,Row[]>;daily?:Record<string,Row[]>;boq?:Row[];surveys?:Row[];vouchers?:Row[];tasks?:Row[]}
 /** تركيب الجذر من صفوف المجالات المتحققة، مع إبقاء الحقول غير المنقولة من الشجرة. */
 export function composeVerifiedRelationalState(tree:Record<Store,unknown>,collections:Collections):Record<Store,unknown>{
  const data=state(tree['shopsys-data']),app=state(tree['shopsys-app'])
@@ -85,6 +92,7 @@ export function composeVerifiedRelationalState(tree:Record<Store,unknown>,collec
  if(collections.boq&&!same(collections.boq,data.boqItems))throw new Error('اختلاف تصميم بنود الكميات')
  if(collections.surveys&&!same(collections.surveys,data.projectSurveys))throw new Error('اختلاف تصميم الحصر')
  if(collections.vouchers&&!same(collections.vouchers,data.vouchers))throw new Error('اختلاف تصميم السندات')
+ if(collections.tasks&&!same(collections.tasks,data.projectTasks))throw new Error('اختلاف تصميم مهام المشروع')
  if(!same(collections.accounting.journal,data.journal)||!same(collections.accounting.fiscalYears,app.fiscalYears))throw new Error('اختلاف تصميم المحاسبة')
  // التحقق الكامل يسبق أي تغيير حتى لا تُعاد حالة جزئية عند الفشل.
  for(const key of coreCollections)data[key]=inTreeOrder(data[key],collections.core[key])
@@ -94,6 +102,7 @@ export function composeVerifiedRelationalState(tree:Record<Store,unknown>,collec
  if(collections.boq)data.boqItems=inTreeOrder(data.boqItems,collections.boq)
  if(collections.surveys)data.projectSurveys=inTreeOrder(data.projectSurveys,collections.surveys)
  if(collections.vouchers)data.vouchers=inTreeOrder(data.vouchers,collections.vouchers)
+ if(collections.tasks)data.projectTasks=inTreeOrder(data.projectTasks,collections.tasks)
  data.journal=inTreeOrder(data.journal,collections.accounting.journal)
  app.fiscalYears=inTreeOrder(app.fiscalYears,collections.accounting.fiscalYears)
  return tree
@@ -116,6 +125,7 @@ export function importUnifiedDomainDraft(db:Database.Database,raw:Record<Store,s
   if(hasBoqSchema(db))importBoqDraft(db,data.boqItems)
   if(hasProjectSurveySchema(db))importProjectSurveyDraft(db,data.projectSurveys)
   if(hasVoucherSchema(db))importVoucherDraft(db,data.vouchers)
+  if(hasProjectTaskSchema(db))importProjectTaskDraft(db,data.projectTasks)
   exportUnifiedDomainDraft(db)
  })()
 }
@@ -136,6 +146,7 @@ export function exportUnifiedDomainDraft(db:Database.Database):Record<Store,unkn
    ...(hasBoqSchema(db)?{boq:exportBoqDraft(db)}:{}),
    ...(hasProjectSurveySchema(db)?{surveys:exportProjectSurveyDraft(db)}:{}),
    ...(hasVoucherSchema(db)?{vouchers:exportVoucherDraft(db)}:{}),
+   ...(hasProjectTaskSchema(db)?{tasks:exportProjectTaskDraft(db)}:{}),
   })
  })()
 }
