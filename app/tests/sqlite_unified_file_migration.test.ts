@@ -249,6 +249,30 @@ describe('تركيب اللقطات في ملف SQLite منفصل تجريبيا
    expect(runtime.raw.prepare('SELECT daily_wage_minor FROM domain_daily_workers WHERE id=2').get()).toEqual({daily_wage_minor:20000})
   }finally{runtime?.close();x.close()}
  })
+ it('يحافظ على ترتيب الحقول العلائقية عبر الكتابة القديمة والرجوع وإعادة التفعيل',async()=>{
+  const x=await fixture();let active:ShopsysDatabase|undefined,legacy:ShopsysDatabase|undefined,reopened:ShopsysDatabase|undefined
+  try{
+   await x.database.transitionUnifiedRuntime('active');active=await ShopsysDatabase.open(join(x.dir,'source.db'))
+   let before=active.getSnapshot('shopsys-data'),payload=JSON.parse(before.payloadJson!)
+   const customer={notes:'قديم',id:42,nameAr:'عميل',phone:'',creditLimitMinor:0,taxNumber:'',commercialReg:'',email:'',address:'',city:'',postalCode:'',buildingNo:'',nationalId:'',legacy:{second:2,first:1}}
+   payload.state.customers.push(customer)
+   active.saveSnapshot({storeName:'shopsys-data',expectedRevision:before.revision,payloadJson:JSON.stringify(payload)})
+   expect(JSON.stringify(JSON.parse(active.getSnapshot('shopsys-data').payloadJson!).state.customers.find((row:{id:number})=>row.id===42))).toBe(JSON.stringify(customer))
+   // محاكاة بيانات مجال سابقة للدليل الجديد، بلا المساس باللقطات.
+   active.raw.prepare("UPDATE domain_customers SET extension_json=json_remove(extension_json,'$.order') WHERE id=42").run()
+   expect(JSON.stringify(JSON.parse(active.getSnapshot('shopsys-data').payloadJson!).state.customers.find((row:{id:number})=>row.id===42))).toBe(JSON.stringify(customer))
+   before=active.getSnapshot('shopsys-data');payload=JSON.parse(before.payloadJson!)
+   payload.state.customers.find((row:{id:number})=>row.id===42).phone='0550000000'
+   active.saveSnapshot({storeName:'shopsys-data',expectedRevision:before.revision,payloadJson:JSON.stringify(payload)})
+   expect(active.raw.prepare("SELECT json_type(extension_json,'$.order') kind FROM domain_customers WHERE id=42").get()).toEqual({kind:'array'})
+   const expected=active.getSnapshotPair();await active.transitionUnifiedRuntime('legacy')
+   active.close();active=undefined;legacy=await ShopsysDatabase.open(join(x.dir,'source.db'))
+   expect(legacy.getSnapshotPair()).toEqual(expected)
+   await legacy.transitionUnifiedRuntime('active');legacy.close();legacy=undefined
+   reopened=await ShopsysDatabase.open(join(x.dir,'source.db'))
+   expect(reopened.getSnapshotPair()).toEqual(expected)
+  }finally{reopened?.close();legacy?.close();active?.close();x.close()}
+ })
  it('يحدّث بيانات العميل علائقياً قبل نشر اللقطة ويتراجع إذا فشل النشر',async()=>{
   const x=await fixture();let runtime:ShopsysDatabase|undefined
   try{
