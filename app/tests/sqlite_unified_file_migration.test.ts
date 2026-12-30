@@ -434,7 +434,7 @@ describe('تركيب اللقطات في ملف SQLite منفصل تجريبيا
    expect(()=>x.database.saveSnapshot({storeName:'shopsys-app',expectedRevision:before[0].revision,payloadJson:before[0].payloadJson!})).toThrow(/أعد تشغيل/)
    expect(()=>x.database.setMeta('unified_runtime_mode','active')).toThrow()
    runtime=await ShopsysDatabase.open(join(x.dir,'source.db'),{backupsDir:join(x.dir,'backups'),deviceId:'test'})
-   expect(runtime.schemaVersion()).toBe(6)
+   expect(runtime.schemaVersion()).toBe(7)
    // الحاجز 5 يمنع إصدار المجال الأقدم من الكتابة على الصفوف الإضافية.
    expect(()=>assertCompatibleSchema(runtime!.raw,[...MIGRATIONS,{id:4}])).toThrow(/غير معروف/)
    expect(runtime.raw.prepare("SELECT name FROM sqlite_master WHERE name='domain_daily_work_records'").get()).toBeDefined()
@@ -457,15 +457,32 @@ describe('تركيب اللقطات في ملف SQLite منفصل تجريبيا
    expect(JSON.parse(legacy.getSnapshot('shopsys-app').payloadJson!)).toEqual(app)
   }finally{runtime?.close();legacy?.close();x.close()}
  })
- it('يقبل وضع المجال السابق 5 ويرجع منه ويعيد التفعيل بالحصر 6',async()=>{
+ it('يحافظ على قابلية فتح الوضع السابق 6 ويمنع كتابة اتصال قديم بعد تغيّر المخطط',async()=>{
+  const x=await fixture();let old:ShopsysDatabase|undefined,reader:ShopsysDatabase|undefined
+  try{
+   await x.database.transitionUnifiedRuntime('active')
+   old=await ShopsysDatabase.open(join(x.dir,'source.db'))
+   old.raw.transaction(()=>{
+    old!.raw.exec('DROP TABLE domain_voucher_allocations; DROP TABLE domain_voucher_transfers; DROP TABLE domain_voucher_fx; DROP TABLE domain_vouchers; DROP TABLE domain_voucher_manifest')
+    old!.raw.prepare('DELETE FROM migrations WHERE id=7').run()
+    old!.raw.prepare("UPDATE meta SET value='6' WHERE key='schema_version'").run()
+   }).immediate()
+   expect(()=>old!.setMeta('late','write')).toThrow(/أعد تشغيل/)
+   old.close();old=undefined
+   reader=await ShopsysDatabase.open(join(x.dir,'source.db'))
+   expect(reader.schemaVersion()).toBe(6)
+   expect(reader.getSnapshotPair()).toHaveLength(2)
+  }finally{reader?.close();old?.close();x.close()}
+ })
+ it('يقبل وضع المجال السابق 5 ويرجع منه ويعيد التفعيل بالحصر والسندات 7',async()=>{
   const x=await fixture();let old:ShopsysDatabase|undefined,reopened:ShopsysDatabase|undefined
   try{
    await x.database.transitionUnifiedRuntime('active')
    old=await ShopsysDatabase.open(join(x.dir,'source.db'))
    // محاكاة قاعدة أُنشئت قبل إضافة جداول الحصر، دون تعديل لقطاتها.
    old.raw.transaction(()=>{
-    old!.raw.exec('DROP TABLE domain_project_survey_revision_lines; DROP TABLE domain_project_survey_revisions; DROP TABLE domain_project_survey_lines; DROP TABLE domain_project_surveys; DROP TABLE domain_project_survey_manifest')
-    old!.raw.prepare('DELETE FROM migrations WHERE id=6').run()
+    old!.raw.exec('DROP TABLE domain_voucher_allocations; DROP TABLE domain_voucher_transfers; DROP TABLE domain_voucher_fx; DROP TABLE domain_vouchers; DROP TABLE domain_voucher_manifest; DROP TABLE domain_project_survey_revision_lines; DROP TABLE domain_project_survey_revisions; DROP TABLE domain_project_survey_lines; DROP TABLE domain_project_surveys; DROP TABLE domain_project_survey_manifest')
+    old!.raw.prepare('DELETE FROM migrations WHERE id IN (6,7)').run()
     old!.raw.prepare("UPDATE meta SET value='5' WHERE key='schema_version'").run()
    }).immediate()
    expect(()=>old!.setMeta('late','write')).toThrow(/أعد تشغيل/)
@@ -475,7 +492,7 @@ describe('تركيب اللقطات في ملف SQLite منفصل تجريبيا
    reopened=await ShopsysDatabase.open(join(x.dir,'source.db'))
    await reopened.transitionUnifiedRuntime('active');reopened.close()
    reopened=await ShopsysDatabase.open(join(x.dir,'source.db'))
-   expect(reopened.schemaVersion()).toBe(6)
+   expect(reopened.schemaVersion()).toBe(7)
    expect(reopened.raw.prepare("SELECT name FROM sqlite_master WHERE name='domain_project_surveys'").get()).toBeDefined()
   }finally{reopened?.close();old?.close();x.close()}
  })
@@ -488,7 +505,7 @@ describe('تركيب اللقطات في ملف SQLite منفصل تجريبيا
    x.database.saveSnapshot({storeName:'shopsys-data',expectedRevision:old.revision,payloadJson:JSON.stringify(data)})
    await x.database.transitionUnifiedRuntime('active')
    active=await ShopsysDatabase.open(join(x.dir,'source.db'))
-   expect(active.schemaVersion()).toBe(6)
+   expect(active.schemaVersion()).toBe(7)
    expect(active.raw.prepare('SELECT wage_minor FROM domain_daily_work_records').get()).toEqual({wage_minor:15000})
    const before=active.getSnapshot('shopsys-data'),updated=JSON.parse(before.payloadJson!)
    updated.state.dailyWorkRecords[0].wageMinor=17500

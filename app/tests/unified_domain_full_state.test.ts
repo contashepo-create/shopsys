@@ -76,6 +76,18 @@ describe('تركيب تصميم اللقطتين كاملاً في ذاكرة SQ
    expect(()=>exportUnifiedDomainDraft(db)).toThrow(/اختلاف/)
   }finally{db.close()}
  })
+ it('يركب السند وتوزيعاته من الجداول عند توفر التصميم',()=>{
+  const db=memory(),raw=snapshots(),data=JSON.parse(raw['shopsys-data'])
+  data.state.vouchers=[{id:17,voucherNumber:'RV-17',kind:'receipt',date:'2026-01-01',treasury:'1101',counterAccountCode:'1104',amountMinor:100,description:'قبض',journalEntryId:9,allocations:[{docKey:'sale:7',docLabel:'فاتورة',appliedMinor:100}],fx:null}]
+  raw['shopsys-data']=JSON.stringify(data)
+  try{
+   db.exec(readFileSync(new URL('../desktop/sqlite/design/voucher-domain.sql',import.meta.url),'utf8'))
+   importUnifiedDomainDraft(db,raw)
+   expect(JSON.parse(JSON.stringify(exportUnifiedDomainDraft(db)['shopsys-data']))).toEqual(data)
+   db.exec('UPDATE domain_voucher_allocations SET applied_minor=99')
+   expect(()=>exportUnifiedDomainDraft(db)).toThrow(/اختلاف/)
+  }finally{db.close()}
+ })
  it('يرفض مخطط اليومية الجزئي قبل نشر نتيجة تركيب',()=>{
   const db=memory();try{
    db.exec('CREATE TABLE domain_daily_workers(id INTEGER PRIMARY KEY)')
