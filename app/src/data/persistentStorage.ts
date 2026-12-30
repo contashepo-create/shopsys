@@ -3,6 +3,7 @@ import { desktopBridge, type DesktopAuditEvent, type DesktopDatabaseBridge, type
 import { secureStorage } from './secureStorage.ts'
 import { assertQuantityChangeLinks } from '../core/projectExtractQuantity.ts'
 import { assertFinancialEntityProfiles, type FinancialEntityProfile } from '../core/financialEntities.ts'
+import { assertDailyWorkHistoryPreserved } from '../core/dailyWorkHistoryGuard.ts'
 import { assertContactHistoriesPreserved } from '../core/customerProfile.ts'
 import { assertLetterCountersPreserved } from '../core/letterCounterHistoryGuard.ts'
 import { assertMaterialIssueHistoryPreserved } from '../core/materialIssueHistoryGuard.ts'
@@ -205,6 +206,7 @@ export function mergeConcurrentSnapshots(base: string | null, local: string, rem
       if (previous) {
         const prior = wipedMerge.size ? withoutWipedBranchRows(previous, wipedMerge) : previous
         assertContactHistoriesPreserved(prior, state)
+        assertDailyWorkHistoryPreserved(prior, state)
         assertLetterCountersPreserved(prior, state)
         assertMaterialIssueHistoryPreserved(prior, state)
         assertProjectDocumentHistoryPreserved(prior, state)

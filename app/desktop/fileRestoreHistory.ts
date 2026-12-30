@@ -8,6 +8,7 @@ import { assertProjectDocumentHistoryPreserved } from '../src/core/projectDocume
 import { assertProjectFinancialHistoryPreserved } from '../src/core/projectFinancialHistoryGuard.ts'
 import { assertPayrollProjectHistoryPreserved } from '../src/core/payrollProjectHistoryGuard.ts'
 import { assertMaterialIssueHistoryPreserved } from '../src/core/materialIssueHistoryGuard.ts'
+import { assertDailyWorkHistoryPreserved } from '../src/core/dailyWorkHistoryGuard.ts'
 import { assertContactHistoriesPreserved } from '../src/core/customerProfile.ts'
 import { assertLetterCountersPreserved } from '../src/core/letterCounterHistoryGuard.ts'
 import { decryptSnapshot } from './snapshotKeyProbe.ts'
@@ -129,6 +130,7 @@ export function assertFileRestoreHistory(current: Database.Database, stagedPath:
       assertPayrollProjectHistoryPreserved(oldData, nextData)
       assertMaterialIssueHistoryPreserved(oldData, nextData)
       assertContactHistoriesPreserved(oldData, nextData)
+      assertDailyWorkHistoryPreserved(oldData, nextData)
       assertLetterCountersPreserved(oldData, nextData)
       assertSqlEvidence(current, incoming)
       assertRestoreRecordsPreserved(oldData, nextData)

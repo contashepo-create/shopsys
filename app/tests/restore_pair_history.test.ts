@@ -30,6 +30,19 @@ describe('فحص مستقل لتاريخ الاستعادة تحت حجز SQLite
       expect(x.db.getSnapshotPair().map(row => row.revision)).toEqual([2, 2])
     } finally { x.close() }
   })
+  it('يرفض حذف سجل أجور مصروف في استعادة اللقطتين ولا يكتب شيئاً', async () => {
+    const x = await fixture()
+    try {
+      const old=x.db.getSnapshot('shopsys-data')
+      const paid={id:1,workerId:2,projectId:null,date:'2026-01-01',days:1,wageMinor:50000,settled:true,settlementId:10}
+      x.db.saveSnapshot({storeName:'shopsys-data',expectedRevision:old.revision,payloadJson:wrap({journal:[],projects:[],customers:[{id:1}],auditLog:[],dailyWorkRecords:[paid]})})
+      const before=x.db.getSnapshotPair()
+      x.request.snapshots[1].expectedRevision=before[1].revision
+      x.request.snapshots[1].payloadJson=wrap({journal:[],projects:[],customers:[{id:1}],auditLog:[],dailyWorkRecords:[]})
+      expect(()=>commitHistoryCheckedRestorePair(x.db,x.request,key)).toThrow(/سجل الأجر/)
+      expect(x.db.getSnapshotPair()).toEqual(before)
+    } finally { x.close() }
+  })
   it('يرفض إسقاط سجل عميل دون كتابة أي لقطة', async () => {
     const x = await fixture()
     try {

@@ -10,6 +10,7 @@ import { useDataStore, useRawDataStore, DATA_VERSION } from '../../data/repo.ts'
 import { buildBackup, parseBackup, summarizeBackup, backupFileName, type BackupSummary } from '../../core/backup.ts'
 import { BACKUP_INTERVAL_CHOICES } from '../../core/security.ts'
 import { assertJournalSnapshotSafe } from '../../core/ledgerSnapshotGuard.ts'
+import { assertDailyWorkHistoryPreserved } from '../../core/dailyWorkHistoryGuard.ts'
 import { assertContactHistoriesPreserved } from '../../core/customerProfile.ts'
 import { assertLetterCountersPreserved } from '../../core/letterCounterHistoryGuard.ts'
 import { assertMaterialIssueHistoryPreserved } from '../../core/materialIssueHistoryGuard.ts'
@@ -266,6 +267,7 @@ export function BackupPage() {
       const restoredForGuards = wipedRestore.size ? withoutWipedBranchRows(restoredStore, wipedRestore) : restoredStore
       assertProjectDeletionSnapshotSafe(localForGuards, restoredStore)
       assertContactHistoriesPreserved(localForGuards, restoredForGuards)
+      assertDailyWorkHistoryPreserved(localForGuards, restoredForGuards)
       assertLetterCountersPreserved(localForGuards, restoredStore)
       assertMaterialIssueHistoryPreserved(localForGuards, restoredForGuards)
       assertProjectDocumentHistoryPreserved(localForGuards, restoredForGuards)
