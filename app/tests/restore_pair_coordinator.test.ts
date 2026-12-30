@@ -195,7 +195,7 @@ describe('المنسق المعزول للاستعادة والصلاحية وا
       await c.restore({ senderId:1, userId:null, pin, request })
       expect(c.mayRestart(1)).toBe(true)
       expect(live.getSnapshotPair().map(row=>row.revision)).toEqual(before.map(row=>row.revision+1))
-      expect(live.schemaVersion()).toBe(4)
+      expect(live.schemaVersion()).toBe(5)
     } finally { runtime?.close(); x.close() }
   })
 

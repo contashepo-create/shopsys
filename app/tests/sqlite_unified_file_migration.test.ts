@@ -434,7 +434,10 @@ describe('تركيب اللقطات في ملف SQLite منفصل تجريبيا
    expect(()=>x.database.saveSnapshot({storeName:'shopsys-app',expectedRevision:before[0].revision,payloadJson:before[0].payloadJson!})).toThrow(/أعد تشغيل/)
    expect(()=>x.database.setMeta('unified_runtime_mode','active')).toThrow()
    runtime=await ShopsysDatabase.open(join(x.dir,'source.db'),{backupsDir:join(x.dir,'backups'),deviceId:'test'})
-   expect(runtime.schemaVersion()).toBe(4)
+   expect(runtime.schemaVersion()).toBe(5)
+   // الحاجز 5 يمنع إصدار المجال الأقدم من الكتابة على الصفوف الإضافية.
+   expect(()=>assertCompatibleSchema(runtime!.raw,[...MIGRATIONS,{id:4}])).toThrow(/غير معروف/)
+   expect(runtime.raw.prepare("SELECT name FROM sqlite_master WHERE name='domain_daily_work_records'").get()).toBeDefined()
    expect(()=>assertCompatibleSchema(runtime!.raw, MIGRATIONS)).toThrow(/غير معروف/)
    expect(runtime.getSnapshotPair().map(row=>row.revision)).toEqual(before.map(row=>row.revision))
    const app=JSON.parse(before[0].payloadJson!),data=JSON.parse(before[1].payloadJson!)
@@ -447,11 +450,36 @@ describe('تركيب اللقطات في ملف SQLite منفصل تجريبيا
    legacy=await ShopsysDatabase.open(join(x.dir,'source.db'),{backupsDir:join(x.dir,'backups'),deviceId:'test'})
    expect(legacy.getMeta('unified_runtime_mode')).toBeNull()
    expect(legacy.schemaVersion()).toBe(3)
+   expect(legacy.raw.prepare("SELECT name FROM sqlite_master WHERE name='domain_daily_work_records'").get()).toBeUndefined()
    expect(()=>assertCompatibleSchema(legacy!.raw, MIGRATIONS)).not.toThrow()
    expect(legacy.getSnapshotPair().map(row=>row.revision)).toEqual(updated.map(row=>row.revision))
    expect(JSON.parse(legacy.getSnapshot('shopsys-data').payloadJson!)).toEqual(data)
    expect(JSON.parse(legacy.getSnapshot('shopsys-app').payloadJson!)).toEqual(app)
   }finally{runtime?.close();legacy?.close();x.close()}
+ })
+ it('يرحّل اليومية والبنود مع التفعيل ويحفظها بعد الرجوع وإعادة التفعيل',async()=>{
+  const x=await fixture();let active:ShopsysDatabase|undefined,legacy:ShopsysDatabase|undefined,reopened:ShopsysDatabase|undefined
+  try{
+   const old=x.database.getSnapshot('shopsys-data'),data=JSON.parse(old.payloadJson!)
+   data.state.dailyWorkers=[{id:1,nameAr:'عامل',phone:'',dailyWageMinor:20000,active:true}]
+   data.state.dailyWorkRecords=[{id:1,workerId:1,projectId:null,date:'2026-01-01',days:1,wageMinor:15000,settled:false,settlementId:null}]
+   x.database.saveSnapshot({storeName:'shopsys-data',expectedRevision:old.revision,payloadJson:JSON.stringify(data)})
+   await x.database.transitionUnifiedRuntime('active')
+   active=await ShopsysDatabase.open(join(x.dir,'source.db'))
+   expect(active.schemaVersion()).toBe(5)
+   expect(active.raw.prepare('SELECT wage_minor FROM domain_daily_work_records').get()).toEqual({wage_minor:15000})
+   const before=active.getSnapshot('shopsys-data'),updated=JSON.parse(before.payloadJson!)
+   updated.state.dailyWorkRecords[0].wageMinor=17500
+   active.saveSnapshot({storeName:'shopsys-data',expectedRevision:before.revision,payloadJson:JSON.stringify(updated)})
+   expect(active.raw.prepare('SELECT wage_minor FROM domain_daily_work_records').get()).toEqual({wage_minor:17500})
+   await active.transitionUnifiedRuntime('legacy');active.close();active=undefined
+   legacy=await ShopsysDatabase.open(join(x.dir,'source.db'))
+   expect(legacy.raw.prepare("SELECT name FROM sqlite_master WHERE name='domain_daily_work_records'").get()).toBeUndefined()
+   expect(JSON.parse(legacy.getSnapshot('shopsys-data').payloadJson!).state.dailyWorkRecords[0].wageMinor).toBe(17500)
+   await legacy.transitionUnifiedRuntime('active');legacy.close();legacy=undefined
+   reopened=await ShopsysDatabase.open(join(x.dir,'source.db'))
+   expect(reopened.raw.prepare('SELECT wage_minor FROM domain_daily_work_records').get()).toEqual({wage_minor:17500})
+  }finally{reopened?.close();legacy?.close();active?.close();x.close()}
  })
  it('يعيد التفعيل بعد كتابات الوضع السابق مع إبقاء التاريخ ورفض اتصال قديم',async()=>{
   const x=await fixture();let runtime:ShopsysDatabase|undefined,legacy:ShopsysDatabase|undefined,reopened:ShopsysDatabase|undefined

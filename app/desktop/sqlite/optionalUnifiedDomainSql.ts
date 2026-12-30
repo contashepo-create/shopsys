@@ -20,3 +20,12 @@ export function createOptionalUnifiedDomainSql(db:Database.Database):void{
  if(optionalUnifiedDomainSql(db).length)throw new Error('مخطط المجال الاختياري موجود مسبقاً')
  for(const {sql} of definitions)db.exec(sql)
 }
+
+/** لا يُزال إلا بعد التحقق الكامل وحفظ الشجرة؛ الترتيب يحترم المراجع. */
+export function dropOptionalUnifiedDomainSql(db:Database.Database):void{
+ if(!db.inTransaction||db.readonly||db.name===':memory:')throw new Error('إزالة المجال الاختياري تتطلب معاملة ملف محجوزة')
+ const present=optionalUnifiedDomainSql(db)
+ if(present.length===0)return
+ if(present.length!==definitions.length)throw new Error('مجموعات المجال الاختياري غير مكتملة')
+ db.exec('DROP TABLE domain_daily_work_payments; DROP TABLE domain_daily_work_records; DROP TABLE domain_daily_workers; DROP TABLE domain_daily_work_manifest; DROP TABLE domain_boq_quantity_changes; DROP TABLE domain_boq_items; DROP TABLE domain_boq_manifest;')
+}

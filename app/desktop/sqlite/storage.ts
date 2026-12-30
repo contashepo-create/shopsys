@@ -25,6 +25,8 @@ import { projectJournalEntryLines, assertJournalLineProjectionCurrent } from './
 import { materializeUnifiedDomain, upgradeLegacyProjectCostProjection } from './unifiedDomainMigration.ts'
 import { readVerifiedUnifiedSnapshots, readVerifiedUnifiedState, readArchivedUnifiedState, type VerifiedDomainSnapshot } from './unifiedDomainReader.ts'
 import { refreshUnifiedDomain } from './unifiedDomainRefresh.ts'
+import { optionalUnifiedDomainSql,createOptionalUnifiedDomainSql,dropOptionalUnifiedDomainSql } from './optionalUnifiedDomainSql.ts'
+import { populateOptionalUnifiedDomain } from './optionalUnifiedDomainUpgrade.ts'
 import { decryptSnapshot } from '../snapshotKeyProbe.ts'
 import { assertRestorePairHistory } from './restorePairHistory.ts'
 import { assertRestoreEvidence, readRestoreEvidence, type RestoreEvidenceBefore } from './restorePairEvidence.ts'
@@ -95,7 +97,8 @@ export interface OutboxEventDto {
 
 // الإصدار 4 حاجز توافق اختياري خاص بالتشغيل الموحّد، لا يُطبّق على القاعدة القديمة تلقائياً.
 const UNIFIED_GUARD_VERSION = 4
-const COMPATIBLE_MIGRATIONS = [...MIGRATIONS, { id: UNIFIED_GUARD_VERSION }]
+const OPTIONAL_DOMAIN_GUARD_VERSION = 5
+const COMPATIBLE_MIGRATIONS = [...MIGRATIONS, { id: UNIFIED_GUARD_VERSION }, { id: OPTIONAL_DOMAIN_GUARD_VERSION }]
 const COLLECTION_PREFIX = 'c_'
 const nowIso = () => new Date().toISOString()
 
@@ -153,6 +156,7 @@ export class ShopsysDatabase {
   private readonly unifiedRuntime: { key?: Buffer } | undefined
   private lifecycleSealed = false
   private readonly openedLifecycleMode: string | null
+  private readonly openedSchemaVersion: string | null
 
   private assertLifecycleWritable(): void {
     if (this.isLifecycleSealed()) throw new Error('تغيّر وضع القاعدة — أغلق الاتصال وأعد تشغيل البرنامج قبل الكتابة')
@@ -161,6 +165,7 @@ export class ShopsysDatabase {
   private constructor(db: Database.Database, deviceId: string, branchCode: string, backupsDir: string, unifiedRuntime?: { key?: Buffer }) {
     this.db = db
     this.openedLifecycleMode = readMeta(db, 'unified_runtime_mode')
+    this.openedSchemaVersion = readMeta(db, 'schema_version')
     this.unifiedRuntime = unifiedRuntime
     this.deviceId = deviceId
     this.branchCode = branchCode
@@ -241,6 +246,8 @@ export class ShopsysDatabase {
         if (marker !== null && marker !== 'active') throw new Error('حالة تشغيل نقطة الرجوع غير معروفة')
         // نُعطّل الاختيار في النسخة المستقلة فقط، دون تغيير اللقطات أو الأدلة.
         if (marker === 'active') {
+          dropOptionalUnifiedDomainSql(copy)
+          copy.prepare('DELETE FROM migrations WHERE id=?').run(OPTIONAL_DOMAIN_GUARD_VERSION)
           const removed = copy.prepare('DELETE FROM migrations WHERE id=?').run(UNIFIED_GUARD_VERSION)
           if (removed.changes !== 1) throw new Error('حاجز توافق نقطة الرجوع مفقود')
           copy.prepare("DELETE FROM meta WHERE key='unified_runtime_mode'").run()
@@ -255,7 +262,7 @@ export class ShopsysDatabase {
   /** تحضير تفعيل/إيقاف دائم في معاملة؛ يجب إغلاق هذا الاتصال فور النجاح. */
   isLifecycleSealed(): boolean {
     if (this.lifecycleSealed) return true
-    try { return readMeta(this.db, 'unified_runtime_mode') !== this.openedLifecycleMode }
+    try { return readMeta(this.db, 'unified_runtime_mode') !== this.openedLifecycleMode || readMeta(this.db, 'schema_version') !== this.openedSchemaVersion }
     catch { return true }
   }
 
@@ -303,17 +310,23 @@ export class ShopsysDatabase {
             refreshUnifiedDomain(this.db, archived.roots, key)
           }
         }
+        const verified = readVerifiedUnifiedState(this.db,key)
+        createOptionalUnifiedDomainSql(this.db)
+        populateOptionalUnifiedDomain(this.db,verified.roots)
         this.getVerifiedUnifiedSnapshotPair(key)
         this.db.prepare("DELETE FROM meta WHERE key IN ('unified_rollback_roots_digest','unified_rollback_sql_evidence')").run()
         this.db.prepare("INSERT INTO meta(key,value) VALUES('unified_runtime_mode','active')").run()
         this.db.prepare('INSERT INTO migrations(id,name,at) VALUES(?,?,?)').run(UNIFIED_GUARD_VERSION, 'حاجز توافق التشغيل الموحّد', nowIso())
-        this.db.prepare("INSERT INTO meta(key,value) VALUES('schema_version',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(String(UNIFIED_GUARD_VERSION))
+        this.db.prepare('INSERT INTO migrations(id,name,at) VALUES(?,?,?)').run(OPTIONAL_DOMAIN_GUARD_VERSION, 'حاجز مجالات اليومية والكميات', nowIso())
+        this.db.prepare("INSERT INTO meta(key,value) VALUES('schema_version',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(String(OPTIONAL_DOMAIN_GUARD_VERSION))
       } else {
         const archived = readVerifiedUnifiedState(this.db, key)
         const evidenceJson = JSON.stringify(readRestoreEvidence(this.db))
         const digest = createHash('sha256').update(JSON.stringify([archived.roots, evidenceJson])).digest('hex')
         this.db.prepare("INSERT INTO meta(key,value) VALUES('unified_rollback_sql_evidence',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(evidenceJson)
         this.db.prepare("INSERT INTO meta(key,value) VALUES('unified_rollback_roots_digest',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(digest)
+        dropOptionalUnifiedDomainSql(this.db)
+        this.db.prepare('DELETE FROM migrations WHERE id=?').run(OPTIONAL_DOMAIN_GUARD_VERSION)
         if (this.db.prepare('DELETE FROM migrations WHERE id=?').run(UNIFIED_GUARD_VERSION).changes !== 1) throw new Error('حاجز توافق وضع المجال مفقود')
         this.db.prepare("DELETE FROM meta WHERE key='unified_runtime_mode'").run()
         this.db.prepare("INSERT INTO meta(key,value) VALUES('schema_version',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(String(SCHEMA_VERSION))
@@ -399,7 +412,7 @@ export class ShopsysDatabase {
 
   /* ── meta ── */
   setMeta(key: string, value: string): void {
-    if (key === 'unified_runtime_mode' || key === 'unified_rollback_roots_digest' || key === 'unified_rollback_sql_evidence') throw new Error('تغيير وضع المجال وأدلة الرجوع يتطلب مسار الصيانة المحجوز')
+    if (key === 'schema_version' || key === 'unified_runtime_mode' || key === 'unified_rollback_roots_digest' || key === 'unified_rollback_sql_evidence') throw new Error('تغيير وضع المجال وأدلة الرجوع يتطلب مسار الصيانة المحجوز')
     // امسك حجز الكاتب قبل فحص الوضع، حتى لا يُفعَّل المجال من اتصال آخر
     // بين الفحص وكتابة المؤشر. عند الاستدعاء من معاملة الحفظ هذا savepoint.
     this.db.transaction(() => {
@@ -893,8 +906,10 @@ export function assertCompatibleSchema(db: Database.Database, migrations: readon
   if (migrations === COMPATIBLE_MIGRATIONS && hasMeta) {
     const marker = readMeta(db, 'unified_runtime_mode')
     const guard = hasMigrations ? db.prepare('SELECT name FROM migrations WHERE id=?').get(UNIFIED_GUARD_VERSION) as { name: string } | undefined : undefined
+    const optionalGuard = hasMigrations ? db.prepare('SELECT name FROM migrations WHERE id=?').get(OPTIONAL_DOMAIN_GUARD_VERSION) as { name: string } | undefined : undefined
+    const optionalCount=optionalUnifiedDomainSql(db).length
     if (marker !== null && marker !== 'active') throw new Error('وضع المجال غير معروف — لم تُعدّل البيانات')
-    if ((marker === 'active') !== !!guard || (guard && (guard.name !== 'حاجز توافق التشغيل الموحّد' || readMeta(db, 'schema_version') !== String(UNIFIED_GUARD_VERSION) || !tableExists('domain_migration_info')))) throw new Error('حاجز توافق مخطط قاعدة البيانات غير معروف — لم تُعدّل البيانات')
+    if ((marker === 'active') !== !!guard || (guard && (guard.name !== 'حاجز توافق التشغيل الموحّد' || readMeta(db, 'schema_version') !== String(optionalGuard ? OPTIONAL_DOMAIN_GUARD_VERSION : UNIFIED_GUARD_VERSION) || !tableExists('domain_migration_info'))) || (optionalGuard ? optionalGuard.name !== 'حاجز مجالات اليومية والكميات' || !guard || optionalCount !== 2 : optionalCount !== 0)) throw new Error('حاجز توافق مخطط قاعدة البيانات غير معروف — لم تُعدّل البيانات')
   }
   if (hasMeta) {
     const version = readMeta(db, 'schema_version')
