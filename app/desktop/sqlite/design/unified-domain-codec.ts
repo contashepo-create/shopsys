@@ -24,9 +24,42 @@ function plain(value:unknown):unknown{
  return value
 }
 function same(a:unknown,b:unknown):boolean{return isDeepStrictEqual(plain(a),plain(b))}
+const coreCollections=['branches','customers','warehouses','suppliers','items','projects','sales','purchases'] as const
 const inventory=['stockMoves','batches','serials','variantStocks'] as const
 const finance=['projectExtracts','projectCosts','retentionReleases','clientAdvances','clientAdvanceRefunds'] as const
 function subset(source:Row,keys:readonly string[]):Row{return Object.fromEntries(keys.map(key=>[key,source[key]]))}
+/** يحفظ ترتيب مفاتيح اللقطة القديمة عند إعادة تسلسل جذور المجال المختومة. */
+function inTreeOrder(template:unknown,relational:unknown):unknown{
+ if(Array.isArray(template)&&Array.isArray(relational))return template.map((child,index)=>inTreeOrder(child,relational[index]))
+ if(object(template)&&object(relational)){
+  const result:Row=Object.create(null) as Row
+  for(const key of Object.keys(template))Object.defineProperty(result,key,{value:inTreeOrder(template[key],relational[key]),enumerable:true,writable:true,configurable:true})
+  return result
+ }
+ return relational
+}
+type Accounting = {journal:Row[];fiscalYears:Row[]}
+type Collections = {core:Record<string,Row[]>;accounting:Accounting;inventory:Record<string,Row[]>;finance:Record<string,Row[]>}
+/** تركيب الجذر من صفوف المجالات المتحققة، مع إبقاء الحقول غير المنقولة من الشجرة. */
+export function composeVerifiedRelationalState(tree:Record<Store,unknown>,collections:Collections):Record<Store,unknown>{
+ const data=state(tree['shopsys-data']),app=state(tree['shopsys-app'])
+ const apply=(keys:readonly string[],source:Record<string,Row[]>,target:Row,label:string)=>{
+  const actual=Object.keys(source)
+  if(actual.length!==keys.length||keys.some(key=>!Object.hasOwn(source,key))||actual.some(key=>!keys.includes(key)))throw new Error(`دليل مجموعات ${label} غير مكتمل`)
+  for(const key of keys)if(!same(source[key],target[key]))throw new Error(`اختلاف تصميم مجموعة ${key}`)
+ }
+ apply(coreCollections,collections.core,data,'النواة')
+ apply(inventory,collections.inventory,data,'المخزون')
+ apply(finance,collections.finance,data,'مالية المشاريع')
+ if(!same(collections.accounting.journal,data.journal)||!same(collections.accounting.fiscalYears,app.fiscalYears))throw new Error('اختلاف تصميم المحاسبة')
+ // التحقق الكامل يسبق أي تغيير حتى لا تُعاد حالة جزئية عند الفشل.
+ for(const key of coreCollections)data[key]=inTreeOrder(data[key],collections.core[key])
+ for(const key of inventory)data[key]=inTreeOrder(data[key],collections.inventory[key])
+ for(const key of finance)data[key]=inTreeOrder(data[key],collections.finance[key])
+ data.journal=inTreeOrder(data.journal,collections.accounting.journal)
+ app.fiscalYears=inTreeOrder(app.fiscalYears,collections.accounting.fiscalYears)
+ return tree
+}
 /** تفشل المجموعة كلها إذا تعذر تمثيل إحداها أو تعارضت مع الشجرة المحفوظة. */
 export function importUnifiedDomainDraft(db:Database.Database,raw:Record<Store,string>):void{
  isolated(db)
@@ -54,12 +87,9 @@ export function exportUnifiedDomainDraft(db:Database.Database):Record<Store,unkn
   verifyBusinessAccessDraft(db)
   verifyJournalLineBranchHistoryDraft(db)
   verifyUnifiedMigrationEvidence(db,data,app)
-  const core=exportCoreDomainDraft(db)
-  for(const [key,value] of Object.entries(core))if(!same(value,data[key]))throw new Error(`اختلاف تصميم مجموعة ${key}`)
-  const accounting=exportAccountingDomainDraft(db)
-  if(!same(accounting.journal,data.journal)||!same(accounting.fiscalYears,app.fiscalYears))throw new Error('اختلاف تصميم المحاسبة')
-  if(!same(exportInventoryDomainDraft(db),subset(data,inventory)))throw new Error('اختلاف تصميم المخزون')
-  if(!same(exportProjectFinanceDraft(db),subset(data,finance)))throw new Error('اختلاف تصميم مالية المشاريع')
-  return tree
+  return composeVerifiedRelationalState(tree,{
+   core:exportCoreDomainDraft(db),accounting:exportAccountingDomainDraft(db),
+   inventory:exportInventoryDomainDraft(db),finance:exportProjectFinanceDraft(db),
+  })
  })()
 }

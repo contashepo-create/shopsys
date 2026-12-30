@@ -1,0 +1,37 @@
+// @vitest-environment node
+import { describe, expect, it } from 'vitest'
+import { composeVerifiedRelationalState } from '../desktop/sqlite/design/unified-domain-codec.ts'
+
+function fixture() {
+ const core=Object.fromEntries(['branches','customers','warehouses','suppliers','items','projects','sales','purchases'].map(key=>[key,[] as Record<string,unknown>[]]))
+ const inventory=Object.fromEntries(['stockMoves','batches','serials','variantStocks'].map(key=>[key,[] as Record<string,unknown>[]]))
+ const finance=Object.fromEntries(['projectExtracts','projectCosts','retentionReleases','clientAdvances','clientAdvanceRefunds'].map(key=>[key,[] as Record<string,unknown>[]]))
+ core.projects=[{id:1,nameAr:'مشروع',extra:{second:2,first:1}}]
+ const accounting={journal:[{id:9,lines:[{credit:0,debit:100}]}],fiscalYears:[{id:2,nameAr:'سنة'}]}
+ const data={...core,...inventory,...finance,journal:accounting.journal,other:{legacy:'يبقى'}}
+ const app={fiscalYears:accounting.fiscalYears,other:'يبقى'}
+ // نسخة مستقلة تماثل ترتيب الشجرة القديم، حتى لا يتسبب الترتيب في تغيير ختم الرجوع.
+ const tree={'shopsys-data':{state:JSON.parse(JSON.stringify(data))},'shopsys-app':{state:JSON.parse(JSON.stringify(app))}}
+ const relational=JSON.parse(JSON.stringify({core,inventory,finance,accounting})) as {core:typeof core;inventory:typeof inventory;finance:typeof finance;accounting:typeof accounting}
+ return {tree,relational}
+}
+describe('تركيب اللقطة من صفوف المجالات المتحققة',()=>{
+ it('يحفظ ترتيب وحقول اللقطة ويستخدم بيانات المجال بعد تحقق تام',()=>{
+  const {tree,relational}=fixture(),before=JSON.stringify(tree)
+  // يحاكي اختلاف ترتيب أعمدة SQL عن ترتيب المفاتيح القديمة مع تطابق القيم.
+  relational.core.projects=[{extra:{first:1,second:2},nameAr:'مشروع',id:1}]
+  const result=composeVerifiedRelationalState(tree,relational)
+  expect(JSON.stringify(result)).toBe(before)
+  expect(result['shopsys-data']).toEqual(tree['shopsys-data'])
+ })
+ it('يرفض مجموعة ناقصة أو مختلفة قبل تعديل الشجرة',()=>{
+  const {tree,relational}=fixture(),before=JSON.stringify(tree)
+  delete relational.core.items
+  expect(()=>composeVerifiedRelationalState(tree,relational)).toThrow(/غير مكتمل/)
+  expect(JSON.stringify(tree)).toBe(before)
+  const other=fixture(),old=JSON.stringify(other.tree)
+  other.relational.finance.projectCosts=[{id:7}]
+  expect(()=>composeVerifiedRelationalState(other.tree,other.relational)).toThrow(/اختلاف/)
+  expect(JSON.stringify(other.tree)).toBe(old)
+ })
+})
