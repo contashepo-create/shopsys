@@ -26,6 +26,17 @@ export function createOptionalUnifiedDomainSql(db:Database.Database):void{
  for(const {sql} of definitions)db.exec(sql)
 }
 
+/** يضيف المجموعات التالية فقط، ويعيد أسماء الجداول السابقة لتجنب مساسها. */
+export function createMissingOptionalUnifiedDomainSql(db:Database.Database):ReadonlySet<string>{
+ if(!db.inTransaction||db.readonly||db.name===':memory:')throw new Error('ترقية المجال الاختياري تتطلب معاملة ملف محجوزة')
+ const count=optionalUnifiedDomainSql(db).length
+ if(count>=definitions.length)throw new Error('مخطط المجال الاختياري حديث بالفعل')
+ const existing=new Set<string>()
+ for(const definition of definitions.slice(0,count))for(const table of definition.tables)existing.add(table)
+ for(const definition of definitions.slice(count))db.exec(definition.sql)
+ return existing
+}
+
 /** لا يُزال إلا بعد التحقق الكامل وحفظ الشجرة؛ الترتيب يحترم المراجع. */
 export function dropOptionalUnifiedDomainSql(db:Database.Database):void{
  if(!db.inTransaction||db.readonly||db.name===':memory:')throw new Error('إزالة المجال الاختياري تتطلب معاملة ملف محجوزة')

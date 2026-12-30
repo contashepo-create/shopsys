@@ -69,3 +69,17 @@ it('يحرر الحاجز عند رفض مؤكد ويبقيه مختوماً ع�
   expect(barrier.restoreLocalWritesAreSealed()).toBe(true)
   expect((screen.getByRole('button', { name: 'تفعيل التشغيل الموحّد' }) as HTMLButtonElement).disabled).toBe(true)
 })
+
+it('يعرض ترقية صريحة للمخطط القديم عبر حاجز الصيانة نفسه', async () => {
+  const transition=vi.fn(async (_input:{userId:number|null;pin:string;mode:'active'|'legacy'})=>({ok:false as const,error:'فشل النسخ'}))
+  prepare(transition)
+  vi.mocked(desktop.desktopBridge).mockReturnValue({ database: { unifiedRuntimeStatus: async () => 'active', schemaVersion: async () => 6, checkRestoreReady: async () => true, transitionUnifiedRuntime: transition } } as never)
+  const view=render(<UnifiedDatabaseCard />)
+  await screen.findByRole('button',{name:'ترقية مخطط التشغيل الموحّد'})
+  fireEvent.change(view.container.querySelector('input[type="password"]')!,{target:{value:'123456'}})
+  fireEvent.change(view.container.querySelector('input:not([type="password"])')!,{target:{value:'ترقية'}})
+  fireEvent.click(screen.getByRole('button',{name:'ترقية مخطط التشغيل الموحّد'}))
+  await waitFor(()=>expect(transition).toHaveBeenCalledTimes(1))
+  expect(transition.mock.calls[0][0].mode).toBe('active')
+  expect((await screen.findByRole('alert')).textContent).toContain('فشل النسخ')
+})

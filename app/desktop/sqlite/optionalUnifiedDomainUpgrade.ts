@@ -8,7 +8,7 @@ import { optionalUnifiedDomainSql } from './optionalUnifiedDomainSql.ts'
 type Store='shopsys-app'|'shopsys-data'
 const quote=(value:string)=>`"${value.replace(/"/g,'""')}"`
 /** المخطط الإضافي يجب أن يكون قد أُنشئ داخل المعاملة نفسها قبل الاستدعاء. */
-export function populateOptionalUnifiedDomain(db:Database.Database,roots:Record<Store,string>):void{
+export function populateOptionalUnifiedDomain(db:Database.Database,roots:Record<Store,string>,preserve:ReadonlySet<string>=new Set()):void{
  if(!db.inTransaction||db.readonly||db.name===':memory:'||db.pragma('foreign_keys',{simple:true})!==1)throw new Error('إعداد المجال الاختياري يتطلب حجز قاعدة ملف')
  const optional=optionalUnifiedDomainSql(db)
  if(!optional.length)throw new Error('لا يوجد مخطط مجال اختياري')
@@ -30,6 +30,7 @@ export function populateOptionalUnifiedDomain(db:Database.Database,roots:Record<
    const actual=db.pragma(`table_info(${quote(table)})`) as {name:string;type:string;notnull:number;pk:number}[]
    const shape=(rows:typeof expected)=>rows.map(({name,type,notnull,pk})=>({name,type,notnull,pk}))
    if(!expected.length||!isDeepStrictEqual(shape(expected),shape(actual)))throw new Error(`مخطط جدول المجال غير مطابق: ${table}`)
+   if(preserve.has(table))continue
    const columns=expected.map(col=>quote(col.name)).join(','),query=`SELECT ${columns} FROM ${quote(table)} ORDER BY rowid`
    if((db.prepare(`SELECT COUNT(*) n FROM ${quote(table)}`).get() as {n:number}).n!==0)throw new Error(`هدف المجال الاختياري ليس فارغاً: ${table}`)
    const rows=memory.prepare(query).safeIntegers(true).raw().all() as unknown[][]

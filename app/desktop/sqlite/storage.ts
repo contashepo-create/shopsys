@@ -25,7 +25,7 @@ import { projectJournalEntryLines, assertJournalLineProjectionCurrent } from './
 import { materializeUnifiedDomain, upgradeLegacyProjectCostProjection } from './unifiedDomainMigration.ts'
 import { readVerifiedUnifiedSnapshots, readVerifiedUnifiedState, readArchivedUnifiedState, type VerifiedDomainSnapshot } from './unifiedDomainReader.ts'
 import { refreshUnifiedDomain } from './unifiedDomainRefresh.ts'
-import { optionalUnifiedDomainSql,createOptionalUnifiedDomainSql,dropOptionalUnifiedDomainSql } from './optionalUnifiedDomainSql.ts'
+import { optionalUnifiedDomainSql,createOptionalUnifiedDomainSql,createMissingOptionalUnifiedDomainSql,dropOptionalUnifiedDomainSql } from './optionalUnifiedDomainSql.ts'
 import { populateOptionalUnifiedDomain } from './optionalUnifiedDomainUpgrade.ts'
 import { decryptSnapshot } from '../snapshotKeyProbe.ts'
 import { assertRestorePairHistory } from './restorePairHistory.ts'
@@ -279,6 +279,22 @@ export class ShopsysDatabase {
       assertReady?.()
       const current = readMeta(this.db, 'unified_runtime_mode')
       if (current !== null && current !== 'active') throw new Error('حالة تشغيل المجال غير معروفة')
+      if (mode === 'active' && current === 'active') {
+        // ترقية صريحة من مخطط موحّد سابق دون الرجوع للوضع القديم. النوافذ
+        // صُرّفت والنسخة طوبقت قبل الحجز؛ يبقى تاريخ المجال السابق بلا حذف.
+        const version=Number(readMeta(this.db,'schema_version'))
+        if(!Number.isSafeInteger(version)||version<UNIFIED_GUARD_VERSION||version>=VOUCHER_DOMAIN_GUARD_VERSION)throw new Error('وضع تشغيل المجال المطلوب مفعّل بالفعل')
+        const verified=readVerifiedUnifiedState(this.db,key)
+        const existing=createMissingOptionalUnifiedDomainSql(this.db)
+        populateOptionalUnifiedDomain(this.db,verified.roots,existing)
+        this.getVerifiedUnifiedSnapshotPair(key)
+        for(const [id,name] of [[OPTIONAL_DOMAIN_GUARD_VERSION,'حاجز مجالات اليومية والكميات'],[SURVEY_DOMAIN_GUARD_VERSION,'حاجز مجال الحصر'],[VOUCHER_DOMAIN_GUARD_VERSION,'حاجز مجال السندات']] as const){
+          if(id>version)this.db.prepare('INSERT INTO migrations(id,name,at) VALUES(?,?,?)').run(id,name,nowIso())
+        }
+        this.db.prepare("UPDATE meta SET value=? WHERE key='schema_version'").run(String(VOUCHER_DOMAIN_GUARD_VERSION))
+        if(this.db.pragma('integrity_check',{simple:true})!=='ok')throw new Error('فشل فحص سلامة القاعدة — أُلغيت ترقية المجال')
+        return
+      }
       if ((mode === 'active') === (current === 'active')) throw new Error('وضع تشغيل المجال المطلوب مفعّل بالفعل')
       if (mode === 'active') {
         const exists = this.db.prepare("SELECT 1 FROM sqlite_master WHERE name GLOB 'domain_*' LIMIT 1").get()

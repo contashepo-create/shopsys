@@ -471,7 +471,15 @@ describe('تركيب اللقطات في ملف SQLite منفصل تجريبيا
    old.close();old=undefined
    reader=await ShopsysDatabase.open(join(x.dir,'source.db'))
    expect(reader.schemaVersion()).toBe(6)
-   expect(reader.getSnapshotPair()).toHaveLength(2)
+   const before=reader.getSnapshotPair()
+   old=await ShopsysDatabase.open(join(x.dir,'source.db'))
+   await reader.transitionUnifiedRuntime('active')
+   expect(()=>old!.setMeta('late','write')).toThrow(/أعد تشغيل/)
+   old.close();old=undefined;reader.close();reader=undefined
+   reader=await ShopsysDatabase.open(join(x.dir,'source.db'))
+   expect(reader.schemaVersion()).toBe(7)
+   expect(reader.getSnapshotPair()).toEqual(before)
+   expect(reader.raw.prepare("SELECT name FROM sqlite_master WHERE name='domain_vouchers'").get()).toBeDefined()
   }finally{reader?.close();old?.close();x.close()}
  })
  it('يقبل وضع المجال السابق 5 ويرجع منه ويعيد التفعيل بالحصر والسندات 7',async()=>{
