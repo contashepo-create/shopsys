@@ -1628,7 +1628,7 @@ function wireIpc(): void {
     return db().getMeta('unified_runtime_mode') === 'active' ? 'active' as const : 'legacy' as const
   })
   ipcMain.handle('database:transitionUnifiedRuntime', createUnifiedTransitionHandler({
-    requireAuthorized: requireAuthorizedWebContents, isAuthorized: isAuthorizedWebContents, trusted: trustedAppSender,
+    requireAuthorized: requireAuthorizedWebContents, isAuthorized: isAuthorizedWebContents, trusted: sender => trustedAppSender(sender),
     mainWindow: () => mainWindow, database: db,
     phase: () => unifiedMigrationPhase, setPhase: phase => { unifiedMigrationPhase = phase },
     coordinatorBlocked: () => !!restoreCoordinator?.blocksWrites(), coordinatorFor,
