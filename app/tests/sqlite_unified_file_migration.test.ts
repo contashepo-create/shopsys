@@ -222,6 +222,33 @@ describe('تركيب اللقطات في ملف SQLite منفصل تجريبيا
    expect(reader.prepare("SELECT revision FROM snapshots WHERE store_name='shopsys-data'").get()).toEqual({revision:before.revision+1})
   }finally{reader?.close();x.close()}
  })
+ it('يحدّث صف العامل مباشرة مع بقاء المفاتيح، ويعيد ترتيب الصفوف والتراجع ذرياً',async()=>{
+  const x=await fixture();let runtime:ShopsysDatabase|undefined
+  try{
+   await x.database.transitionUnifiedRuntime('active');runtime=await ShopsysDatabase.open(join(x.dir,'source.db'))
+   let before=runtime.getSnapshot('shopsys-data'),payload=JSON.parse(before.payloadJson!)
+   payload.state.dailyWorkers=[{id:1,nameAr:'أول',phone:'',dailyWageMinor:15000,active:true},{id:2,nameAr:'ثان',phone:'',dailyWageMinor:20000,active:true}]
+   runtime.saveSnapshot({storeName:'shopsys-data',expectedRevision:before.revision,payloadJson:JSON.stringify(payload)})
+   runtime.raw.exec(`CREATE TEMP TABLE row_events(event TEXT NOT NULL);
+    CREATE TEMP TRIGGER worker_updated AFTER UPDATE ON main.domain_daily_workers BEGIN INSERT INTO row_events VALUES('update'); END;
+    CREATE TEMP TRIGGER worker_deleted AFTER DELETE ON main.domain_daily_workers BEGIN INSERT INTO row_events VALUES('delete'); END;
+    CREATE TEMP TRIGGER worker_inserted AFTER INSERT ON main.domain_daily_workers BEGIN INSERT INTO row_events VALUES('insert'); END;`)
+   before=runtime.getSnapshot('shopsys-data');payload=JSON.parse(before.payloadJson!);payload.state.dailyWorkers[0].dailyWageMinor=18000
+   runtime.saveSnapshot({storeName:'shopsys-data',expectedRevision:before.revision,payloadJson:JSON.stringify(payload)})
+   expect(runtime.raw.prepare('SELECT event FROM row_events').all()).toEqual([{event:'update'}])
+   expect(runtime.raw.prepare('SELECT daily_wage_minor FROM domain_daily_workers WHERE id=1').get()).toEqual({daily_wage_minor:18000})
+   runtime.raw.exec('DELETE FROM row_events')
+   before=runtime.getSnapshot('shopsys-data');payload=JSON.parse(before.payloadJson!);payload.state.dailyWorkers.reverse()
+   runtime.saveSnapshot({storeName:'shopsys-data',expectedRevision:before.revision,payloadJson:JSON.stringify(payload)})
+   expect(runtime.raw.prepare('SELECT id FROM domain_daily_workers ORDER BY position').all()).toEqual([{id:2},{id:1}])
+   expect(runtime.raw.prepare('SELECT event FROM row_events ORDER BY event').all()).toEqual([{event:'delete'},{event:'delete'},{event:'insert'},{event:'insert'}])
+   before=runtime.getSnapshot('shopsys-data');payload=JSON.parse(before.payloadJson!);payload.state.dailyWorkers[0].dailyWageMinor=21000
+   runtime.raw.exec("CREATE TEMP TRIGGER fail_worker_update BEFORE UPDATE ON main.domain_daily_workers BEGIN SELECT RAISE(ABORT,'worker update rejected'); END")
+   expect(()=>runtime!.saveSnapshot({storeName:'shopsys-data',expectedRevision:before.revision,payloadJson:JSON.stringify(payload)})).toThrow(/worker update rejected/)
+   expect(runtime.getSnapshot('shopsys-data')).toEqual(before)
+   expect(runtime.raw.prepare('SELECT daily_wage_minor FROM domain_daily_workers WHERE id=2').get()).toEqual({daily_wage_minor:20000})
+  }finally{runtime?.close();x.close()}
+ })
  it('يرجع الصف العلائقي واللقطة معاً إذا فشل نشر اللقطة بعده',async()=>{
   const x=await fixture();try{
    await x.database.migrateUnifiedSnapshots()

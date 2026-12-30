@@ -1,4 +1,4 @@
-/** تحديث تجريبي ذري لصفوف المجال المتغيرة؛ غير موصل بتخزين التطبيق بعد. */
+/** تحضير تغييرات صفوف المجال داخل معاملة الحفظ الفعلية قبل نشر اللقطة. */
 import Database from 'better-sqlite3'
 import { isDeepStrictEqual } from 'node:util'
 import { importUnifiedDomainDraft,exportUnifiedDomainDraft } from './design/unified-domain-codec.ts'
@@ -8,6 +8,26 @@ import { decryptSnapshot } from '../snapshotKeyProbe.ts'
 const quote=(value:string):string=>`"${value.replace(/"/g,'""')}"`
 type Snapshot={store_name:string;revision:number;payload_json:string|null}
 type Candidate={storeName:string;expectedRevision:number;payloadJson:string}
+type UniqueIndex={name:string;unique:number;partial:number}
+type IndexColumn={cid:number;name:string|null;key:number}
+// تقتصر هذه المرحلة على الجداول ذات المعرف المفرد المعلن؛ تغيير ترتيب
+// فريد أو مؤشر تعبيري يرجع إلى الحذف والإدراج داخل المعاملة كما كان سابقاً.
+const incrementalTables=new Set(['domain_daily_workers','domain_daily_work_records','domain_boq_items','domain_project_tasks','domain_bonds','domain_vouchers'])
+function stableUniqueKeys(db:Database.Database,table:string,columns:string[],before:unknown[],after:unknown[]):boolean{
+ if(!incrementalTables.has(table))return false
+ const indices=db.pragma(`index_list(${quote(table)})`) as UniqueIndex[]
+ for(const index of indices){
+  if(!index.unique)continue
+  if(index.partial)return false
+  const keys=(db.pragma(`index_xinfo(${quote(index.name)})`) as IndexColumn[]).filter(column=>column.key===1)
+  if(keys.some(key=>key.cid<0||key.name===null))return false
+  for(const key of keys){
+   const position=columns.indexOf(key.name!)+1
+   if(position===0||!isDeepStrictEqual(before[position],after[position]))return false
+  }
+ }
+ return true
+}
 
 /** يُحضّر الإسقاط في الذاكرة وتُحدّث صفوف الملف المتغيرة؛ الفشل يرجع كل شيء. */
 export function refreshUnifiedDomain(db:Database.Database, archived:Record<'shopsys-app'|'shopsys-data',string>,key?:Buffer,candidates?:readonly Candidate[]):void{
@@ -47,9 +67,9 @@ export function refreshUnifiedDomain(db:Database.Database, archived:Record<'shop
   exportUnifiedDomainDraft(memory)
   const tables=(memory.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name GLOB 'domain_*' ORDER BY name").all() as {name:string}[]).map(row=>row.name)
   db.pragma('defer_foreign_keys=ON')
-  // قارن صفوف SQLite نفسها، واحذف المتغير فقط قبل إعادة إدراجه. حذف
-  // المتغيرات عبر الجداول أولاً يحفظ القيود الفريدة عند تبديل ترتيب السجلات.
-  const changes:{table:string;columns:string[];expected:unknown[][];remove:unknown[];insert:unknown[][]}[]=[]
+  // الصف ذو المفاتيح الفريدة الثابتة يحدّث بأمر UPDATE مستقل؛ عند تبديل
+  // ترتيب أو مفتاح فريد تُحذف الصفوف المتغيرة أولاً لتفادي تعارض الترتيب.
+  const changes:{table:string;columns:string[];expected:unknown[][];remove:unknown[];insert:unknown[][];update:unknown[][]}[]=[]
   for(const table of tables){
    if(!/^domain_[a-z0-9_]+$/.test(table))throw new Error('اسم جدول مجال غير صالح')
    const columns=(memory.pragma(`table_info(${quote(table)})`) as {name:string}[]).map(col=>col.name)
@@ -58,11 +78,19 @@ export function refreshUnifiedDomain(db:Database.Database, archived:Record<'shop
    const expected=memory.prepare(query).safeIntegers(true).raw().all() as unknown[][]
    const actual=db.prepare(query).safeIntegers(true).raw().all() as unknown[][]
    const before=new Map(actual.map(row=>[row[0],row])),after=new Map(expected.map(row=>[row[0],row]))
-   const remove=actual.filter(row=>!after.has(row[0])||!isDeepStrictEqual(row,after.get(row[0]))).map(row=>row[0])
-   const insert=expected.filter(row=>!before.has(row[0])||!isDeepStrictEqual(row,before.get(row[0])))
-   changes.push({table,columns,expected,remove,insert})
+   const update=expected.filter(row=>{const old=before.get(row[0]);return old!==undefined&&!isDeepStrictEqual(row,old)&&stableUniqueKeys(db,table,columns,old,row)})
+   const updated=new Set(update.map(row=>row[0]))
+   const remove=actual.filter(row=>!updated.has(row[0])&&(!after.has(row[0])||!isDeepStrictEqual(row,after.get(row[0])))).map(row=>row[0])
+   const insert=expected.filter(row=>!updated.has(row[0])&&(!before.has(row[0])||!isDeepStrictEqual(row,before.get(row[0]))))
+   changes.push({table,columns,expected,remove,insert,update})
   }
   for(const {table,remove} of changes){const removeRow=db.prepare(`DELETE FROM ${quote(table)} WHERE rowid=?`);for(const id of remove)removeRow.run(id)}
+  for(const {table,columns,update} of changes){
+   if(!update.length)continue
+   const set=columns.map(column=>`${quote(column)}=?`).join(',')
+   const statement=db.prepare(`UPDATE ${quote(table)} SET ${set} WHERE rowid=?`)
+   for(const row of update)if(statement.run(...row.slice(1),row[0]).changes!==1)throw new Error(`تعذر تحديث صف المجال: ${table}`)
+  }
   for(const {table,columns,expected,insert} of changes){
    const names=columns.map(quote).join(',')
    const add=db.prepare(`INSERT INTO ${quote(table)} (rowid,${names}) VALUES (${Array(columns.length+1).fill('?').join(',')})`)
