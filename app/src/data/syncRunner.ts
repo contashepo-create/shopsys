@@ -19,6 +19,7 @@ import { assertDailyWorkHistoryPreserved } from '../core/dailyWorkHistoryGuard.t
 import { assertContactHistoriesPreserved } from '../core/customerProfile.ts'
 import { assertLetterCountersPreserved } from '../core/letterCounterHistoryGuard.ts'
 import { assertMaterialIssueHistoryPreserved } from '../core/materialIssueHistoryGuard.ts'
+import { assertProjectSurveyHistoryPreserved } from '../core/projectSurveyHistoryGuard.ts'
 import { assertProjectDocumentHistoryPreserved } from '../core/projectDocumentHistoryGuard.ts'
 import { assertProjectFinancialHistoryPreserved } from '../core/projectFinancialHistoryGuard.ts'
 import { assertPayrollProjectHistoryPreserved } from '../core/payrollProjectHistoryGuard.ts'
@@ -229,6 +230,7 @@ export async function restoreConflictSnapshot(at: string): Promise<{ ok: boolean
       assertDailyWorkHistoryPreserved(currentForGuards, effective)
       assertMaterialIssueHistoryPreserved(currentForGuards, reapplied)
       assertProjectDocumentHistoryPreserved(currentForGuards, effective)
+      assertProjectSurveyHistoryPreserved(currentForGuards, effective)
       assertProjectFinancialHistoryPreserved(currentForGuards, effective)
       assertPayrollProjectHistoryPreserved(currentForGuards, effective)
       assertLetterCountersPreserved(currentForGuards, effective)
@@ -300,6 +302,7 @@ export async function runSyncCycle(): Promise<CycleResult> {
         assertDailyWorkHistoryPreserved(localForGuards, { ...localForGuards, ...parsed })
         assertMaterialIssueHistoryPreserved(localForGuards, parsed)
         assertProjectDocumentHistoryPreserved(localForGuards, { ...localForGuards, ...parsed })
+        assertProjectSurveyHistoryPreserved(localForGuards, { ...localForGuards, ...parsed })
         assertProjectFinancialHistoryPreserved(localForGuards, { ...localForGuards, ...parsed })
         assertPayrollProjectHistoryPreserved(localForGuards, { ...localForGuards, ...parsed })
         assertLetterCountersPreserved(localForGuards, { ...localForGuards, ...parsed })

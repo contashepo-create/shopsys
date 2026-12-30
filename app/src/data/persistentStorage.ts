@@ -7,6 +7,7 @@ import { assertDailyWorkHistoryPreserved } from '../core/dailyWorkHistoryGuard.t
 import { assertContactHistoriesPreserved } from '../core/customerProfile.ts'
 import { assertLetterCountersPreserved } from '../core/letterCounterHistoryGuard.ts'
 import { assertMaterialIssueHistoryPreserved } from '../core/materialIssueHistoryGuard.ts'
+import { assertProjectSurveyHistoryPreserved } from '../core/projectSurveyHistoryGuard.ts'
 import { assertProjectDocumentHistoryPreserved } from '../core/projectDocumentHistoryGuard.ts'
 import { assertProjectOperationalHistoryPreserved } from '../core/projectOperationalHistoryGuard.ts'
 import { assertProjectFinalHistoryPreserved, assertProjectFinancialHistoryPreserved } from '../core/projectFinancialHistoryGuard.ts'
@@ -215,6 +216,7 @@ export function mergeConcurrentSnapshots(base: string | null, local: string, rem
         assertLetterCountersPreserved(prior, state)
         assertMaterialIssueHistoryPreserved(prior, state)
         assertProjectDocumentHistoryPreserved(prior, state)
+        assertProjectSurveyHistoryPreserved(prior, state)
         assertProjectFinancialHistoryPreserved(prior, state)
         assertIfrsHistoryPreserved(prior, state)
         assertPayrollProjectHistoryPreserved(prior, state)
@@ -557,6 +559,10 @@ export function newJournalEntries(nextPayloadJson: string, previousPayloadJson: 
   if (previousForGuards && Array.isArray(previousForGuards.dailyWorkRecords)) {
     if (!next) throw new Error('تعذّر قراءة اللقطة الجديدة للتحقق من أجور اليومية — لم يُحفظ التغيير')
     if (JSON.stringify(previousForGuards.dailyWorkRecords) !== JSON.stringify(next.dailyWorkRecords) || JSON.stringify(previousForGuards.journal) !== JSON.stringify(next.journal)) assertDailyWorkHistoryPreserved(previousForGuards, next)
+  }
+  if (previousForGuards && Array.isArray(previousForGuards.projectSurveys) && previousForGuards.projectSurveys.length > 0) {
+    if (!next) throw new Error('تعذّر قراءة اللقطة الجديدة للتحقق من تاريخ الحصر')
+    if (JSON.stringify(previousForGuards.projectSurveys) !== JSON.stringify(next.projectSurveys) || JSON.stringify(previousForGuards.surveyDeletionRecords) !== JSON.stringify(next.surveyDeletionRecords)) assertProjectSurveyHistoryPreserved(previousForGuards, next)
   }
   // حماية ختامي محفوظ عند كتابة لقطة غير متعارضة أيضاً، لا عند الدمج فقط.
   // لا نختلق أساساً للسجلات القديمة، ونراجع أيضاً تغيّر جدول الكميات.

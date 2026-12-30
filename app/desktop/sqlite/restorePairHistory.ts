@@ -6,6 +6,7 @@ import { decryptSnapshot } from '../snapshotKeyProbe.ts'
 import { assertJournalHistoryPreserved, assertFiscalYearsPreserved } from '../../src/core/ledgerHistoryGuard.ts'
 import { assertJournalSnapshotSafe } from '../../src/core/ledgerSnapshotGuard.ts'
 import { assertProjectDeletionSnapshotSafe } from '../../src/core/projectDeletionSnapshotGuard.ts'
+import { assertProjectSurveyHistoryPreserved } from '../../src/core/projectSurveyHistoryGuard.ts'
 import { assertProjectDocumentHistoryPreserved } from '../../src/core/projectDocumentHistoryGuard.ts'
 import { assertProjectFinancialHistoryPreserved } from '../../src/core/projectFinancialHistoryGuard.ts'
 import { assertPayrollProjectHistoryPreserved } from '../../src/core/payrollProjectHistoryGuard.ts'
@@ -68,6 +69,7 @@ export function assertRestorePairHistory(db: Pick<ShopsysDatabase, 'getSnapshotP
   }
   assertProjectDeletionSnapshotSafe(oldData, data)
   assertProjectDocumentHistoryPreserved(oldData, data)
+  assertProjectSurveyHistoryPreserved(oldData, data)
   assertProjectFinancialHistoryPreserved(oldData, data)
   assertPayrollProjectHistoryPreserved(oldData, data)
   assertMaterialIssueHistoryPreserved(oldData, data)

@@ -14,6 +14,7 @@ import { assertDailyWorkHistoryPreserved } from '../../core/dailyWorkHistoryGuar
 import { assertContactHistoriesPreserved } from '../../core/customerProfile.ts'
 import { assertLetterCountersPreserved } from '../../core/letterCounterHistoryGuard.ts'
 import { assertMaterialIssueHistoryPreserved } from '../../core/materialIssueHistoryGuard.ts'
+import { assertProjectSurveyHistoryPreserved } from '../../core/projectSurveyHistoryGuard.ts'
 import { assertProjectDocumentHistoryPreserved } from '../../core/projectDocumentHistoryGuard.ts'
 import { assertProjectFinancialHistoryPreserved } from '../../core/projectFinancialHistoryGuard.ts'
 import { assertPayrollProjectHistoryPreserved } from '../../core/payrollProjectHistoryGuard.ts'
@@ -271,6 +272,7 @@ export function BackupPage() {
       assertLetterCountersPreserved(localForGuards, restoredStore)
       assertMaterialIssueHistoryPreserved(localForGuards, restoredForGuards)
       assertProjectDocumentHistoryPreserved(localForGuards, restoredForGuards)
+      assertProjectSurveyHistoryPreserved(localForGuards, restoredForGuards)
       assertProjectFinancialHistoryPreserved(localForGuards, restoredForGuards)
       assertPayrollProjectHistoryPreserved(localForGuards, restoredForGuards)
       assertRestoreRecordsPreserved(localForGuards, restoredForGuards)
