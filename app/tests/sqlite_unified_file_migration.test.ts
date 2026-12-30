@@ -326,6 +326,21 @@ describe('تركيب اللقطات في ملف SQLite منفصل تجريبيا
    expect(legacy.raw.prepare('SELECT stale FROM domain_migration_info').get()).toEqual({stale:1})
   }finally{legacy?.close();runtime?.close();x.close()}
  })
+ it('يرفض إسقاط دليل تدقيق موجود في SQLite وحدها بعد الرجوع',async()=>{
+  const x=await fixture();let runtime:ShopsysDatabase|undefined,legacy:ShopsysDatabase|undefined
+  try{
+   x.database.raw.prepare("INSERT INTO audit_log(id,at,user,kind,title,origin_device,updated_at) VALUES(901,'2026','مالك','قديم','دليل محفوظ','test','2026')").run()
+   await x.database.transitionUnifiedRuntime('active');runtime=await ShopsysDatabase.open(join(x.dir,'source.db'))
+   await runtime.transitionUnifiedRuntime('legacy');runtime.close();runtime=undefined
+   legacy=await ShopsysDatabase.open(join(x.dir,'source.db'))
+   const before=legacy.getSnapshot('shopsys-app'),app=JSON.parse(before.payloadJson!);app.state.theme=app.state.theme==='dark'?'light':'dark'
+   legacy.saveSnapshot({storeName:'shopsys-app',expectedRevision:before.revision,payloadJson:JSON.stringify(app)})
+   legacy.raw.prepare('DELETE FROM audit_log WHERE id=901').run()
+   const current=legacy.getSnapshotPair()
+   await expect(legacy.transitionUnifiedRuntime('active')).rejects.toThrow(/دليل التدقيق/)
+   expect(legacy.getSnapshotPair()).toEqual(current);expect(legacy.getMeta('unified_runtime_mode')).toBeNull()
+  }finally{legacy?.close();runtime?.close();x.close()}
+ })
  it('يرفض إعادة التفعيل إذا أسقط الوضع السابق سنة مالية محفوظة',async()=>{
   const x=await fixture();let runtime:ShopsysDatabase|undefined,legacy:ShopsysDatabase|undefined
   try{

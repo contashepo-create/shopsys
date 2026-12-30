@@ -27,7 +27,7 @@ import { readVerifiedUnifiedSnapshots, readVerifiedUnifiedState, readArchivedUni
 import { refreshUnifiedDomain } from './unifiedDomainRefresh.ts'
 import { decryptSnapshot } from '../snapshotKeyProbe.ts'
 import { assertRestorePairHistory } from './restorePairHistory.ts'
-import { assertRestoreEvidence, readRestoreEvidence } from './restorePairEvidence.ts'
+import { assertRestoreEvidence, readRestoreEvidence, type RestoreEvidenceBefore } from './restorePairEvidence.ts'
 
 /* ── عقد الجسر (مطابق لـ src/data/desktopBridge.ts — المصدر: المُصيّر) ── */
 export interface SnapshotDto {
@@ -276,7 +276,12 @@ export class ShopsysDatabase {
           if (info?.stale === 1) {
             const archived = readArchivedUnifiedState(this.db, key), current = this.getSnapshotPair()
             if (current.some(row => row.payloadJson === null)) throw new Error('لا يمكن إعادة تفعيل إسقاط بعد حذف لقطة — راجع النسخ')
-            const digest = createHash('sha256').update(JSON.stringify(archived.roots)).digest('hex')
+            const evidenceJson = readMeta(this.db, 'unified_rollback_sql_evidence')
+            if (!evidenceJson) throw new Error('أدلة SQLite عند الرجوع مفقودة — راجع النسخ')
+            let evidence: RestoreEvidenceBefore
+            try { evidence = JSON.parse(evidenceJson) as RestoreEvidenceBefore } catch { throw new Error('أدلة SQLite عند الرجوع تالفة') }
+            if (!evidence || !Array.isArray(evidence.journal) || !Array.isArray(evidence.audit)) throw new Error('أدلة SQLite عند الرجوع غير صالحة')
+            const digest = createHash('sha256').update(JSON.stringify([archived.roots, evidenceJson])).digest('hex')
             if (readMeta(this.db, 'unified_rollback_roots_digest') !== digest) throw new Error('لا يمكن إثبات أصل الإسقاط المتقادم — راجع النسخ')
             const oldPair = current.map(row => ({ ...row, payloadJson: archived.roots[row.storeName as 'shopsys-app' | 'shopsys-data'] })) as [SnapshotDto, SnapshotDto]
             const request = { idempotencyKey: 'reactivation-history-check', snapshots: current.map(row => ({ storeName: row.storeName, expectedRevision: row.revision, payloadJson: row.payloadJson! })) }
@@ -285,18 +290,28 @@ export class ShopsysDatabase {
             const plain = dataPayload.startsWith('enc:') ? decryptSnapshot(dataPayload, key ?? Buffer.alloc(0)) : dataPayload
             const root = JSON.parse(plain) as { state?: Record<string, unknown> }
             if (!root.state || typeof root.state !== 'object') throw new Error('حالة البيانات غير صالحة')
-            assertRestoreEvidence(this.db, root.state, readRestoreEvidence(this.db))
+            const oldData = JSON.parse(archived.roots['shopsys-data']) as { state?: { journal?: { id?: number }[] } }
+            const archivedIds = new Set((Array.isArray(oldData.state?.journal) ? oldData.state.journal : []).map(row => row.id))
+            const actualEvidence = readRestoreEvidence(this.db)
+            const currentJournal = new Map(actualEvidence.journal.map(row => [row.id, row]))
+            for (const old of evidence.journal) {
+              const current = currentJournal.get(old.id)
+              if (old.reversed_by_entry_id !== current?.reversed_by_entry_id && !archivedIds.has(old.id as number)) throw new Error('تغيّرت علامة عكس لقيد محفوظ في SQLite وحدها — راجع التاريخ')
+            }
+            assertRestoreEvidence(this.db, root.state, evidence)
             refreshUnifiedDomain(this.db, archived.roots, key)
           }
         }
         this.getVerifiedUnifiedSnapshotPair(key)
-        this.db.prepare("DELETE FROM meta WHERE key='unified_rollback_roots_digest'").run()
+        this.db.prepare("DELETE FROM meta WHERE key IN ('unified_rollback_roots_digest','unified_rollback_sql_evidence')").run()
         this.db.prepare("INSERT INTO meta(key,value) VALUES('unified_runtime_mode','active')").run()
         this.db.prepare('INSERT INTO migrations(id,name,at) VALUES(?,?,?)').run(UNIFIED_GUARD_VERSION, 'حاجز توافق التشغيل الموحّد', nowIso())
         this.db.prepare("INSERT INTO meta(key,value) VALUES('schema_version',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(String(UNIFIED_GUARD_VERSION))
       } else {
         const archived = readVerifiedUnifiedState(this.db, key)
-        const digest = createHash('sha256').update(JSON.stringify(archived.roots)).digest('hex')
+        const evidenceJson = JSON.stringify(readRestoreEvidence(this.db))
+        const digest = createHash('sha256').update(JSON.stringify([archived.roots, evidenceJson])).digest('hex')
+        this.db.prepare("INSERT INTO meta(key,value) VALUES('unified_rollback_sql_evidence',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(evidenceJson)
         this.db.prepare("INSERT INTO meta(key,value) VALUES('unified_rollback_roots_digest',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(digest)
         if (this.db.prepare('DELETE FROM migrations WHERE id=?').run(UNIFIED_GUARD_VERSION).changes !== 1) throw new Error('حاجز توافق وضع المجال مفقود')
         this.db.prepare("DELETE FROM meta WHERE key='unified_runtime_mode'").run()
@@ -375,7 +390,7 @@ export class ShopsysDatabase {
   /* ── meta ── */
   setMeta(key: string, value: string): void {
     this.assertLifecycleWritable()
-    if (key === 'unified_runtime_mode' || key === 'unified_rollback_roots_digest') throw new Error('تغيير وضع المجال وأدلة الرجوع يتطلب مسار الصيانة المحجوز')
+    if (key === 'unified_runtime_mode' || key === 'unified_rollback_roots_digest' || key === 'unified_rollback_sql_evidence') throw new Error('تغيير وضع المجال وأدلة الرجوع يتطلب مسار الصيانة المحجوز')
     this.db.prepare('INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(key, value)
   }
 
