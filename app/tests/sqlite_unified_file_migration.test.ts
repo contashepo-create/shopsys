@@ -482,6 +482,28 @@ describe('تركيب اللقطات في ملف SQLite منفصل تجريبيا
    expect(reader.raw.prepare("SELECT name FROM sqlite_master WHERE name='domain_vouchers'").get()).toBeDefined()
   }finally{reader?.close();old?.close();x.close()}
  })
+ it('يرجع ترقية الوضع 6 إذا تعذر تمثيل سند تاريخي دون تغيير لقطاته',async()=>{
+  const x=await fixture();let active:ShopsysDatabase|undefined
+  try{
+   await x.database.transitionUnifiedRuntime('active')
+   active=await ShopsysDatabase.open(join(x.dir,'source.db'))
+   active.raw.transaction(()=>{
+    active!.raw.exec('DROP TABLE domain_voucher_allocations; DROP TABLE domain_voucher_transfers; DROP TABLE domain_voucher_fx; DROP TABLE domain_vouchers; DROP TABLE domain_voucher_manifest')
+    active!.raw.prepare('DELETE FROM migrations WHERE id=7').run()
+    active!.raw.prepare("UPDATE meta SET value='6' WHERE key='schema_version'").run()
+   }).immediate()
+   active.close();active=await ShopsysDatabase.open(join(x.dir,'source.db'))
+   const saved=active.getSnapshot('shopsys-data'),data=JSON.parse(saved.payloadJson!)
+   data.state.vouchers=[{id:1,legacy:'سند يحتاج مراجعة'}]
+   active.saveSnapshot({storeName:'shopsys-data',expectedRevision:saved.revision,payloadJson:JSON.stringify(data)})
+   const before=active.getSnapshotPair()
+   await expect(active.transitionUnifiedRuntime('active')).rejects.toThrow(/السند/)
+   expect(active.schemaVersion()).toBe(6)
+   expect(active.getSnapshotPair()).toEqual(before)
+   expect(active.raw.prepare("SELECT name FROM sqlite_master WHERE name='domain_vouchers'").get()).toBeUndefined()
+   expect(active.isLifecycleSealed()).toBe(false)
+  }finally{active?.close();x.close()}
+ })
  it('يقبل وضع المجال السابق 5 ويرجع منه ويعيد التفعيل بالحصر والسندات 7',async()=>{
   const x=await fixture();let old:ShopsysDatabase|undefined,reopened:ShopsysDatabase|undefined
   try{

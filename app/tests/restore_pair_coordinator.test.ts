@@ -199,6 +199,33 @@ describe('المنسق المعزول للاستعادة والصلاحية وا
     } finally { runtime?.close(); x.close() }
   })
 
+  it('يرقي الوضع الموحد القديم عبر الصلاحية والنسختين ويبقي الحاجز مختوماً', async () => {
+    const x=await fixture();let active:ShopsysDatabase|undefined
+    try {
+      const partialize=useAppStore.persist.getOptions().partialize!
+      x.db.saveSnapshot({storeName:'shopsys-app',expectedRevision:1,payloadJson:wrap(partialize(useAppStore.getState()) as object)})
+      x.db.saveSnapshot({storeName:'shopsys-data',expectedRevision:1,payloadJson:wrap({...useRawDataStore.getState(),ownerPinHash:hash})})
+      await x.db.transitionUnifiedRuntime('active')
+      active=await ShopsysDatabase.open(join(x.dir,'main.db'),{backupsDir:join(x.dir,'backup'),deviceId:'test'})
+      active.raw.transaction(()=>{
+        active!.raw.exec('DROP TABLE domain_voucher_allocations; DROP TABLE domain_voucher_transfers; DROP TABLE domain_voucher_fx; DROP TABLE domain_vouchers; DROP TABLE domain_voucher_manifest')
+        active!.raw.prepare('DELETE FROM migrations WHERE id=7').run()
+        active!.raw.prepare("UPDATE meta SET value='6' WHERE key='schema_version'").run()
+      }).immediate()
+      active.close();active=await ShopsysDatabase.open(join(x.dir,'main.db'),{backupsDir:join(x.dir,'backup'),deviceId:'test'})
+      const live=active,ctx:RestoreContext={...x.ctx,database:live},before=live.getSnapshotPair()
+      const coordinator=new RestorePairCoordinator(live,Buffer.alloc(0),()=>ctx,async()=>{
+        const one=join(x.dir,'upgrade-one'),two=join(x.dir,'upgrade-two');mkdirSync(one);mkdirSync(two)
+        const paths=[join(one,'copy.db'),join(two,'copy.db')];await live.raw.backup(paths[0]);await live.raw.backup(paths[1]);return paths
+      })
+      await coordinator.transition({senderId:1,userId:null,pin,mode:'active'})
+      expect(coordinator.mayRestart(1)).toBe(true)
+      expect(live.schemaVersion()).toBe(7)
+      expect(live.getSnapshotPair()).toEqual(before)
+      expect(()=>live.setMeta('late','write')).toThrow(/أعد تشغيل/)
+    } finally { active?.close();x.close() }
+  })
+
   it('يرجع من الوضع الموحّد بالصلاحية والنسختين دون فقد كتابة بعد التفعيل', async () => {
     const x = await fixture(); let runtime: ShopsysDatabase | undefined, legacy: ShopsysDatabase | undefined
     try {
