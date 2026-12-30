@@ -191,6 +191,11 @@ export function mergeConcurrentSnapshots(base: string | null, local: string, rem
   const materialChanged = (side: Record<string, unknown>) => hasChanged(side, 'materialRequisitions')
   const materialBasisChanged = (side: Record<string, unknown>) => ['materialRequisitions', 'items', 'warehouses', 'transfers', 'purchases', 'sales', 'saleReturns', 'purchaseReturns', 'productionOrders', 'processingOrders', 'serials', 'batches', 'wastages', 'consumptions', 'stockMoves', 'journal', 'projectCosts', 'projects', 'employees', 'approvalFlows', 'approvalRequests', 'branches', 'activeBranchId', 'appUsers', 'currentUserId', 'loggedOut', 'roleOverrides', 'branchRoleOverrides', 'customRoles', 'customAccounts'].some(key => hasChanged(side, key))
   if (!jsonEqual(parseJsonValue(local), parseJsonValue(remote)) && ((materialChanged(localState) && materialBasisChanged(remoteState)) || (materialChanged(remoteState) && materialBasisChanged(localState)))) throw new Error('تعارض صرف المواد مع تعديل متزامن في أساس المخزون أو المشروع — أعد التحميل وراجع الإذن')
+  // تسوية اليومية تعتمد على العامل وسجلاته والخزينة والقيد وتكلفة المشروع؛
+  // دمج التعديلات المستقلة شكلياً قد يعتمد رصيداً أو أجراً تغير أثناء الصرف.
+  const dailyChanged = (side: Record<string, unknown>) => hasChanged(side, 'dailyWorkers') || hasChanged(side, 'dailyWorkRecords')
+  const dailyBasisChanged = (side: Record<string, unknown>) => ['dailyWorkers','dailyWorkRecords','journal','projectCosts','projects','treasuries','branches','activeBranchId','appUsers','currentUserId','loggedOut','roleOverrides','branchRoleOverrides','customRoles'].some(key => hasChanged(side, key))
+  if (!jsonEqual(parseJsonValue(local), parseJsonValue(remote)) && ((dailyChanged(localState) && dailyBasisChanged(remoteState)) || (dailyChanged(remoteState) && dailyBasisChanged(localState)))) throw new Error('تعارض أجور اليومية مع تغيير متزامن في أساس الصرف — أعد التحميل وراجع الأجور')
   const merged = mergeJson(parseJsonValue(base), parseJsonValue(local), parseJsonValue(remote))
   // 1.0.80 — الفروع المُصفَّرة (سجلاتها في اللقطة المدمجة) لا يُعدّ غياب صفوفها إسقاطاً للتاريخ في الحرّاس أدناه
   const wipedMerge = wipedBranchIds(persistedState(JSON.stringify(merged))?.branchWipeRecords)
