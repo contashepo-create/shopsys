@@ -6,12 +6,25 @@ import { UNIFIED_DOMAIN_SQL } from './unifiedDomainSql.ts'
 import { decryptSnapshot } from '../snapshotKeyProbe.ts'
 const quote=(value:string):string=>`"${value.replace(/"/g,'""')}"`
 type Snapshot={store_name:string;revision:number;payload_json:string|null}
+type Candidate={storeName:string;expectedRevision:number;payloadJson:string}
 
 /** يُحضّر الإسقاط في الذاكرة وتُحدّث صفوف الملف المتغيرة؛ الفشل يرجع كل شيء. */
-export function refreshUnifiedDomain(db:Database.Database, archived:Record<'shopsys-app'|'shopsys-data',string>,key?:Buffer):void{
+export function refreshUnifiedDomain(db:Database.Database, archived:Record<'shopsys-app'|'shopsys-data',string>,key?:Buffer,candidates?:readonly Candidate[]):void{
  if(!db.inTransaction||db.readonly||db.pragma('foreign_keys',{simple:true})!==1)throw new Error('تحديث المجال يتطلب معاملة كتابة ومفاتيح خارجية')
  const snapshots=db.prepare("SELECT store_name,revision,payload_json FROM snapshots WHERE store_name IN ('shopsys-app','shopsys-data') ORDER BY store_name").all() as Snapshot[]
  if(snapshots.length!==2||snapshots[0].store_name!=='shopsys-app'||snapshots[1].store_name!=='shopsys-data')throw new Error('اللقطتان المطلوبتان لتحديث المجال غير متاحتين')
+ // في الحفظ العلائقي أولاً لا تُعدّل اللقطات هنا: نستعمل نسخاً محلية
+ // بالمراجعات المقبلة داخل معاملة الكاتب نفسها، ثم تُنشر اللقطات بعد الصفوف.
+ if(candidates){
+  const seen=new Set<string>()
+  for(const candidate of candidates){
+   const row=snapshots.find(item=>item.store_name===candidate.storeName)
+   if(!row||seen.has(candidate.storeName)||!Number.isSafeInteger(candidate.expectedRevision)||row.revision!==candidate.expectedRevision||typeof candidate.payloadJson!=='string')throw new Error('تعارض مراجعة اللقطة قبل تحضير صفوف المجال')
+   seen.add(candidate.storeName);row.revision++;row.payload_json=candidate.payloadJson
+  }
+  if(!seen.size)throw new Error('لا توجد لقطة لتحضير المجال')
+ }
+
  // قد يبقى المخزن الآخر مشفراً بعد أول كتابة؛ لا يُعدّل الأصل إلا
  // من واجهة الحفظ نفسها، ويُستخدم النص المفكوك في الإسقاط داخل المعاملة.
  for(const row of snapshots)if(row.payload_json?.startsWith('enc:')){

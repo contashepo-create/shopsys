@@ -345,10 +345,10 @@ export class ShopsysDatabase {
     if(input.storeName!=='shopsys-data' && input.storeName!=='shopsys-app')throw new Error('مخزن غير مدعوم في تحديث المجال')
     return this.db.transaction(()=>{
       const verified=readVerifiedUnifiedState(this.db,key)
-      const result=this.saveSnapshotLegacy(input)
+      const result=this.saveSnapshotLegacy(input, () => refreshUnifiedDomain(this.db,verified.roots,key,[input]))
       if(!result.replayed){
         if(this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='domain_snapshot_tombstones'").get())this.db.prepare('DELETE FROM domain_snapshot_tombstones WHERE store_name=?').run(input.storeName)
-        refreshUnifiedDomain(this.db,verified.roots,key)
+        this.finalizeUnifiedDomainRevisions()
       }
       this.getVerifiedUnifiedSnapshotPair(key)
       return result
@@ -360,14 +360,22 @@ export class ShopsysDatabase {
     this.assertLifecycleWritable()
     return this.db.transaction(()=>{
       const verified=readVerifiedUnifiedState(this.db,key)
-      const result=this.saveSnapshotPairLegacy(input, verified.snapshots)
+      const result=this.saveSnapshotPairLegacy(input, verified.snapshots, () => refreshUnifiedDomain(this.db,verified.roots,key,input.snapshots))
       if(!result.replayed){
         if(this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='domain_snapshot_tombstones'").get())this.db.exec('DELETE FROM domain_snapshot_tombstones')
-        refreshUnifiedDomain(this.db,verified.roots,key)
+        this.finalizeUnifiedDomainRevisions()
       }
       this.getVerifiedUnifiedSnapshotPair(key)
       return result
     }).immediate()
+  }
+
+  /** تؤكد مراجعات الصفوف المحضّرة بعد نشر اللقطات، داخل المعاملة نفسها. */
+  private finalizeUnifiedDomainRevisions(): void {
+    const rows=this.db.prepare("SELECT store_name,revision FROM snapshots WHERE store_name IN ('shopsys-app','shopsys-data') ORDER BY store_name").all() as {store_name:string;revision:number}[]
+    if(rows.length!==2||rows[0].store_name!=='shopsys-app'||rows[1].store_name!=='shopsys-data')throw new Error('لقطتا المجال غير متاحتين بعد الحفظ')
+    const result=this.db.prepare('UPDATE domain_migration_info SET stale=0 WHERE id=1 AND app_revision=? AND data_revision=?').run(rows[0].revision,rows[1].revision)
+    if(result.changes!==1)throw new Error('مراجعات صفوف المجال المحضّرة لا تطابق اللقطات')
   }
 
   /** يحجب اللقطة المحذوفة ويحفظ محتواها التاريخي في شجرة المجال. */
@@ -426,7 +434,7 @@ export class ShopsysDatabase {
     return this.saveSnapshotLegacy(input)
   }
 
-  private saveSnapshotLegacy(input: SaveSnapshotInput): { revision: number; updatedAt: string; replayed?: boolean } {
+  private saveSnapshotLegacy(input: SaveSnapshotInput, beforeSnapshotWrite?: () => void): { revision: number; updatedAt: string; replayed?: boolean } {
     const updated = nowIso()
     const write = this.db.transaction(() => {
       this.assertLifecycleWritable()
@@ -447,16 +455,20 @@ export class ShopsysDatabase {
       if (!row) {
         if (input.expectedRevision !== 0) throw new Error(`تعارض كتابة: المتجر ${input.storeName} غير موجود والتوقع ${input.expectedRevision} ≠ 0`)
         nextRevision = 1
+      } else if (row.revision === input.expectedRevision) {
+        nextRevision = row.revision + 1
+      } else {
+        throw new Error(`تعارض كتابة على ${input.storeName}: المتوقع ${input.expectedRevision} والموجود ${row.revision} — أعد الفتح ثم أعد المحاولة`)
+      }
+      beforeSnapshotWrite?.()
+      if (!row) {
         this.db.prepare(
           'INSERT INTO snapshots (store_name, revision, payload_json, idempotency_key, origin_device, origin_branch, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
         ).run(input.storeName, nextRevision, input.payloadJson, input.idempotencyKey ?? null, this.deviceId, this.branchCode, updated)
-      } else if (row.revision === input.expectedRevision) {
-        nextRevision = row.revision + 1
+      } else {
         this.db.prepare(
           'UPDATE snapshots SET revision = ?, payload_json = ?, idempotency_key = ?, origin_device = ?, origin_branch = ?, updated_at = ? WHERE store_name = ?',
         ).run(nextRevision, input.payloadJson, input.idempotencyKey ?? null, this.deviceId, this.branchCode, updated, input.storeName)
-      } else {
-        throw new Error(`تعارض كتابة على ${input.storeName}: المتوقع ${input.expectedRevision} والموجود ${row.revision} — أعد الفتح ثم أعد المحاولة`)
       }
 
       for (const event of input.auditEvents ?? []) {
@@ -583,7 +595,7 @@ export class ShopsysDatabase {
     }).immediate()
   }
 
-  private saveSnapshotPairLegacy(input: { idempotencyKey: string; snapshots: readonly SaveSnapshotInput[] }, verifiedPrevious?: readonly VerifiedDomainSnapshot[]): { results: { storeName: string; revision: number; updatedAt: string }[]; replayed: boolean } {
+  private saveSnapshotPairLegacy(input: { idempotencyKey: string; snapshots: readonly SaveSnapshotInput[] }, verifiedPrevious?: readonly VerifiedDomainSnapshot[], beforeSnapshotWrites?: () => void): { results: { storeName: string; revision: number; updatedAt: string }[]; replayed: boolean } {
     if (!input || typeof input.idempotencyKey !== 'string' || !/^[A-Za-z0-9_:-]{8,128}$/.test(input.idempotencyKey) || !Array.isArray(input.snapshots) || input.snapshots.length !== 2) throw new Error('طلب معاملة اللقطتين غير صالح')
     const snapshots = [...input.snapshots].sort((a, b) => String(a?.storeName).localeCompare(String(b?.storeName)))
     if (snapshots[0]?.storeName !== 'shopsys-app' || snapshots[1]?.storeName !== 'shopsys-data') throw new Error('معاملة اللقطتين تتطلب مخزن الإعدادات ومخزن البيانات مرة واحدة')
@@ -626,6 +638,7 @@ export class ShopsysDatabase {
         return new Set([...Object.keys(oldState).filter(key => Array.isArray(oldState[key])), ...Object.keys(nextState).filter(key => Array.isArray(nextState[key]))])
       })
       if ([...collections[0]].some(key => collections[1].has(key))) throw new Error('مجموعات اللقطتين متداخلة في جداول SQLite — راجع التصميم قبل الحفظ')
+      beforeSnapshotWrites?.()
       const results = snapshots.map(snapshot => ({ storeName: snapshot.storeName, ...this.saveSnapshotLegacy(snapshot) }))
       this.db.prepare('INSERT INTO snapshot_pair_receipts (idempotency_key, request_hash, result_json) VALUES (?, ?, ?)').run(input.idempotencyKey, digest, JSON.stringify(results))
       return { results, replayed: false }
