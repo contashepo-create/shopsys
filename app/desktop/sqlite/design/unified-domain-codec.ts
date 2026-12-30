@@ -107,12 +107,14 @@ export function composeVerifiedRelationalState(tree:Record<Store,unknown>,collec
  for(const key of coreCollections)data[key]=collections.coreOrderRecorded?collections.core[key]:inTreeOrder(data[key],collections.core[key])
  for(const key of inventory)data[key]=inTreeOrder(data[key],collections.inventory[key])
  for(const key of finance)data[key]=inTreeOrder(data[key],collections.finance[key])
- if(collections.daily)for(const key of daily)data[key]=inTreeOrder(data[key],collections.daily[key])
- if(collections.boq)data.boqItems=inTreeOrder(data.boqItems,collections.boq)
- if(collections.surveys)data.projectSurveys=inTreeOrder(data.projectSurveys,collections.surveys)
- if(collections.vouchers)data.vouchers=inTreeOrder(data.vouchers,collections.vouchers)
- if(collections.tasks)data.projectTasks=inTreeOrder(data.projectTasks,collections.tasks)
- if(collections.bonds)data.bonds=inTreeOrder(data.bonds,collections.bonds)
+ // الجداول الاختيارية تسجل ترتيب مفاتيح كل سجل وسطر صراحةً في keys_json؛
+ // لا نستنسخ ترتيبها من الشجرة، مع إبقاء المطابقة أعلاه قبل اعتمادها.
+ if(collections.daily)for(const key of daily)data[key]=collections.daily[key]
+ if(collections.boq)data.boqItems=collections.boq
+ if(collections.surveys)data.projectSurveys=collections.surveys
+ if(collections.vouchers)data.vouchers=collections.vouchers
+ if(collections.tasks)data.projectTasks=collections.tasks
+ if(collections.bonds)data.bonds=collections.bonds
  data.journal=inTreeOrder(data.journal,collections.accounting.journal)
  app.fiscalYears=inTreeOrder(app.fiscalYears,collections.accounting.fiscalYears)
  return tree

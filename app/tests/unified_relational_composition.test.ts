@@ -31,6 +31,16 @@ describe('تركيب اللقطة من صفوف المجالات المتحقق�
   const project=(result['shopsys-data'] as {state:{projects:unknown[]}}).state.projects[0]
   expect(Object.keys(project as object)).toEqual(['extra','nameAr','id'])
  })
+ it('يستخدم سجلات اليومية والسندات بترتيب مفاتيحها العلائقي بعد التحقق',()=>{
+  const {tree,relational}=fixture()
+  const data=tree['shopsys-data'].state as Record<string,unknown>
+  data.dailyWorkers=[{id:1,nameAr:'عامل'}];data.dailyWorkRecords=[]
+  data.vouchers=[{id:2,amountMinor:100}]
+  const result=composeVerifiedRelationalState(tree,{...relational,daily:{dailyWorkers:[{nameAr:'عامل',id:1}],dailyWorkRecords:[]},vouchers:[{amountMinor:100,id:2}]})
+  const state=(result['shopsys-data'] as {state:Record<string,unknown>}).state
+  expect(Object.keys((state.dailyWorkers as object[])[0])).toEqual(['nameAr','id'])
+  expect(Object.keys((state.vouchers as object[])[0])).toEqual(['amountMinor','id'])
+ })
  it('يرفض مجموعة ناقصة أو مختلفة قبل تعديل الشجرة',()=>{
   const {tree,relational}=fixture(),before=JSON.stringify(tree)
   delete relational.core.items
