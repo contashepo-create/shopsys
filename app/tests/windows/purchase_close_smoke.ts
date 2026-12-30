@@ -186,14 +186,35 @@ async function run(): Promise<void> {
   mark('unified runtime: rollback through real renderer and preload')
   await fill('رجوع', pin)
   await until(() => coordinator?.mayRestart(main.webContents.id) === true, 'committed rollback', 90_000)
-  main.destroy(); database.close(); database = await ShopsysDatabase.open(dbPath)
+  const activeMain = main
+  main = new BrowserWindow({ show: false, webPreferences: { preload, contextIsolation: true, nodeIntegration: false, sandbox: true } })
+  activeMain.destroy(); database.close(); database = await ShopsysDatabase.open(dbPath)
   check(database.schemaVersion() === 3, 'Rollback did not restore schema compatibility')
   const savedSettings = database.getSnapshot('shopsys-app'), savedData = database.getSnapshot('shopsys-data')
   check(savedSettings.payloadJson && JSON.parse(savedSettings.payloadJson).state.theme === editedSettings.state.theme, 'Rollback lost later settings change')
   check(savedData.payloadJson && JSON.parse(savedData.payloadJson).state.purchases?.length === 1, 'Rollback lost posted purchase')
   check(database.integrityCheck().ok, 'Post-rollback SQLite integrity failed')
+  mark('unified runtime: write in legacy mode and reactivate')
+  const legacySettings = JSON.parse(savedSettings.payloadJson!)
+  legacySettings.state.theme = legacySettings.state.theme === 'dark' ? 'light' : 'dark'
+  database.saveSnapshot({ storeName: 'shopsys-app', expectedRevision: savedSettings.revision, payloadJson: JSON.stringify(legacySettings) })
+  coordinator = null
+  await bounded(main.loadFile(fixture, { query: { review: '1' } }), 'legacy review renderer load', 120_000)
+  await until(async () => (await execute<string>(main, 'document.body.innerText')).includes('الوضع الحالي: التشغيل السابق'), 'legacy card', 90_000)
+  await fill('تفعيل', pin)
+  await until(async () => {
+    if (coordinator?.mayRestart(main.webContents.id)) return true
+    const alert = await execute<string | null>(main, "document.querySelector('[role=alert]')?.textContent ?? null")
+    if (alert) throw new Error(`Reactivation failed: ${alert}`)
+    return false
+  }, 'committed reactivation after legacy write', 90_000)
+  main.destroy(); database.close(); database = await ShopsysDatabase.open(dbPath)
+  const finalSettings = database.getSnapshot('shopsys-app'), finalData = database.getSnapshot('shopsys-data')
+  check(database.schemaVersion() === 4 && finalSettings.payloadJson && JSON.parse(finalSettings.payloadJson).state.theme === legacySettings.state.theme, 'Reactivation lost legacy write')
+  check(finalData.payloadJson && JSON.parse(finalData.payloadJson).state.purchases?.length === 1, 'Reactivation lost purchase history')
+  check(database.integrityCheck().ok, 'Post-reactivation SQLite integrity failed')
   database.close()
-  writeFileSync(evidence, JSON.stringify({ ok: true, platform: process.platform, electron: process.versions.electron, actualPurchaseUI: true, actualBrowserWindow: true, snapshotBackend: 'SQLite ShopsysDatabase', ipcAuthorization: 'test double', invoiceLock: 'test double', unifiedRuntimeUI: true, unifiedRuntimePreload: true, unifiedIpcWiring: 'test double', unifiedReopenedAndRolledBack: true, heldOpenUntilWriteAcknowledged: true, closedAfterPost: true, reopenedDatabase: true, purchases: 1 }, null, 2))
+  writeFileSync(evidence, JSON.stringify({ ok: true, platform: process.platform, electron: process.versions.electron, actualPurchaseUI: true, actualBrowserWindow: true, snapshotBackend: 'SQLite ShopsysDatabase', ipcAuthorization: 'test double', invoiceLock: 'test double', unifiedRuntimeUI: true, unifiedRuntimePreload: true, unifiedIpcWiring: 'test double', unifiedReopenedAndRolledBack: true, unifiedReactivatedAfterLegacyWrite: true, heldOpenUntilWriteAcknowledged: true, closedAfterPost: true, reopenedDatabase: true, purchases: 1 }, null, 2))
 }
 void run().then(() => app.exit(0)).catch(error => {
   if (evidence) writeFileSync(evidence, JSON.stringify({ ok: false, stage, error: error instanceof Error ? error.stack : String(error), logs: logs.slice(-30) }, null, 2))
