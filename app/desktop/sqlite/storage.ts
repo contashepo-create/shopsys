@@ -98,7 +98,8 @@ export interface OutboxEventDto {
 // الإصدار 4 حاجز توافق اختياري خاص بالتشغيل الموحّد، لا يُطبّق على القاعدة القديمة تلقائياً.
 const UNIFIED_GUARD_VERSION = 4
 const OPTIONAL_DOMAIN_GUARD_VERSION = 5
-const COMPATIBLE_MIGRATIONS = [...MIGRATIONS, { id: UNIFIED_GUARD_VERSION }, { id: OPTIONAL_DOMAIN_GUARD_VERSION }]
+const SURVEY_DOMAIN_GUARD_VERSION = 6
+const COMPATIBLE_MIGRATIONS = [...MIGRATIONS, { id: UNIFIED_GUARD_VERSION }, { id: OPTIONAL_DOMAIN_GUARD_VERSION }, { id: SURVEY_DOMAIN_GUARD_VERSION }]
 const COLLECTION_PREFIX = 'c_'
 const nowIso = () => new Date().toISOString()
 
@@ -247,6 +248,7 @@ export class ShopsysDatabase {
         // نُعطّل الاختيار في النسخة المستقلة فقط، دون تغيير اللقطات أو الأدلة.
         if (marker === 'active') {
           dropOptionalUnifiedDomainSql(copy)
+          copy.prepare('DELETE FROM migrations WHERE id=?').run(SURVEY_DOMAIN_GUARD_VERSION)
           copy.prepare('DELETE FROM migrations WHERE id=?').run(OPTIONAL_DOMAIN_GUARD_VERSION)
           const removed = copy.prepare('DELETE FROM migrations WHERE id=?').run(UNIFIED_GUARD_VERSION)
           if (removed.changes !== 1) throw new Error('حاجز توافق نقطة الرجوع مفقود')
@@ -318,7 +320,8 @@ export class ShopsysDatabase {
         this.db.prepare("INSERT INTO meta(key,value) VALUES('unified_runtime_mode','active')").run()
         this.db.prepare('INSERT INTO migrations(id,name,at) VALUES(?,?,?)').run(UNIFIED_GUARD_VERSION, 'حاجز توافق التشغيل الموحّد', nowIso())
         this.db.prepare('INSERT INTO migrations(id,name,at) VALUES(?,?,?)').run(OPTIONAL_DOMAIN_GUARD_VERSION, 'حاجز مجالات اليومية والكميات', nowIso())
-        this.db.prepare("INSERT INTO meta(key,value) VALUES('schema_version',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(String(OPTIONAL_DOMAIN_GUARD_VERSION))
+        this.db.prepare('INSERT INTO migrations(id,name,at) VALUES(?,?,?)').run(SURVEY_DOMAIN_GUARD_VERSION, 'حاجز مجال الحصر', nowIso())
+        this.db.prepare("INSERT INTO meta(key,value) VALUES('schema_version',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(String(SURVEY_DOMAIN_GUARD_VERSION))
       } else {
         const archived = readVerifiedUnifiedState(this.db, key)
         const evidenceJson = JSON.stringify(readRestoreEvidence(this.db))
@@ -326,6 +329,7 @@ export class ShopsysDatabase {
         this.db.prepare("INSERT INTO meta(key,value) VALUES('unified_rollback_sql_evidence',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(evidenceJson)
         this.db.prepare("INSERT INTO meta(key,value) VALUES('unified_rollback_roots_digest',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(digest)
         dropOptionalUnifiedDomainSql(this.db)
+        this.db.prepare('DELETE FROM migrations WHERE id=?').run(SURVEY_DOMAIN_GUARD_VERSION)
         this.db.prepare('DELETE FROM migrations WHERE id=?').run(OPTIONAL_DOMAIN_GUARD_VERSION)
         if (this.db.prepare('DELETE FROM migrations WHERE id=?').run(UNIFIED_GUARD_VERSION).changes !== 1) throw new Error('حاجز توافق وضع المجال مفقود')
         this.db.prepare("DELETE FROM meta WHERE key='unified_runtime_mode'").run()
@@ -907,9 +911,10 @@ export function assertCompatibleSchema(db: Database.Database, migrations: readon
     const marker = readMeta(db, 'unified_runtime_mode')
     const guard = hasMigrations ? db.prepare('SELECT name FROM migrations WHERE id=?').get(UNIFIED_GUARD_VERSION) as { name: string } | undefined : undefined
     const optionalGuard = hasMigrations ? db.prepare('SELECT name FROM migrations WHERE id=?').get(OPTIONAL_DOMAIN_GUARD_VERSION) as { name: string } | undefined : undefined
+    const surveyGuard = hasMigrations ? db.prepare('SELECT name FROM migrations WHERE id=?').get(SURVEY_DOMAIN_GUARD_VERSION) as { name: string } | undefined : undefined
     const optionalCount=optionalUnifiedDomainSql(db).length
     if (marker !== null && marker !== 'active') throw new Error('وضع المجال غير معروف — لم تُعدّل البيانات')
-    if ((marker === 'active') !== !!guard || (guard && (guard.name !== 'حاجز توافق التشغيل الموحّد' || readMeta(db, 'schema_version') !== String(optionalGuard ? OPTIONAL_DOMAIN_GUARD_VERSION : UNIFIED_GUARD_VERSION) || !tableExists('domain_migration_info'))) || (optionalGuard ? optionalGuard.name !== 'حاجز مجالات اليومية والكميات' || !guard || optionalCount !== 2 : optionalCount !== 0)) throw new Error('حاجز توافق مخطط قاعدة البيانات غير معروف — لم تُعدّل البيانات')
+    if ((marker === 'active') !== !!guard || (guard && (guard.name !== 'حاجز توافق التشغيل الموحّد' || readMeta(db, 'schema_version') !== String(surveyGuard ? SURVEY_DOMAIN_GUARD_VERSION : optionalGuard ? OPTIONAL_DOMAIN_GUARD_VERSION : UNIFIED_GUARD_VERSION) || !tableExists('domain_migration_info'))) || (surveyGuard && (surveyGuard.name !== 'حاجز مجال الحصر' || !optionalGuard)) || (optionalGuard ? optionalGuard.name !== 'حاجز مجالات اليومية والكميات' || !guard || optionalCount !== (surveyGuard ? 3 : 2) : optionalCount !== 0)) throw new Error('حاجز توافق مخطط قاعدة البيانات غير معروف — لم تُعدّل البيانات')
   }
   if (hasMeta) {
     const version = readMeta(db, 'schema_version')

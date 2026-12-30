@@ -64,6 +64,18 @@ describe('تركيب تصميم اللقطتين كاملاً في ذاكرة SQ
    expect(()=>exportUnifiedDomainDraft(db)).toThrow()
   }finally{db.close()}
  })
+ it('يركب مراجعات الحصر من الجداول عند وجود تصميمها',()=>{
+  const db=memory(),raw=snapshots(),data=JSON.parse(raw['shopsys-data'])
+  data.state.projectSurveys=[{id:1,projectId:6,createdAt:'2026-01-01',isFinal:false,lines:[{boqItemId:5,cumulativeQty:200}],revisions:[{revision:1,at:'2026-01-01',by:'مهندس',source:'manual',reason:'',isFinal:false,lines:[{boqItemId:5,cumulativeQty:100}]}]}]
+  raw['shopsys-data']=JSON.stringify(data)
+  try{
+   db.exec(readFileSync(new URL('../desktop/sqlite/design/project-survey-domain.sql',import.meta.url),'utf8'))
+   importUnifiedDomainDraft(db,raw)
+   expect(JSON.parse(JSON.stringify(exportUnifiedDomainDraft(db)['shopsys-data']))).toEqual(data)
+   db.exec('UPDATE domain_project_survey_revision_lines SET cumulative_qty=101')
+   expect(()=>exportUnifiedDomainDraft(db)).toThrow(/اختلاف/)
+  }finally{db.close()}
+ })
  it('يرفض مخطط اليومية الجزئي قبل نشر نتيجة تركيب',()=>{
   const db=memory();try{
    db.exec('CREATE TABLE domain_daily_workers(id INTEGER PRIMARY KEY)')

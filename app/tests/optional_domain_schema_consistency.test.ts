@@ -11,11 +11,11 @@ describe('تعريفات مجال اليومية والبنود المضمنة',
   const dir=mkdtempSync(join(tmpdir(),'optional-domain-schema-')),db=new Database(join(dir,'test.db')),reference=new Database(':memory:')
   try{
    for(const target of [db,reference]){target.pragma('foreign_keys=ON');target.exec('CREATE TABLE domain_projects(id INTEGER PRIMARY KEY); CREATE TABLE domain_journal_entries(id INTEGER PRIMARY KEY)')}
-   for(const file of ['daily-work-domain.sql','boq-domain.sql'])reference.exec(readFileSync(new URL(`../desktop/sqlite/design/${file}`,import.meta.url),'utf8'))
+   for(const file of ['daily-work-domain.sql','boq-domain.sql','project-survey-domain.sql'])reference.exec(readFileSync(new URL(`../desktop/sqlite/design/${file}`,import.meta.url),'utf8'))
    db.transaction(()=>createOptionalUnifiedDomainSql(db)).immediate()
    const query="SELECT type,name,tbl_name,sql FROM sqlite_schema WHERE name LIKE 'domain_%' AND name NOT IN ('domain_projects','domain_journal_entries') ORDER BY type,name"
    expect(db.prepare(query).all()).toEqual(reference.prepare(query).all())
-   expect(optionalUnifiedDomainSql(db)).toHaveLength(2)
+   expect(optionalUnifiedDomainSql(db)).toHaveLength(3)
    db.transaction(()=>dropOptionalUnifiedDomainSql(db)).immediate()
    expect(optionalUnifiedDomainSql(db)).toHaveLength(0)
   }finally{reference.close();db.close();rmSync(dir,{recursive:true,force:true})}
