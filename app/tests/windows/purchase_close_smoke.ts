@@ -6,6 +6,7 @@ import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { initSatelliteWindows, satellitesOpenCount } from '../../desktop/satelliteWindows.ts'
 import { RestorePairCoordinator } from '../../desktop/sqlite/restorePairCoordinator.ts'
+import { createUnifiedTransitionHandler } from '../../desktop/unifiedRuntimeIpc.ts'
 import { ShopsysDatabase, type SaveSnapshotInput } from '../../desktop/sqlite/storage.ts'
 
 const [fixture, preload, icon, evidence] = process.argv.slice(2)
@@ -122,26 +123,26 @@ async function run(): Promise<void> {
   }
   ipcMain.handle('database:unifiedRuntimeStatus', () => database.getMeta('unified_runtime_mode') === 'active' ? 'active' : 'legacy')
   ipcMain.handle('database:checkRestoreReady', event => event.sender.id === main.webContents.id && satellitesOpenCount() === 0 && !coordinator?.blocksWrites())
-  ipcMain.handle('database:transitionUnifiedRuntime', async (event, input: { userId: number | null; pin: string; mode: 'active' | 'legacy' }) => {
-    if (event.sender.id !== main.webContents.id || satellitesOpenCount() !== 0) return { ok: false, error: 'fixture: wrong window or active satellites' }
-    const sender = event.sender
-    coordinator = new RestorePairCoordinator(database, Buffer.alloc(0), () => ({ senderId: sender.id, mainWindowId: main.webContents.id, authorized: true, trusted: true, satelliteCount: satellitesOpenCount(), writersDrained: true, database }), async () => {
-      const base = join(dirname(evidence), `unified-${randomUUID()}`), one = join(base, 'one'), two = join(base, 'two')
-      mkdirSync(one, { recursive: true }); mkdirSync(two, { recursive: true })
-      const paths = [join(one, 'copy.db'), join(two, 'copy.db')]
-      await database.raw.backup(paths[0]); await database.raw.backup(paths[1]); return paths
-    })
-    try {
-      await flushMain()
-      const result = await coordinator.transition({ senderId: sender.id, ...input })
-      return { ok: true, ...result }
-    } catch (error) {
-      logs.push(`unified transition error: ${error instanceof Error ? error.stack : String(error)}`)
-      if (coordinator.blocksWrites()) throw error
-      main.webContents.send('persistence:resume')
-      return { ok: false, error: error instanceof Error ? error.message : String(error) }
-    }
-  })
+  let phase: 'idle' | 'draining' | 'writing' = 'idle'
+  ipcMain.handle('database:transitionUnifiedRuntime', createUnifiedTransitionHandler({
+    requireAuthorized: id => { if (id !== main.webContents.id) throw new Error('fixture: unauthorized') },
+    isAuthorized: id => id === main.webContents.id,
+    trusted: sender => sender.id === main.webContents.id,
+    mainWindow: () => main, database: () => database,
+    phase: () => phase, setPhase: value => { phase = value },
+    coordinatorBlocked: () => !!coordinator?.blocksWrites(),
+    coordinatorFor: (target, sender) => {
+      coordinator = new RestorePairCoordinator(target, Buffer.alloc(0), () => ({ senderId: sender.id, mainWindowId: main.webContents.id, authorized: sender.id === main.webContents.id, trusted: sender.id === main.webContents.id, satelliteCount: satellitesOpenCount(), writersDrained: phase === 'writing', database }), async () => {
+        const base = join(dirname(evidence), `unified-${randomUUID()}`), one = join(base, 'one'), two = join(base, 'two')
+        mkdirSync(one, { recursive: true }); mkdirSync(two, { recursive: true })
+        const paths = [join(one, 'copy.db'), join(two, 'copy.db')]
+        await database.raw.backup(paths[0]); await database.raw.backup(paths[1]); return paths
+      })
+      return coordinator
+    },
+    satellites: satellitesOpenCount, lanRunning: () => false, writersBusy: () => lockOwner !== null,
+    shuttingDown: () => false, flush: flushMain, restart: () => {},
+  }))
   await execute(main, 'window.__mountUnified()')
   await until(async () => (await execute<string>(main, 'document.body.innerText')).includes('الوضع الحالي: التشغيل السابق'), 'unified legacy card')
   const fill = async (mode: 'تفعيل' | 'رجوع', password: string) => {
@@ -180,7 +181,7 @@ async function run(): Promise<void> {
   const editedSettings = JSON.parse(activeSettings.payloadJson)
   editedSettings.state.theme = editedSettings.state.theme === 'dark' ? 'light' : 'dark'
   database.saveSnapshot({ storeName: 'shopsys-app', expectedRevision: activeSettings.revision, payloadJson: JSON.stringify(editedSettings) })
-  coordinator = null
+  coordinator = null; phase = 'idle'
   await bounded(main.loadFile(fixture, { query: { review: '1' } }), 'unified review renderer load', 120_000)
   await until(async () => (await execute<string>(main, 'document.body.innerText')).includes('الوضع الحالي: الموحّد'), 'reopened unified card', 90_000)
   mark('unified runtime: rollback through real renderer and preload')
@@ -198,7 +199,7 @@ async function run(): Promise<void> {
   const legacySettings = JSON.parse(savedSettings.payloadJson!)
   legacySettings.state.theme = legacySettings.state.theme === 'dark' ? 'light' : 'dark'
   database.saveSnapshot({ storeName: 'shopsys-app', expectedRevision: savedSettings.revision, payloadJson: JSON.stringify(legacySettings) })
-  coordinator = null
+  coordinator = null; phase = 'idle'
   await bounded(main.loadFile(fixture, { query: { review: '1' } }), 'legacy review renderer load', 120_000)
   await until(async () => (await execute<string>(main, 'document.body.innerText')).includes('الوضع الحالي: التشغيل السابق'), 'legacy card', 90_000)
   await fill('تفعيل', pin)
@@ -214,7 +215,7 @@ async function run(): Promise<void> {
   check(finalData.payloadJson && JSON.parse(finalData.payloadJson).state.purchases?.length === 1, 'Reactivation lost purchase history')
   check(database.integrityCheck().ok, 'Post-reactivation SQLite integrity failed')
   database.close()
-  writeFileSync(evidence, JSON.stringify({ ok: true, platform: process.platform, electron: process.versions.electron, actualPurchaseUI: true, actualBrowserWindow: true, snapshotBackend: 'SQLite ShopsysDatabase', ipcAuthorization: 'test double', invoiceLock: 'test double', unifiedRuntimeUI: true, unifiedRuntimePreload: true, unifiedIpcWiring: 'test double', unifiedReopenedAndRolledBack: true, unifiedReactivatedAfterLegacyWrite: true, heldOpenUntilWriteAcknowledged: true, closedAfterPost: true, reopenedDatabase: true, purchases: 1 }, null, 2))
+  writeFileSync(evidence, JSON.stringify({ ok: true, platform: process.platform, electron: process.versions.electron, actualPurchaseUI: true, actualBrowserWindow: true, snapshotBackend: 'SQLite ShopsysDatabase', ipcAuthorization: 'test double', invoiceLock: 'test double', unifiedRuntimeUI: true, unifiedRuntimePreload: true, unifiedIpcWiring: 'production handler, fixture dependencies', unifiedReopenedAndRolledBack: true, unifiedReactivatedAfterLegacyWrite: true, heldOpenUntilWriteAcknowledged: true, closedAfterPost: true, reopenedDatabase: true, purchases: 1 }, null, 2))
 }
 void run().then(() => app.exit(0)).catch(error => {
   if (evidence) writeFileSync(evidence, JSON.stringify({ ok: false, stage, error: error instanceof Error ? error.stack : String(error), logs: logs.slice(-30) }, null, 2))

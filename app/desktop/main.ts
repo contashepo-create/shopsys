@@ -21,6 +21,7 @@ import { persistedAuthState, authorizeDesktopIdentity, hasConfiguredDesktopAuth,
 import { generateDeviceIdFromBytes, mergeDeviceIdentity } from './deviceIdentity.ts'
 import { initLanHostIpc, lanHostIsRunning } from './hostServerMain.ts'
 import { RestorePairCoordinator } from './sqlite/restorePairCoordinator.ts'
+import { createUnifiedTransitionHandler } from './unifiedRuntimeIpc.ts'
 import { MaintenanceActivity, maintenanceQuitDecision } from './maintenanceActivity.ts'
 import { assertLanClientStopped } from './maintenanceLanClient.ts'
 import { initSatelliteWindows, broadcastSnapshotChanged, satellitesOpenCount, satelliteWebContents, confirmAndCloseAllSatellites } from './satelliteWindows.ts'
@@ -1626,32 +1627,14 @@ function wireIpc(): void {
     if (!trustedAppSender(event.sender)) throw new Error('مصدر الطلب غير موثوق')
     return db().getMeta('unified_runtime_mode') === 'active' ? 'active' as const : 'legacy' as const
   })
-  ipcMain.handle('database:transitionUnifiedRuntime', async (event, args: { userId: unknown; pin: unknown; mode: 'active' | 'legacy' }) => {
-    requireAuthorizedWebContents(event.sender.id)
-    if (!mainWindow || mainWindow.isDestroyed() || mainWindow.webContents.id !== event.sender.id || !trustedAppSender(event.sender)) throw new Error('افتح صيانة القاعدة من النافذة الرئيسية الموثوقة')
-    if (args?.mode !== 'active' && args?.mode !== 'legacy') throw new Error('وضع تشغيل القاعدة غير صالح')
-    if (unifiedMigrationPhase !== 'idle' || restoreCoordinator?.blocksWrites() || satellitesOpenCount() !== 0 || lanHostIsRunning() || invoiceCommits.isBusy() || shuttingDown) throw new Error('أغلق النوافذ الأخرى وأوقف الشبكة وانتظر العمليات قبل الصيانة')
-    const win = mainWindow, target = db(), sender = event.sender, wasEnabled = win.isEnabled()
-    const coordinator = coordinatorFor(target, sender)
-    unifiedMigrationPhase = 'draining'
-    try {
-      if (wasEnabled) win.setEnabled(false)
-      await flushRenderer()
-      if (win.isDestroyed() || sender.isDestroyed() || database !== target || satellitesOpenCount() !== 0 || lanHostIsRunning() || invoiceCommits.isBusy() || !isAuthorizedWebContents(sender.id) || !trustedAppSender(sender) || shuttingDown) throw new Error('تغيّرت الجلسة أو النوافذ أو القاعدة قبل الصيانة')
-      unifiedMigrationPhase = 'writing'
-      const result = await coordinator.transition({ senderId: sender.id, userId: args.userId, pin: args.pin, mode: args.mode })
-      app.relaunch(); app.exit(0)
-      return { ok: true as const, ...result }
-    } catch (error) {
-      if (coordinator.blocksWrites()) throw error
-      return { ok: false as const, error: error instanceof Error ? error.message : String(error) }
-    } finally {
-      if (!coordinator.blocksWrites()) {
-        unifiedMigrationPhase = 'idle'
-        if (!win.isDestroyed()) { win.webContents.send('persistence:resume'); if (wasEnabled) win.setEnabled(true) }
-      }
-    }
-  })
+  ipcMain.handle('database:transitionUnifiedRuntime', createUnifiedTransitionHandler({
+    requireAuthorized: requireAuthorizedWebContents, isAuthorized: isAuthorizedWebContents, trusted: trustedAppSender,
+    mainWindow: () => mainWindow, database: db,
+    phase: () => unifiedMigrationPhase, setPhase: phase => { unifiedMigrationPhase = phase },
+    coordinatorBlocked: () => !!restoreCoordinator?.blocksWrites(), coordinatorFor,
+    satellites: satellitesOpenCount, lanRunning: lanHostIsRunning, writersBusy: () => invoiceCommits.isBusy(),
+    shuttingDown: () => shuttingDown, flush: flushRenderer, restart: () => { app.relaunch(); app.exit(0) },
+  }))
   ipcMain.handle('database:migrateUnifiedSnapshots', async (event) => {
     requireAuthorizedWebContents(event.sender.id)
     if (!mainWindow || mainWindow.isDestroyed() || mainWindow.webContents.id !== event.sender.id || !trustedAppSender(event.sender)) throw new Error('الترحيل متاح من النافذة الرئيسية الموثوقة فقط')
