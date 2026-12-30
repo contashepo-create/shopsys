@@ -23,9 +23,11 @@ import { COLLECTION_TABLE_SQL, DOC_NUMBER_FIELDS, MIGRATIONS, SCHEMA_VERSION } f
 import { SnowflakeGenerator } from './snowflake.ts'
 import { projectJournalEntryLines, assertJournalLineProjectionCurrent } from './journalLinesProjection.ts'
 import { materializeUnifiedDomain, upgradeLegacyProjectCostProjection } from './unifiedDomainMigration.ts'
-import { readVerifiedUnifiedSnapshots, readVerifiedUnifiedState, type VerifiedDomainSnapshot } from './unifiedDomainReader.ts'
+import { readVerifiedUnifiedSnapshots, readVerifiedUnifiedState, readArchivedUnifiedState, type VerifiedDomainSnapshot } from './unifiedDomainReader.ts'
 import { refreshUnifiedDomain } from './unifiedDomainRefresh.ts'
 import { decryptSnapshot } from '../snapshotKeyProbe.ts'
+import { assertRestorePairHistory } from './restorePairHistory.ts'
+import { assertRestoreEvidence, readRestoreEvidence } from './restorePairEvidence.ts'
 
 /* ── عقد الجسر (مطابق لـ src/data/desktopBridge.ts — المصدر: المُصيّر) ── */
 export interface SnapshotDto {
@@ -269,12 +271,33 @@ export class ShopsysDatabase {
       if (mode === 'active') {
         const exists = this.db.prepare("SELECT 1 FROM sqlite_master WHERE name GLOB 'domain_*' LIMIT 1").get()
         if (!exists) materializeUnifiedDomain(this.db, key)
+        else {
+          const info = this.db.prepare('SELECT stale FROM domain_migration_info WHERE id=1').get() as { stale: number } | undefined
+          if (info?.stale === 1) {
+            const archived = readArchivedUnifiedState(this.db, key), current = this.getSnapshotPair()
+            if (current.some(row => row.payloadJson === null)) throw new Error('لا يمكن إعادة تفعيل إسقاط بعد حذف لقطة — راجع النسخ')
+            const digest = createHash('sha256').update(JSON.stringify(archived.roots)).digest('hex')
+            if (readMeta(this.db, 'unified_rollback_roots_digest') !== digest) throw new Error('لا يمكن إثبات أصل الإسقاط المتقادم — راجع النسخ')
+            const oldPair = current.map(row => ({ ...row, payloadJson: archived.roots[row.storeName as 'shopsys-app' | 'shopsys-data'] })) as [SnapshotDto, SnapshotDto]
+            const request = { idempotencyKey: 'reactivation-history-check', snapshots: current.map(row => ({ storeName: row.storeName, expectedRevision: row.revision, payloadJson: row.payloadJson! })) }
+            assertRestorePairHistory({ getSnapshotPair: () => oldPair }, request, key ?? Buffer.alloc(0))
+            const dataPayload = current[1].payloadJson!
+            const plain = dataPayload.startsWith('enc:') ? decryptSnapshot(dataPayload, key ?? Buffer.alloc(0)) : dataPayload
+            const root = JSON.parse(plain) as { state?: Record<string, unknown> }
+            if (!root.state || typeof root.state !== 'object') throw new Error('حالة البيانات غير صالحة')
+            assertRestoreEvidence(this.db, root.state, readRestoreEvidence(this.db))
+            refreshUnifiedDomain(this.db, archived.roots, key)
+          }
+        }
         this.getVerifiedUnifiedSnapshotPair(key)
+        this.db.prepare("DELETE FROM meta WHERE key='unified_rollback_roots_digest'").run()
         this.db.prepare("INSERT INTO meta(key,value) VALUES('unified_runtime_mode','active')").run()
         this.db.prepare('INSERT INTO migrations(id,name,at) VALUES(?,?,?)').run(UNIFIED_GUARD_VERSION, 'حاجز توافق التشغيل الموحّد', nowIso())
         this.db.prepare("INSERT INTO meta(key,value) VALUES('schema_version',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(String(UNIFIED_GUARD_VERSION))
       } else {
-        this.getVerifiedUnifiedSnapshotPair(key)
+        const archived = readVerifiedUnifiedState(this.db, key)
+        const digest = createHash('sha256').update(JSON.stringify(archived.roots)).digest('hex')
+        this.db.prepare("INSERT INTO meta(key,value) VALUES('unified_rollback_roots_digest',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(digest)
         if (this.db.prepare('DELETE FROM migrations WHERE id=?').run(UNIFIED_GUARD_VERSION).changes !== 1) throw new Error('حاجز توافق وضع المجال مفقود')
         this.db.prepare("DELETE FROM meta WHERE key='unified_runtime_mode'").run()
         this.db.prepare("INSERT INTO meta(key,value) VALUES('schema_version',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(String(SCHEMA_VERSION))

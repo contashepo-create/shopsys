@@ -286,6 +286,61 @@ describe('تركيب اللقطات في ملف SQLite منفصل تجريبيا
    expect(JSON.parse(legacy.getSnapshot('shopsys-app').payloadJson!)).toEqual(app)
   }finally{runtime?.close();legacy?.close();x.close()}
  })
+ it('يعيد التفعيل بعد كتابات الوضع السابق مع إبقاء التاريخ ورفض اتصال قديم',async()=>{
+  const x=await fixture();let runtime:ShopsysDatabase|undefined,legacy:ShopsysDatabase|undefined,reopened:ShopsysDatabase|undefined
+  try{
+   await x.database.transitionUnifiedRuntime('active')
+   runtime=await ShopsysDatabase.open(join(x.dir,'source.db'))
+   await runtime.transitionUnifiedRuntime('legacy');runtime.close();runtime=undefined
+   legacy=await ShopsysDatabase.open(join(x.dir,'source.db'))
+   const before=legacy.getSnapshotPair(),app=JSON.parse(before[0].payloadJson!),data=JSON.parse(before[1].payloadJson!)
+   app.state.theme=app.state.theme==='dark'?'light':'dark';data.state.unknownHistorical={value:'بعد الرجوع',nested:[1,2]}
+   legacy.saveSnapshot({storeName:'shopsys-app',expectedRevision:before[0].revision,payloadJson:JSON.stringify(app)})
+   legacy.saveSnapshot({storeName:'shopsys-data',expectedRevision:before[1].revision,payloadJson:JSON.stringify(data)})
+   const current=legacy.getSnapshotPair(),result=await legacy.transitionUnifiedRuntime('active')
+   expect(()=>legacy!.saveSnapshot({storeName:'shopsys-app',expectedRevision:current[0].revision,payloadJson:current[0].payloadJson!})).toThrow(/أعد تشغيل/)
+   const backup=new Database(result.backupPath,{readonly:true});try{expect(backup.prepare('SELECT stale FROM domain_migration_info').get()).toEqual({stale:1})}finally{backup.close()}
+   reopened=await ShopsysDatabase.open(join(x.dir,'source.db'))
+   expect(JSON.parse(reopened.getSnapshot('shopsys-app').payloadJson!)).toEqual(app)
+   expect(JSON.parse(reopened.getSnapshot('shopsys-data').payloadJson!)).toEqual(data)
+   expect(reopened.raw.prepare('SELECT stale FROM domain_migration_info').get()).toEqual({stale:0})
+  }finally{reopened?.close();legacy?.close();runtime?.close();x.close()}
+ })
+ it('يرفض إعادة التفعيل عند غياب ختم الأرشيف أو فشل تحديث الجدول ويتراجع عن المعاملة',async()=>{
+  const x=await fixture();let runtime:ShopsysDatabase|undefined,legacy:ShopsysDatabase|undefined
+  try{
+   await x.database.transitionUnifiedRuntime('active');runtime=await ShopsysDatabase.open(join(x.dir,'source.db'))
+   await runtime.transitionUnifiedRuntime('legacy');runtime.close();runtime=undefined
+   legacy=await ShopsysDatabase.open(join(x.dir,'source.db'))
+   const before=legacy.getSnapshot('shopsys-app'),app=JSON.parse(before.payloadJson!);app.state.theme=app.state.theme==='dark'?'light':'dark'
+   legacy.saveSnapshot({storeName:'shopsys-app',expectedRevision:before.revision,payloadJson:JSON.stringify(app)})
+   const current=legacy.getSnapshotPair(),digest=legacy.getMeta('unified_rollback_roots_digest')
+   legacy.raw.prepare("DELETE FROM meta WHERE key='unified_rollback_roots_digest'").run()
+   await expect(legacy.transitionUnifiedRuntime('active')).rejects.toThrow(/أصل الإسقاط/)
+   expect(legacy.getSnapshotPair()).toEqual(current);expect(legacy.getMeta('unified_runtime_mode')).toBeNull()
+   legacy.raw.prepare("INSERT INTO meta(key,value) VALUES('unified_rollback_roots_digest',?)").run(digest)
+   legacy.raw.exec("CREATE TRIGGER fail_tree_refresh BEFORE DELETE ON domain_state_tree_nodes BEGIN SELECT RAISE(ABORT,'test refresh failure'); END")
+   await expect(legacy.transitionUnifiedRuntime('active')).rejects.toThrow(/test refresh failure/)
+   expect(legacy.getSnapshotPair()).toEqual(current);expect(legacy.getMeta('unified_runtime_mode')).toBeNull()
+   expect(legacy.raw.prepare('SELECT stale FROM domain_migration_info').get()).toEqual({stale:1})
+  }finally{legacy?.close();runtime?.close();x.close()}
+ })
+ it('يرفض إعادة التفعيل إذا أسقط الوضع السابق سنة مالية محفوظة',async()=>{
+  const x=await fixture();let runtime:ShopsysDatabase|undefined,legacy:ShopsysDatabase|undefined
+  try{
+   const appBefore=x.database.getSnapshot('shopsys-app'),app=JSON.parse(appBefore.payloadJson!)
+   app.state.fiscalYears=[{id:1,nameAr:'سنة',startDate:'2025-01-01',endDate:'2025-12-31',status:'closed',branchId:null}]
+   x.database.saveSnapshot({storeName:'shopsys-app',expectedRevision:appBefore.revision,payloadJson:JSON.stringify(app)})
+   await x.database.transitionUnifiedRuntime('active');runtime=await ShopsysDatabase.open(join(x.dir,'source.db'))
+   await runtime.transitionUnifiedRuntime('legacy');runtime.close();runtime=undefined
+   legacy=await ShopsysDatabase.open(join(x.dir,'source.db'))
+   const before=legacy.getSnapshot('shopsys-app'),changed=JSON.parse(before.payloadJson!);changed.state.fiscalYears=[]
+   legacy.saveSnapshot({storeName:'shopsys-app',expectedRevision:before.revision,payloadJson:JSON.stringify(changed)})
+   const current=legacy.getSnapshotPair()
+   await expect(legacy.transitionUnifiedRuntime('active')).rejects.toThrow(/السنة المالية/)
+   expect(legacy.getSnapshotPair()).toEqual(current);expect(legacy.getMeta('unified_runtime_mode')).toBeNull()
+  }finally{legacy?.close();runtime?.close();x.close()}
+ })
  it('يفتح الوضع الدائم بلقطة قديمة مشفرة عند توفير مفتاحها ويرفض المفتاح الخاطئ دون تغييرها',async()=>{
   const x=await fixture();let runtime:ShopsysDatabase|undefined
   try{
