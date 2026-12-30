@@ -12,7 +12,12 @@ type UniqueIndex={name:string;unique:number;partial:number}
 type IndexColumn={cid:number;name:string|null;key:number}
 // تقتصر هذه المرحلة على الجداول ذات المعرف المفرد المعلن؛ تغيير ترتيب
 // فريد أو مؤشر تعبيري يرجع إلى الحذف والإدراج داخل المعاملة كما كان سابقاً.
-const incrementalTables=new Set(['domain_daily_workers','domain_daily_work_records','domain_boq_items','domain_project_tasks','domain_bonds','domain_vouchers'])
+const incrementalTables=new Set([
+ 'domain_branches','domain_customers','domain_projects','domain_warehouses','domain_suppliers','domain_items',
+ 'domain_sales','domain_purchases','domain_project_extracts','domain_project_costs','domain_retention_releases',
+ 'domain_client_advances','domain_client_advance_refunds','domain_daily_workers','domain_daily_work_records',
+ 'domain_boq_items','domain_project_tasks','domain_bonds','domain_vouchers',
+])
 function stableUniqueKeys(db:Database.Database,table:string,columns:string[],before:unknown[],after:unknown[]):boolean{
  if(!incrementalTables.has(table))return false
  const indices=db.pragma(`index_list(${quote(table)})`) as UniqueIndex[]

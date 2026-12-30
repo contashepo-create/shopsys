@@ -249,6 +249,30 @@ describe('تركيب اللقطات في ملف SQLite منفصل تجريبيا
    expect(runtime.raw.prepare('SELECT daily_wage_minor FROM domain_daily_workers WHERE id=2').get()).toEqual({daily_wage_minor:20000})
   }finally{runtime?.close();x.close()}
  })
+ it('يحدّث بيانات العميل علائقياً قبل نشر اللقطة ويتراجع إذا فشل النشر',async()=>{
+  const x=await fixture();let runtime:ShopsysDatabase|undefined
+  try{
+   await x.database.transitionUnifiedRuntime('active');runtime=await ShopsysDatabase.open(join(x.dir,'source.db'))
+   let before=runtime.getSnapshot('shopsys-data'),payload=JSON.parse(before.payloadJson!)
+   payload.state.customers.push({id:42,nameAr:'عميل',phone:'',creditLimitMinor:0,notes:'',taxNumber:'',commercialReg:'',email:'',address:'',city:'',postalCode:'',buildingNo:'',nationalId:''})
+   runtime.saveSnapshot({storeName:'shopsys-data',expectedRevision:before.revision,payloadJson:JSON.stringify(payload)})
+   runtime.raw.exec(`CREATE TEMP TABLE customer_events(event TEXT NOT NULL);
+    CREATE TEMP TRIGGER customer_updated AFTER UPDATE ON main.domain_customers BEGIN INSERT INTO customer_events VALUES('update'); END;
+    CREATE TEMP TRIGGER customer_deleted AFTER DELETE ON main.domain_customers BEGIN INSERT INTO customer_events VALUES('delete'); END;
+    CREATE TEMP TRIGGER customer_inserted AFTER INSERT ON main.domain_customers BEGIN INSERT INTO customer_events VALUES('insert'); END;`)
+   before=runtime.getSnapshot('shopsys-data');payload=JSON.parse(before.payloadJson!)
+   payload.state.customers.find((row:{id:number})=>row.id===42).phone='0550000000'
+   runtime.saveSnapshot({storeName:'shopsys-data',expectedRevision:before.revision,payloadJson:JSON.stringify(payload)})
+   expect(runtime.raw.prepare('SELECT event FROM customer_events').all()).toEqual([{event:'update'}])
+   expect(runtime.raw.prepare('SELECT phone FROM domain_customers WHERE id=42').get()).toEqual({phone:'0550000000'})
+   runtime.raw.exec("CREATE TEMP TRIGGER fail_customer_snapshot BEFORE UPDATE ON main.snapshots WHEN NEW.store_name='shopsys-data' BEGIN SELECT RAISE(ABORT,'customer snapshot rejected'); END")
+   before=runtime.getSnapshot('shopsys-data');payload=JSON.parse(before.payloadJson!)
+   payload.state.customers.find((row:{id:number})=>row.id===42).phone='0660000000'
+   expect(()=>runtime!.saveSnapshot({storeName:'shopsys-data',expectedRevision:before.revision,payloadJson:JSON.stringify(payload)})).toThrow(/customer snapshot rejected/)
+   expect(runtime.getSnapshot('shopsys-data')).toEqual(before)
+   expect(runtime.raw.prepare('SELECT phone FROM domain_customers WHERE id=42').get()).toEqual({phone:'0550000000'})
+  }finally{runtime?.close();x.close()}
+ })
  it('يرجع الصف العلائقي واللقطة معاً إذا فشل نشر اللقطة بعده',async()=>{
   const x=await fixture();try{
    await x.database.migrateUnifiedSnapshots()
