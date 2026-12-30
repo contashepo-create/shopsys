@@ -24,6 +24,13 @@ describe('تركيب اللقطة من صفوف المجالات المتحقق�
   expect(JSON.stringify(result)).toBe(before)
   expect(result['shopsys-data']).toEqual(tree['shopsys-data'])
  })
+ it('يستخدم ترتيب المجال عندما يكون محفوظاً في بياناته وليس ترتيب الشجرة',()=>{
+  const {tree,relational}=fixture()
+  relational.core.projects=[{extra:{first:1,second:2},nameAr:'مشروع',id:1}]
+  const result=composeVerifiedRelationalState(tree,{...relational,coreOrderRecorded:true})
+  const project=(result['shopsys-data'] as {state:{projects:unknown[]}}).state.projects[0]
+  expect(Object.keys(project as object)).toEqual(['extra','nameAr','id'])
+ })
  it('يرفض مجموعة ناقصة أو مختلفة قبل تعديل الشجرة',()=>{
   const {tree,relational}=fixture(),before=JSON.stringify(tree)
   delete relational.core.items

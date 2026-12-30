@@ -32,7 +32,7 @@ describe('عقد تصميم جداول المجالات - لا يُطبق على
  })
 })
 
-import { importCoreDomainDraft, exportCoreDomainDraft } from '../desktop/sqlite/design/core-domain-codec.ts'
+import { importCoreDomainDraft, exportCoreDomainDraft, hasCoreFieldOrder } from '../desktop/sqlite/design/core-domain-codec.ts'
 const state = () => ({
  branches:[{id:1,nameAr:'فرع',isMain:true,warehouseId:4,treasuryCode:'1101',active:true,enabledModules:['sales','inventory'],unknownBranch:{tag:'قديم'}},{id:9,nameAr:'فرع آخر',isMain:false,warehouseId:8,treasuryCode:'1102',active:false}],
  warehouses:[{id:4,nameAr:'المستودع',isMain:true,branchId:1,unknown:'قديم'},{id:8,nameAr:'مخزن',isMain:false}],
@@ -49,6 +49,20 @@ describe('اختبار تحويل حقول المجالات الثلاثة دو�
    importCoreDomainDraft(db,JSON.stringify({state:original})); expect(exportCoreDomainDraft(db)).toEqual(original)
    expect(db.prepare('SELECT contract_value_minor,client_id,branch_id FROM domain_projects').get()).toEqual({contract_value_minor:12345,client_id:2,branch_id:1})
   } finally {db.close()}
+ })
+ it('يستعيد ترتيب مفاتيح السجلات والأسطر من صفوفها ويتعامل مع الدليل القديم',()=>{
+  const db=database(),original=state()
+  try{
+   importCoreDomainDraft(db,JSON.stringify(original))
+   expect(hasCoreFieldOrder(db)).toBe(true)
+   const restored=exportCoreDomainDraft(db)
+   for(const key of Object.keys(original) as (keyof typeof original)[])expect(JSON.stringify(restored[key])).toBe(JSON.stringify(original[key]))
+   db.exec("UPDATE domain_customers SET extension_json=json_remove(extension_json,'$.order')")
+   expect(hasCoreFieldOrder(db)).toBe(false)
+   expect(exportCoreDomainDraft(db)).toEqual(original)
+   db.exec("UPDATE domain_customers SET extension_json=json_set(extension_json,'$.order',json('[\"id\"]'))")
+   expect(()=>exportCoreDomainDraft(db)).toThrow(/دليل ترتيب/)
+  }finally{db.close()}
  })
  it('يرفض علاقة يتيمة ويتراجع عن مجموعات الفرع والعميل والمشروع معاً',()=>{
   const db=database(), original=state();original.projects[0].clientId=999

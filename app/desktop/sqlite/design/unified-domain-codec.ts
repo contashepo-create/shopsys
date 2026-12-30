@@ -2,7 +2,7 @@ import { assertDomainReadContext } from './domain-read-context.ts'
 /** تركيب تجريبي لمسودات المجال مع شجرة القيم، في قاعدة ذاكرة واحدة فقط. ليس ترحيلاً إنتاجياً. */
 import type Database from 'better-sqlite3'
 import { isDeepStrictEqual } from 'node:util'
-import { importCoreDomainDraft,exportCoreDomainDraft } from './core-domain-codec.ts'
+import { importCoreDomainDraft,exportCoreDomainDraft,hasCoreFieldOrder } from './core-domain-codec.ts'
 import { importAccountingDomainDraft,exportAccountingDomainDraft } from './accounting-domain-codec.ts'
 import { importInventoryDomainDraft,exportInventoryDomainDraft } from './inventory-domain-codec.ts'
 import { importProjectFinanceDraft,exportProjectFinanceDraft } from './project-finance-domain-codec.ts'
@@ -84,7 +84,7 @@ function inTreeOrder(template:unknown,relational:unknown):unknown{
  return relational
 }
 type Accounting = {journal:Row[];fiscalYears:Row[]}
-type Collections = {core:Record<string,Row[]>;accounting:Accounting;inventory:Record<string,Row[]>;finance:Record<string,Row[]>;daily?:Record<string,Row[]>;boq?:Row[];surveys?:Row[];vouchers?:Row[];tasks?:Row[];bonds?:Row[]}
+type Collections = {core:Record<string,Row[]>;accounting:Accounting;inventory:Record<string,Row[]>;finance:Record<string,Row[]>;daily?:Record<string,Row[]>;boq?:Row[];surveys?:Row[];vouchers?:Row[];tasks?:Row[];bonds?:Row[];coreOrderRecorded?:boolean}
 /** تركيب الجذر من صفوف المجالات المتحققة، مع إبقاء الحقول غير المنقولة من الشجرة. */
 export function composeVerifiedRelationalState(tree:Record<Store,unknown>,collections:Collections):Record<Store,unknown>{
  const data=state(tree['shopsys-data']),app=state(tree['shopsys-app'])
@@ -104,7 +104,7 @@ export function composeVerifiedRelationalState(tree:Record<Store,unknown>,collec
  if(collections.bonds&&!same(collections.bonds,data.bonds))throw new Error('اختلاف تصميم خطابات الضمان')
  if(!same(collections.accounting.journal,data.journal)||!same(collections.accounting.fiscalYears,app.fiscalYears))throw new Error('اختلاف تصميم المحاسبة')
  // التحقق الكامل يسبق أي تغيير حتى لا تُعاد حالة جزئية عند الفشل.
- for(const key of coreCollections)data[key]=inTreeOrder(data[key],collections.core[key])
+ for(const key of coreCollections)data[key]=collections.coreOrderRecorded?collections.core[key]:inTreeOrder(data[key],collections.core[key])
  for(const key of inventory)data[key]=inTreeOrder(data[key],collections.inventory[key])
  for(const key of finance)data[key]=inTreeOrder(data[key],collections.finance[key])
  if(collections.daily)for(const key of daily)data[key]=inTreeOrder(data[key],collections.daily[key])
@@ -151,7 +151,7 @@ export function exportUnifiedDomainDraft(db:Database.Database):Record<Store,unkn
   verifyJournalLineBranchHistoryDraft(db)
   verifyUnifiedMigrationEvidence(db,data,app)
   return composeVerifiedRelationalState(tree,{
-   core:exportCoreDomainDraft(db),accounting:exportAccountingDomainDraft(db),
+   core:exportCoreDomainDraft(db),coreOrderRecorded:hasCoreFieldOrder(db),accounting:exportAccountingDomainDraft(db),
    inventory:exportInventoryDomainDraft(db),finance:exportProjectFinanceDraft(db),
    ...(hasDailyWorkSchema(db)?{daily:exportDailyWorkDraft(db)}:{}),
    ...(hasBoqSchema(db)?{boq:exportBoqDraft(db)}:{}),

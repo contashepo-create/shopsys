@@ -49,6 +49,20 @@ function encode(field: Field, row: Obj): string | number | null {
  if (field.kind === 'number' && typeof value === 'number' && Number.isFinite(value)) return value
  throw new Error(`نوع حقل غير مدعوم في ${field.key}`)
 }
+/** ترتيب المفاتيح يُخزن مع الصفوف الجديدة؛ الصفوف القديمة تبقى قابلة للقراءة. */
+function applyRecordedOrder(row:Obj,order:unknown):Obj {
+ if(order===undefined)return row
+ if(!Array.isArray(order)||!order.every(key=>typeof key==='string')||new Set(order).size!==order.length||order.length!==Object.keys(row).length||order.some(key=>!Object.hasOwn(row,key)))throw new Error('دليل ترتيب حقول المجال غير صالح')
+ const result:Obj={}
+ for(const key of order)Object.defineProperty(result,key,{value:row[key],enumerable:true,writable:true,configurable:true})
+ return result
+}
+/** لا يدّعي اكتمال الترتيب عندما توجد صفوف قديمة بلا دليل. */
+export function hasCoreFieldOrder(db:Database.Database):boolean {
+ assertDomainReadContext(db)
+ const tables=[...specs.map(spec=>spec.table),...specs.flatMap(spec=>spec.child?[spec.child.table]:[])]
+ return tables.every(table=>!(db.prepare(`SELECT 1 FROM ${table} WHERE json_type(extension_json,'$.order') IS NOT 'array' LIMIT 1`).get()))
+}
 function assertIsolated(db: Database.Database): void {
  if (db.name !== ':memory:' || db.readonly || db.pragma('foreign_keys', {simple:true}) !== 1) throw new Error('يتطلب اختبار المخطط قاعدة ذاكرة مستقلة ومفاتيح خارجية مفعلة')
 }
@@ -79,14 +93,14 @@ export function importCoreDomainDraft(db: Database.Database, snapshot: string): 
      modules=row.enabledModules;present.push('enabledModules')
     }
     if (spec.child) { if (!Array.isArray(row.lines) || !row.lines.every(object)) throw new Error('أسطر المستند غير صالحة'); present.push('lines') }
-    insert.run(position,...values,JSON.stringify({present,extra,...(spec.child ? {lineCount:(row.lines as Obj[]).length} : {}),...(modules ? {moduleCount:modules.length} : {})}))
+    insert.run(position,...values,JSON.stringify({present,extra,order:Object.keys(row),...(spec.child ? {lineCount:(row.lines as Obj[]).length} : {}),...(modules ? {moduleCount:modules.length} : {})}))
     if (spec.child) {
      const child=spec.child, names=['document_id','position',...child.fields.map(field=>field.column),'extension_json']
      const add=db.prepare(`INSERT INTO ${child.table} (${names.join(',')}) VALUES (${names.map(()=>'?').join(',')})`)
      for (const [linePosition,line] of (row.lines as Obj[]).entries()) {
       const keys=new Set(child.fields.map(field=>field.key)), present=child.fields.filter(field=>own(line,field.key)).map(field=>field.key)
       const extra=Object.fromEntries(Object.entries(line).filter(([key])=>!keys.has(key)))
-      add.run(row.id,linePosition,...child.fields.map(field=>encode(field,line)),JSON.stringify({present,extra}))
+      add.run(row.id,linePosition,...child.fields.map(field=>encode(field,line)),JSON.stringify({present,extra,order:Object.keys(line)}))
      }
     }
     if(modules) {const add=db.prepare('INSERT INTO domain_branch_modules(branch_id,position,module) VALUES(?,?,?)'); modules.forEach((module,index)=>add.run(row.id,index,module))}
@@ -136,7 +150,7 @@ export function exportCoreDomainDraft(db: Database.Database): Record<string, Obj
       else if(line[field.column]!==null) throw new Error('حقل سطر غير معلن')
       encode(field,decoded)
      }
-     return decoded
+     return applyRecordedOrder(decoded,meta.order)
     })
    }
    if(spec.source==='branches') {
@@ -144,7 +158,7 @@ export function exportCoreDomainDraft(db: Database.Database): Record<string, Obj
     if (modules.some((entry,index)=>entry.position!==index) || (!present.has('enabledModules') && modules.length) || (present.has('enabledModules') && (!Number.isSafeInteger(metadata.moduleCount) || metadata.moduleCount!==modules.length))) throw new Error('عدد أو ترتيب أقسام الفرع غير صالح')
     if(present.has('enabledModules')) result.enabledModules=modules.map(x=>x.module)
    }
-   return result
+   return applyRecordedOrder(result,metadata.order)
   })]
  }))})()
 }
