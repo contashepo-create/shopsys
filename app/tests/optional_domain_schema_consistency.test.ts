@@ -20,6 +20,14 @@ describe('تعريفات مجال اليومية والبنود المضمنة',
    expect(optionalUnifiedDomainSql(db)).toHaveLength(0)
   }finally{reference.close();db.close();rmSync(dir,{recursive:true,force:true})}
  })
+ it('يرفض مجموعة حصر مكتملة إن غاب مخطط البنود السابق لها',()=>{
+  const db=new Database(':memory:');try{
+   db.exec('CREATE TABLE domain_projects(id INTEGER PRIMARY KEY); CREATE TABLE domain_journal_entries(id INTEGER PRIMARY KEY)')
+   db.exec(readFileSync(new URL('../desktop/sqlite/design/daily-work-domain.sql',import.meta.url),'utf8'))
+   db.exec(readFileSync(new URL('../desktop/sqlite/design/project-survey-domain.sql',import.meta.url),'utf8'))
+   expect(()=>optionalUnifiedDomainSql(db)).toThrow(/غير متسلسلة/)
+  }finally{db.close()}
+ })
  it('يرفض مخططاً جزئياً بدلاً من تفسيره كمخطط مكتمل',()=>{
   const db=new Database(':memory:');try{
    db.exec('CREATE TABLE domain_daily_workers(id INTEGER PRIMARY KEY)')

@@ -8,10 +8,13 @@ const definitions = [
 /** يقبل مخططاً كاملاً أو غائباً؛ لا يفترض جاهزية مخطط جزئي. */
 export function optionalUnifiedDomainSql(db:Database.Database):readonly string[]{
  const exists=db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?")
+ let missing=false
  return definitions.flatMap(({tables,sql})=>{
   const count=tables.filter(table=>Boolean(exists.get(table))).length
   if(count!==0&&count!==tables.length)throw new Error('مخطط المجال الاختياري غير مكتمل')
-  return count===tables.length?[sql]:[]
+  if(count===0){missing=true;return []}
+  if(missing)throw new Error('مجموعات المجال الاختياري غير متسلسلة')
+  return [sql]
  })
 }
 
