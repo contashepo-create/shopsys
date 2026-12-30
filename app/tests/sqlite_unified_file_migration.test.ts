@@ -329,6 +329,27 @@ describe('تركيب اللقطات في ملف SQLite منفصل تجريبيا
    expect(JSON.parse(after[0].payloadJson!)).toEqual(app);expect(JSON.parse(after[1].payloadJson!)).toEqual(data)
   }finally{x.close()}
  })
+ it('يحجز كاتب بيانات meta قبل فحص الوضع ويرفض الاتصال المتأخر بعد التفعيل',async()=>{
+  const x=await fixture();let competitor:Database.Database|undefined,old:ShopsysDatabase|undefined
+  try{
+   old=await ShopsysDatabase.open(join(x.dir,'source.db'))
+   competitor=new Database(join(x.dir,'source.db'));competitor.pragma('busy_timeout=0')
+   const original=x.database.isLifecycleSealed.bind(x.database)
+   let checked=false
+   x.database.isLifecycleSealed=()=>{
+    expect(x.database.raw.inTransaction).toBe(true)
+    expect(()=>competitor!.prepare("INSERT INTO meta(key,value) VALUES('unified_runtime_mode','active')").run()).toThrow(/locked|busy/i)
+    checked=true
+    return original()
+   }
+   x.database.setMeta('test-maintenance-marker','before')
+   expect(checked).toBe(true);expect(x.database.getMeta('test-maintenance-marker')).toBe('before')
+   x.database.isLifecycleSealed=original
+   await x.database.transitionUnifiedRuntime('active')
+   expect(()=>old!.setMeta('test-maintenance-marker','late')).toThrow(/أعد تشغيل/)
+   expect(x.database.getMeta('test-maintenance-marker')).toBe('before')
+  }finally{competitor?.close();old?.close();x.close()}
+ })
  it('يُفعّل الوضع الدائم ويعود للقديم بعد كتابات لاحقة دون فقدها',async()=>{
   const x=await fixture();let runtime:ShopsysDatabase|undefined,legacy:ShopsysDatabase|undefined
   try{

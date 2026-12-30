@@ -397,9 +397,13 @@ export class ShopsysDatabase {
 
   /* ── meta ── */
   setMeta(key: string, value: string): void {
-    this.assertLifecycleWritable()
     if (key === 'unified_runtime_mode' || key === 'unified_rollback_roots_digest' || key === 'unified_rollback_sql_evidence') throw new Error('تغيير وضع المجال وأدلة الرجوع يتطلب مسار الصيانة المحجوز')
-    this.db.prepare('INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(key, value)
+    // امسك حجز الكاتب قبل فحص الوضع، حتى لا يُفعَّل المجال من اتصال آخر
+    // بين الفحص وكتابة المؤشر. عند الاستدعاء من معاملة الحفظ هذا savepoint.
+    this.db.transaction(() => {
+      this.assertLifecycleWritable()
+      this.db.prepare('INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(key, value)
+    }).immediate()
   }
 
   getMeta(key: string): string | null {
