@@ -315,6 +315,7 @@ describe('تركيب اللقطات في ملف SQLite منفصل تجريبيا
    const before=legacy.getSnapshot('shopsys-app'),app=JSON.parse(before.payloadJson!);app.state.theme=app.state.theme==='dark'?'light':'dark'
    legacy.saveSnapshot({storeName:'shopsys-app',expectedRevision:before.revision,payloadJson:JSON.stringify(app)})
    const current=legacy.getSnapshotPair(),digest=legacy.getMeta('unified_rollback_roots_digest')
+   expect(()=>legacy!.setMeta('unified_rollback_roots_digest','forged')).toThrow(/الصيانة المحجوز/)
    legacy.raw.prepare("DELETE FROM meta WHERE key='unified_rollback_roots_digest'").run()
    await expect(legacy.transitionUnifiedRuntime('active')).rejects.toThrow(/أصل الإسقاط/)
    expect(legacy.getSnapshotPair()).toEqual(current);expect(legacy.getMeta('unified_runtime_mode')).toBeNull()

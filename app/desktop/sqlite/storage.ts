@@ -375,7 +375,7 @@ export class ShopsysDatabase {
   /* ── meta ── */
   setMeta(key: string, value: string): void {
     this.assertLifecycleWritable()
-    if (key === 'unified_runtime_mode') throw new Error('تغيير وضع المجال يتطلب مسار الصيانة المحجوز')
+    if (key === 'unified_runtime_mode' || key === 'unified_rollback_roots_digest') throw new Error('تغيير وضع المجال وأدلة الرجوع يتطلب مسار الصيانة المحجوز')
     this.db.prepare('INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(key, value)
   }
 
