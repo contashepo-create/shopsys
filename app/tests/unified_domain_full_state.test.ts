@@ -52,6 +52,18 @@ describe('تركيب تصميم اللقطتين كاملاً في ذاكرة SQ
    expect(()=>exportUnifiedDomainDraft(db)).toThrow(/اختلاف/)
   }finally{db.close()}
  })
+ it('يركب بنود الكميات من تصميم معزول مع حماية شريحة التغيير والامتداد',()=>{
+  const db=memory(),raw=snapshots(),data=JSON.parse(raw['shopsys-data'])
+  data.state.boqItems=[{id:20,projectId:6,sectionId:null,code:'1',nameAr:'بند',notes:'ملاحظات',descriptionAr:'وصف',unit:'م',qty:2,unitPriceMinor:100,estCostMinor:50,progressPercent:25,quantityChange:{orderId:40,originalBoqItemId:19,legacy:'قديم'}}]
+  raw['shopsys-data']=JSON.stringify(data)
+  try{
+   db.exec(readFileSync(new URL('../desktop/sqlite/design/boq-domain.sql',import.meta.url),'utf8'))
+   importUnifiedDomainDraft(db,raw)
+   expect(JSON.parse(JSON.stringify(exportUnifiedDomainDraft(db)['shopsys-data']))).toEqual(data)
+   db.exec('DELETE FROM domain_boq_quantity_changes')
+   expect(()=>exportUnifiedDomainDraft(db)).toThrow()
+  }finally{db.close()}
+ })
  it('يرفض مخطط اليومية الجزئي قبل نشر نتيجة تركيب',()=>{
   const db=memory();try{
    db.exec('CREATE TABLE domain_daily_workers(id INTEGER PRIMARY KEY)')

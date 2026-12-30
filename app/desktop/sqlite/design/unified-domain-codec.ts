@@ -12,6 +12,7 @@ import { importBusinessAccessDraft,verifyBusinessAccessDraft } from './business-
 import { importJournalLineBranchHistoryDraft,verifyJournalLineBranchHistoryDraft } from './journal-line-branch-history-codec.ts'
 import { verifyUnifiedMigrationEvidence } from './unified-migration-verification.ts'
 import { importDailyWorkDraft,exportDailyWorkDraft } from './daily-work-domain-codec.ts'
+import { importBoqDraft,exportBoqDraft } from './boq-domain-codec.ts'
 
 type Store='shopsys-data'|'shopsys-app'
 type Row=Record<string,unknown>
@@ -36,6 +37,12 @@ function hasDailyWorkSchema(db:Database.Database):boolean{
  if(found.length!==0&&found.length!==names.length)throw new Error('مخطط اليومية غير مكتمل')
  return found.length===names.length
 }
+function hasBoqSchema(db:Database.Database):boolean{
+ const names=['domain_boq_items','domain_boq_quantity_changes','domain_boq_manifest']
+ const found=names.filter(name=>db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(name))
+ if(found.length!==0&&found.length!==names.length)throw new Error('مخطط بنود الكميات غير مكتمل')
+ return found.length===names.length
+}
 function subset(source:Row,keys:readonly string[]):Row{return Object.fromEntries(keys.map(key=>[key,source[key]]))}
 /** يحفظ ترتيب مفاتيح اللقطة القديمة عند إعادة تسلسل جذور المجال المختومة. */
 function inTreeOrder(template:unknown,relational:unknown):unknown{
@@ -48,7 +55,7 @@ function inTreeOrder(template:unknown,relational:unknown):unknown{
  return relational
 }
 type Accounting = {journal:Row[];fiscalYears:Row[]}
-type Collections = {core:Record<string,Row[]>;accounting:Accounting;inventory:Record<string,Row[]>;finance:Record<string,Row[]>;daily?:Record<string,Row[]>}
+type Collections = {core:Record<string,Row[]>;accounting:Accounting;inventory:Record<string,Row[]>;finance:Record<string,Row[]>;daily?:Record<string,Row[]>;boq?:Row[]}
 /** تركيب الجذر من صفوف المجالات المتحققة، مع إبقاء الحقول غير المنقولة من الشجرة. */
 export function composeVerifiedRelationalState(tree:Record<Store,unknown>,collections:Collections):Record<Store,unknown>{
  const data=state(tree['shopsys-data']),app=state(tree['shopsys-app'])
@@ -61,12 +68,14 @@ export function composeVerifiedRelationalState(tree:Record<Store,unknown>,collec
  apply(inventory,collections.inventory,data,'المخزون')
  apply(finance,collections.finance,data,'مالية المشاريع')
  if(collections.daily)apply(daily,collections.daily,data,'اليومية')
+ if(collections.boq&&!same(collections.boq,data.boqItems))throw new Error('اختلاف تصميم بنود الكميات')
  if(!same(collections.accounting.journal,data.journal)||!same(collections.accounting.fiscalYears,app.fiscalYears))throw new Error('اختلاف تصميم المحاسبة')
  // التحقق الكامل يسبق أي تغيير حتى لا تُعاد حالة جزئية عند الفشل.
  for(const key of coreCollections)data[key]=inTreeOrder(data[key],collections.core[key])
  for(const key of inventory)data[key]=inTreeOrder(data[key],collections.inventory[key])
  for(const key of finance)data[key]=inTreeOrder(data[key],collections.finance[key])
  if(collections.daily)for(const key of daily)data[key]=inTreeOrder(data[key],collections.daily[key])
+ if(collections.boq)data.boqItems=inTreeOrder(data.boqItems,collections.boq)
  data.journal=inTreeOrder(data.journal,collections.accounting.journal)
  app.fiscalYears=inTreeOrder(app.fiscalYears,collections.accounting.fiscalYears)
  return tree
@@ -86,6 +95,7 @@ export function importUnifiedDomainDraft(db:Database.Database,raw:Record<Store,s
   importInventoryDomainDraft(db,subset(data,inventory))
   importProjectFinanceDraft(db,subset(data,finance))
   if(hasDailyWorkSchema(db))importDailyWorkDraft(db,subset(data,daily))
+  if(hasBoqSchema(db))importBoqDraft(db,data.boqItems)
   exportUnifiedDomainDraft(db)
  })()
 }
@@ -103,6 +113,7 @@ export function exportUnifiedDomainDraft(db:Database.Database):Record<Store,unkn
    core:exportCoreDomainDraft(db),accounting:exportAccountingDomainDraft(db),
    inventory:exportInventoryDomainDraft(db),finance:exportProjectFinanceDraft(db),
    ...(hasDailyWorkSchema(db)?{daily:exportDailyWorkDraft(db)}:{}),
+   ...(hasBoqSchema(db)?{boq:exportBoqDraft(db)}:{}),
   })
  })()
 }
