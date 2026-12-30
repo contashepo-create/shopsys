@@ -1,3 +1,4 @@
+import { assertDomainReadContext } from './domain-read-context.ts'
 /** تصميم تجريبي لمعنى JSON فقط في SQLite ذاكرة؛ لا يتصل بملف العميل أو يدّعي صحة الأعمال. */
 import type Database from 'better-sqlite3'
 import { isDeepStrictEqual } from 'node:util'
@@ -80,7 +81,7 @@ export function importStateTreeDraft(db:Database.Database,raw:Record<Store,strin
 }
 /** يفحص العدد والأبوة والترتيب قبل إعادة بناء شجرتي اللقطتين. */
 export function exportStateTreeDraft(db:Database.Database):Record<Store,Json>{
- isolated(db)
+ assertDomainReadContext(db)
  return db.transaction(()=>{
   const manifest=db.prepare('SELECT store,root_id,node_count FROM domain_state_tree_manifest').all() as {store:Store;root_id:number;node_count:number}[]
   if(manifest.length!==stores.length||stores.some(store=>!manifest.some(item=>item.store===store)))throw new Error('دليل اللقطات غير صالح')

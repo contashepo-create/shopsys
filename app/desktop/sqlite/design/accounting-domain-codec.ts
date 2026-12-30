@@ -1,3 +1,4 @@
+import { assertDomainReadContext } from './domain-read-context.ts'
 /** محول إثبات تصميم بالذاكرة فقط، لا يقرأ قاعدة تشغيل ولا يمثل ترحيلاً إنتاجياً. */
 import type Database from 'better-sqlite3'
 import { isDeepStrictEqual } from 'node:util'
@@ -71,7 +72,7 @@ export function importAccountingDomainDraft(db: Database.Database, journal: unkn
  })()
 }
 export function exportAccountingDomainDraft(db: Database.Database): {journal: Row[]; fiscalYears: Row[]} {
- isolated(db)
+ assertDomainReadContext(db)
  return db.transaction(()=>{
   const years=db.prepare('SELECT * FROM domain_fiscal_years ORDER BY position').all() as Row[]
   const entries=db.prepare('SELECT * FROM domain_journal_entries ORDER BY position').all() as Row[]

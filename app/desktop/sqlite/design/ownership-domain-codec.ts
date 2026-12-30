@@ -1,3 +1,4 @@
+import { assertDomainReadContext } from './domain-read-context.ts'
 /** تصنيف تجريبي لحقول الحالة في الذاكرة؛ لا يعد مخططاً نهائياً ولا صلاحية وصول. */
 import source from './domain-ownership-draft.json' with { type: 'json' }
 import type Database from 'better-sqlite3'
@@ -40,7 +41,7 @@ export function importOwnershipDraft(db:Database.Database):void{
  })()
 }
 export function verifyOwnershipDraft(db:Database.Database):void{
- isolated(db);db.transaction(()=>{
+ assertDomainReadContext(db);db.transaction(()=>{
   const source=fields(db),map=registry(),owners=db.prepare('SELECT store,node_id,field_key_utf16,responsibility,known FROM domain_state_field_ownership ORDER BY node_id').all() as Owner[]
   if(source.length!==owners.length)throw new Error('عدد حقول الملكية لا يطابق الحالة')
   for(let i=0;i<source.length;i++){

@@ -1,3 +1,4 @@
+import { assertDomainReadContext } from './domain-read-context.ts'
 /** تحويل تجريبي لبنود الكميات؛ غير متصل بمخطط التشغيل أو الواجهة. */
 import type Database from 'better-sqlite3'
 import { isDeepStrictEqual } from 'node:util'
@@ -61,7 +62,7 @@ export function importBoqDraft(db:Database.Database,input:unknown):void{
  })()
 }
 export function exportBoqDraft(db:Database.Database):Row[]{
- isolated(db)
+ assertDomainReadContext(db)
  const manifest=db.prepare('SELECT row_count FROM domain_boq_manifest WHERE id=1').get() as {row_count:number}|undefined
  const rows=db.prepare('SELECT * FROM domain_boq_items ORDER BY position').all() as Row[]
  if(!manifest||manifest.row_count!==rows.length)throw new Error('عدد البنود لا يطابق الدليل')

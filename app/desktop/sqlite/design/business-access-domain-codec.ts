@@ -1,3 +1,4 @@
+import { assertDomainReadContext } from './domain-read-context.ts'
 /** فهارس تجريبية لبعض المستندات والصلاحيات والضرائب فوق شجرة المصدر في الذاكرة. */
 import type Database from 'better-sqlite3'
 import { isDeepStrictEqual } from 'node:util'
@@ -49,7 +50,7 @@ export function importBusinessAccessDraft(db:Database.Database):void{
  })()
 }
 export function verifyBusinessAccessDraft(db:Database.Database):void{
- isolated(db);db.transaction(()=>{
+ assertDomainReadContext(db);db.transaction(()=>{
   const expected=calculate(db)
   for(const spec of specs){const columns=['node_id','store',spec.array?'position':'field_name',...spec.columns],where=spec.array?'':' WHERE field_name=?',stmt=db.prepare(`SELECT ${columns.join(',')} FROM ${spec.table}${where} ORDER BY node_id`).raw(),actual=spec.array?stmt.all():stmt.all(spec.key)
    if(!isDeepStrictEqual(actual,expected.get(spec.key)))throw new Error(`فهرس التصميم لا يطابق المصدر: ${spec.key}`)

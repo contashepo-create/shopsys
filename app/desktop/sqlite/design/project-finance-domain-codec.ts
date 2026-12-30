@@ -1,3 +1,4 @@
+import { assertDomainReadContext } from './domain-read-context.ts'
 /** تحويل تجريبي في SQLite الذاكرة فقط، ليس ترحيلاً إنتاجياً. */
 import type Database from 'better-sqlite3'
 import { isDeepStrictEqual } from 'node:util'
@@ -79,7 +80,7 @@ export function importProjectFinanceDraft(db:Database.Database,input:unknown):vo
  })()
 }
 export function exportProjectFinanceDraft(db:Database.Database):Record<string,Row[]>{
- isolated(db);return db.transaction(()=>{
+ assertDomainReadContext(db);return db.transaction(()=>{
   const manifest=db.prepare('SELECT collection,row_count FROM domain_project_finance_manifest').all() as {collection:string;row_count:number}[]
   if(manifest.length!==specs.length||manifest.some(item=>!specs.some(spec=>spec.source===item.collection)))throw new Error('دليل المجموعات غير صالح')
   return Object.fromEntries(specs.map(spec=>{

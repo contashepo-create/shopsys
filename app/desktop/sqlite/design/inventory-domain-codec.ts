@@ -1,3 +1,4 @@
+import { assertDomainReadContext } from './domain-read-context.ts'
 /** محول اختبارات للذاكرة فقط، لا يقرأ أو يكتب قاعدة تشغيل. */
 import type Database from 'better-sqlite3'
 import { isDeepStrictEqual } from 'node:util'
@@ -67,7 +68,7 @@ export function importInventoryDomainDraft(db: Database.Database, input: unknown
  })()
 }
 export function exportInventoryDomainDraft(db: Database.Database): Record<string, Row[]> {
- isolated(db)
+ assertDomainReadContext(db)
  return db.transaction(()=>{
   const manifest=db.prepare('SELECT collection,row_count FROM domain_inventory_manifest').all() as {collection:string;row_count:number}[]
   if(manifest.length!==specs.length || manifest.some(m=>!specs.some(spec=>spec.source===m.collection))) throw new Error('دليل المجموعات غير صالح')

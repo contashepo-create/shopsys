@@ -1,3 +1,4 @@
+import { assertDomainReadContext } from './domain-read-context.ts'
 /** تركيب تجريبي لمسودات المجال مع شجرة القيم، في قاعدة ذاكرة واحدة فقط. ليس ترحيلاً إنتاجياً. */
 import type Database from 'better-sqlite3'
 import { isDeepStrictEqual } from 'node:util'
@@ -141,7 +142,7 @@ export function importUnifiedDomainDraft(db:Database.Database,raw:Record<Store,s
 }
 /** لا يقر الاسترجاع إذا اختلفت مجالات ممثلة عن الشجرة المرجعية. */
 export function exportUnifiedDomainDraft(db:Database.Database):Record<Store,unknown>{
- isolated(db)
+ assertDomainReadContext(db)
  return db.transaction(()=>{
   const tree=exportStateTreeDraft(db),data=state(tree['shopsys-data']),app=state(tree['shopsys-app'])
   verifyEmbeddedAssetDraft(db)

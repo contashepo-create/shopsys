@@ -1,3 +1,4 @@
+import { assertDomainReadContext } from './domain-read-context.ts'
 /** فهرس تاريخي معزول؛ ليس تحققاً من صلاحية الفرع ولا ترحيلاً إلى الإنتاج. */
 import type Database from 'better-sqlite3'
 import { isDeepStrictEqual } from 'node:util'
@@ -29,7 +30,7 @@ export function importJournalLineBranchHistoryDraft(db:Database.Database):void{
  })()
 }
 export function verifyJournalLineBranchHistoryDraft(db:Database.Database):void{
- isolated(db);db.transaction(()=>{
+ assertDomainReadContext(db);db.transaction(()=>{
   const rows=db.prepare('SELECT entry_id,line_position,presence,branch_id FROM domain_journal_line_branch_history ORDER BY entry_id,line_position').raw().all()
   if(!isDeepStrictEqual(rows,expected(db)))throw new Error('اختلاف فرع سطر القيد التاريخي عن المصدر')
  })()

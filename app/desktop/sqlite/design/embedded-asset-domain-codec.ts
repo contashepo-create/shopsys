@@ -1,3 +1,4 @@
+import { assertDomainReadContext } from './domain-read-context.ts'
 /** جرد تجريبي للـ data URL في الذاكرة؛ لا ينقل ملفات أو يقرأ مسارات الجهاز. */
 import type Database from 'better-sqlite3'
 type Store='shopsys-data'|'shopsys-app'
@@ -45,7 +46,7 @@ export function importEmbeddedAssetDraft(db:Database.Database):void{
 }
 /** يراجع كل مرجع ومحتوى مقابل اللقطة، ويكشف محتوى مفقوداً أو مرجعاً إضافياً. */
 export function verifyEmbeddedAssetDraft(db:Database.Database):void{
- isolated(db);db.transaction(()=>{
+ assertDomainReadContext(db);db.transaction(()=>{
   const nodes=sourceNodes(db),assets=db.prepare(`SELECT r.store,r.node_id AS id,n.text_utf16,r.asset_id,a.metadata_utf16,a.encoding,a.content FROM domain_embedded_asset_refs r JOIN domain_embedded_assets a ON a.id=r.asset_id JOIN domain_state_tree_nodes n ON n.store=r.store AND n.id=r.node_id ORDER BY r.node_id`).all() as AssetRow[]
   const total=(db.prepare('SELECT COUNT(*) n FROM domain_embedded_assets').get() as {n:number}).n
   const refs=(db.prepare('SELECT COUNT(*) n FROM domain_embedded_asset_refs').get() as {n:number}).n

@@ -1,3 +1,4 @@
+import { assertDomainReadContext } from './domain-read-context.ts'
 /**
  * محوّل تصميم محصور في SQLite بالذاكرة لا قاعدة العميل. ليس ترحيلاً إنتاجياً.
  * يرفض البيانات أو العلاقات التي لا يمثلها المخطط بدلاً من تصحيحها أو تخمينها.
@@ -99,7 +100,7 @@ export function importCoreDomainDraft(db: Database.Database, snapshot: string): 
 }
 /** استرجاع تجريبي يحافظ على الترتيب وغياب الحقل مقابل null والحقول غير المعروفة. */
 export function exportCoreDomainDraft(db: Database.Database): Record<string, Obj[]> {
- assertIsolated(db)
+ assertDomainReadContext(db)
  return db.transaction(()=>{
   const manifest=db.prepare('SELECT collection,row_count FROM domain_core_manifest').all() as {collection:string;row_count:number}[]
   if(manifest.length!==specs.length || manifest.some(item=>!specs.some(spec=>spec.source===item.collection))) throw new Error('دليل مجموعات التصميم غير صالح')

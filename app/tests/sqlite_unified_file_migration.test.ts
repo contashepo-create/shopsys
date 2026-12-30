@@ -9,6 +9,7 @@ import { MIGRATIONS } from '../desktop/sqlite/schema.ts'
 import { createOptionalUnifiedDomainSql } from '../desktop/sqlite/optionalUnifiedDomainSql.ts'
 import { populateOptionalUnifiedDomain } from '../desktop/sqlite/optionalUnifiedDomainUpgrade.ts'
 import { readVerifiedUnifiedState } from '../desktop/sqlite/unifiedDomainReader.ts'
+import { exportUnifiedDomainDraft,importUnifiedDomainDraft } from '../desktop/sqlite/design/unified-domain-codec.ts'
 import { commitHistoryCheckedRestorePair } from '../desktop/sqlite/restorePairHistory.ts'
 import { useRawDataStore } from '../src/data/repo.ts'
 import { useAppStore } from '../src/stores/app.store.ts'
@@ -73,6 +74,24 @@ describe('تركيب اللقطات في ملف SQLite منفصل تجريبيا
    x.database.raw.prepare("UPDATE snapshots SET revision=revision+1 WHERE store_name='shopsys-app'").run()
    expect(()=>x.database.getVerifiedUnifiedSnapshotPair()).toThrow(/متقادم/)
   }finally{x.close()}
+ })
+ it('يقرأ صفوف ملف التشغيل مباشرة داخل معاملة ويمنع استيراد المسودة إليه',async()=>{
+  const x=await fixture();let runtime:ShopsysDatabase|undefined
+  try{
+   await x.database.transitionUnifiedRuntime('active')
+   runtime=await ShopsysDatabase.open(join(x.dir,'source.db'))
+   const before=runtime.getSnapshotPair(),db=runtime.raw
+   expect(()=>exportUnifiedDomainDraft(db)).toThrow(/معاملة ثابتة/)
+   const roots=db.transaction(()=>exportUnifiedDomainDraft(db))()
+   expect(JSON.parse(JSON.stringify(roots['shopsys-data']))).toEqual(JSON.parse(before[1].payloadJson!))
+   expect(()=>db.transaction(()=>importUnifiedDomainDraft(db,{'shopsys-app':before[0].payloadJson!,'shopsys-data':before[1].payloadJson!}))()).toThrow(/قاعدة ذاكرة/)
+   expect(()=>db.transaction(()=>{
+    db.prepare('UPDATE domain_core_manifest SET row_count=row_count+1 WHERE collection=?').run('customers')
+    expect(()=>runtime!.getSnapshot('shopsys-data')).toThrow()
+    throw new Error('rollback test')
+   })()).toThrow(/rollback test/)
+   expect(runtime.getSnapshotPair()).toEqual(before)
+  }finally{runtime?.close();x.close()}
  })
  it('يرفض القراءة والكتابة الفعلية عند فقد فهرس المجال دون تغيير اللقطات',async()=>{
   const x=await fixture();let runtime:ShopsysDatabase|undefined

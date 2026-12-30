@@ -7,7 +7,6 @@ import { exportUnifiedDomainDraft } from './design/unified-domain-codec.ts'
 import { decryptSnapshot } from '../snapshotKeyProbe.ts'
 import { assertUnifiedTableShape } from './unifiedDomainSchema.ts'
 
-const quote=(value:string):string=>`"${value.replace(/"/g,'""')}"`
 type Store='shopsys-app'|'shopsys-data'
 type Snapshot={store_name:Store;revision:number;payload_json:string|null;updated_at:string|null}
 export type VerifiedDomainSnapshot={storeName:Store;revision:number;payloadJson:string|null;updatedAt:string|null}
@@ -25,34 +24,29 @@ function readState(db:Database.Database, key?:Buffer, archived=false):{snapshots
   if(markers.some(row=>!['shopsys-app','shopsys-data'].includes(row.store_name)))throw new Error('دليل حذف مخزن غير صالح')
   for(const row of snapshots){const marker=markers.find(item=>item.store_name===row.store_name);if(row.payload_json===null?marker?.revision!==row.revision:!!marker)throw new Error('دليل حذف اللقطة غير متطابق')}
   if((db.pragma('foreign_key_check') as unknown[]).length)throw new Error('مراجع قاعدة المجال غير صالحة')
+  // كان النسخ للذاكرة يعيد تطبيق قيود الصفوف والفهارس؛ لا نفقد هذا الحاجز
+  // عند القراءة المباشرة، حتى لو عُدلت القاعدة خارج التطبيق.
+  if(db.pragma('integrity_check',{simple:true})!=='ok')throw new Error('سلامة قاعدة المجال غير صالحة')
   const memory=new Database(':memory:')
   try{
    memory.pragma('foreign_keys=ON');for(const sql of [...UNIFIED_DOMAIN_SQL,...optionalUnifiedDomainSql(db)])memory.exec(sql)
-   return memory.transaction(()=>{
-    memory.pragma('defer_foreign_keys=ON')
-    const tables=(memory.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name GLOB 'domain_*' ORDER BY name").all() as {name:string}[]).map(row=>row.name)
-    for(const table of tables){
-     if(!/^domain_[a-z0-9_]+$/.test(table))throw new Error('اسم جدول مجال غير صالح')
-     assertUnifiedTableShape(memory,db,table)
-     const expected=memory.pragma(`table_info(${quote(table)})`) as {name:string}[]
-     const names=expected.map(col=>quote(col.name)).join(','),insert=memory.prepare(`INSERT INTO ${quote(table)} (${names}) VALUES (${expected.map(()=>'?').join(',')})`)
-     const rows=db.prepare(`SELECT ${names} FROM ${quote(table)} ORDER BY rowid`).safeIntegers(true).raw().iterate() as Iterable<unknown[]>
-     for(const row of rows)insert.run(...row)
+   // مرجع المخطط بالذاكرة فقط؛ البيانات تُقرأ من ملف التشغيل نفسه تحت
+   // معاملة القراءة الحالية، دون نسخ جداول المجال إلى قاعدة ثانية.
+   const tables=(memory.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name GLOB 'domain_*' ORDER BY name").all() as {name:string}[]).map(row=>row.name)
+   for(const table of tables)assertUnifiedTableShape(memory,db,table)
+   const exported=exportUnifiedDomainDraft(db)
+   const roots={'shopsys-app':JSON.stringify(exported['shopsys-app']),'shopsys-data':JSON.stringify(exported['shopsys-data'])}
+   const result=snapshots.map(row=>{
+    const payload=roots[row.store_name]
+    let stored=row.payload_json
+    if(stored?.startsWith('enc:')){
+     if(!key || key.length!==32)throw new Error(`اللقطة المشفرة ${row.store_name}: مفتاح الجهاز الأصلي غير متاح — لم تتغير البيانات`)
+     try{stored=decryptSnapshot(stored,key)}catch{throw new Error(`تعذّر فك اللقطة المشفرة ${row.store_name}: المفتاح غير مطابق أو البيانات تالفة — لم تتغير البيانات`)}
     }
-    const exported=exportUnifiedDomainDraft(memory)
-    const roots={'shopsys-app':JSON.stringify(exported['shopsys-app']),'shopsys-data':JSON.stringify(exported['shopsys-data'])}
-    const result=snapshots.map(row=>{
-     const payload=roots[row.store_name]
-     let stored=row.payload_json
-     if(stored?.startsWith('enc:')){
-      if(!key || key.length!==32)throw new Error(`اللقطة المشفرة ${row.store_name}: مفتاح الجهاز الأصلي غير متاح — لم تتغير البيانات`)
-      try{stored=decryptSnapshot(stored,key)}catch{throw new Error(`تعذّر فك اللقطة المشفرة ${row.store_name}: المفتاح غير مطابق أو البيانات تالفة — لم تتغير البيانات`)}
-     }
-     if(!archived&&stored!==null&&!isDeepStrictEqual(JSON.parse(payload),JSON.parse(stored)))throw new Error(`بيانات المجال لا تطابق لقطة ${row.store_name}`)
-     return {storeName:row.store_name,revision:row.revision,payloadJson:row.payload_json===null?null:payload,updatedAt:row.updated_at}
-    })
-    return {snapshots:[result[0],result[1]] as const,roots}
-   })()
+    if(!archived&&stored!==null&&!isDeepStrictEqual(JSON.parse(payload),JSON.parse(stored)))throw new Error(`بيانات المجال لا تطابق لقطة ${row.store_name}`)
+    return {storeName:row.store_name,revision:row.revision,payloadJson:row.payload_json===null?null:payload,updatedAt:row.updated_at}
+   })
+   return {snapshots:[result[0],result[1]] as const,roots}
   } finally{memory.close()}
  })()
 }

@@ -1,3 +1,4 @@
+import { assertDomainReadContext } from './domain-read-context.ts'
 /** حفظ مهام المشروع ونسبة الإنجاز دون اشتقاق أو تغيير التاريخ. */
 import type Database from 'better-sqlite3'
 import { isDeepStrictEqual } from 'node:util'
@@ -47,7 +48,7 @@ export function importProjectTaskDraft(db:Database.Database,input:unknown):void{
  })()
 }
 export function exportProjectTaskDraft(db:Database.Database):Row[]{
- isolated(db)
+ assertDomainReadContext(db)
  const manifest=db.prepare('SELECT row_count FROM domain_project_task_manifest WHERE id=1').get() as {row_count:number}|undefined
  const records=db.prepare('SELECT * FROM domain_project_tasks ORDER BY position').all() as Row[]
  if(!manifest||manifest.row_count!==records.length)throw new Error('عدد المهام لا يطابق الدليل')

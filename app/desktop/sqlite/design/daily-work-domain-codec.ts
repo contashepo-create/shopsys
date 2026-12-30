@@ -1,3 +1,4 @@
+import { assertDomainReadContext } from './domain-read-context.ts'
 /** تصميم مستقل لعمال اليومية؛ لا يُسجَّل كترحيل أو يُوصل بمخزن التطبيق. */
 import type Database from 'better-sqlite3'
 import { isDeepStrictEqual } from 'node:util'
@@ -66,7 +67,7 @@ export function importDailyWorkDraft(db:Database.Database,input:unknown):void{
  })()
 }
 export function exportDailyWorkDraft(db:Database.Database):{dailyWorkers:Row[];dailyWorkRecords:Row[]}{
- isolated(db)
+ assertDomainReadContext(db)
  const result:{dailyWorkers:Row[];dailyWorkRecords:Row[]}={dailyWorkers:[],dailyWorkRecords:[]}
  for(const [key,table,fields] of [['dailyWorkers','domain_daily_workers',worker],['dailyWorkRecords','domain_daily_work_records',record]] as const){
   const manifest=db.prepare('SELECT row_count FROM domain_daily_work_manifest WHERE collection=?').get(key) as {row_count:number}|undefined
