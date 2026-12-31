@@ -24,7 +24,9 @@ export function detectProjectTaskProgressCommand(before:string,after:string):Pro
   if(!['pending','in_progress','done'].includes(String(a.status))||b.status!==status)return null
   const originalProgress=b.progressPercent,originalStatus=b.status
   b.progressPercent=a.progressPercent;b.status=a.status
-  const onlyChange=isDeepStrictEqual(old,next)
+  // isDeepStrictEqual ignores object key order, but the persisted compatibility
+  // tree preserves it. Do not take this shortcut if any keys were reordered.
+  const onlyChange=isDeepStrictEqual(old,next)&&JSON.stringify(old)===JSON.stringify(next)
   b.progressPercent=originalProgress;b.status=originalStatus
   if(!onlyChange)return null
   return {id:a.id,position,projectId:a.projectId,previous:a.progressPercent,progress:originalProgress,oldStatus:String(a.status),status}

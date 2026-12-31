@@ -12,6 +12,9 @@ describe('تحديد أمر تقدم مهمة مستقل',()=>{
   expect(detectProjectTaskProgressCommand(wrap([task]),wrap([{...task,progressPercent:10}]))).toBeNull()
   expect(detectProjectTaskProgressCommand(wrap([task]),wrap([{...task,progressPercent:100,status:'pending'}]))).toBeNull()
   expect(detectProjectTaskProgressCommand(wrap([task]),wrap([{...task,progressPercent:30}],{other:1}))).toBeNull()
+  const {id,...remaining}=task
+  expect(detectProjectTaskProgressCommand(wrap([task]),wrap([{...remaining,id,progressPercent:30}]))).toBeNull()
+  expect(detectProjectTaskProgressCommand(JSON.stringify({version:1,state:{projectTasks:[task],metadata:{a:1,b:2}}}),JSON.stringify({version:1,state:{projectTasks:[{...task,progressPercent:30}],metadata:{b:2,a:1}}}))).toBeNull()
   expect(detectProjectTaskProgressCommand(wrap([task]),'{"state":{"projectTasks":[],"projectTasks":[]}}')).toBeNull()
  })
 })
