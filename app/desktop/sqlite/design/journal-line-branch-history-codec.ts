@@ -6,10 +6,16 @@ import { exportStateTreeDraft } from './state-tree-domain-codec.ts'
 type Row=Record<string,unknown>
 function isolated(db:Database.Database):void{if(db.name!==':memory:'||db.readonly||db.pragma('foreign_keys',{simple:true})!==1)throw new Error('يتطلب التصميم قاعدة ذاكرة مستقلة ومفاتيح خارجية مفعلة')}
 const object=(x:unknown):x is Row=>x!==null&&typeof x==='object'&&!Array.isArray(x)
-function expected(db:Database.Database):unknown[][]{
- const root=exportStateTreeDraft(db)['shopsys-data'];if(!object(root)||!object(root.state)||!Array.isArray(root.state.journal))throw new Error('حالة دفتر القيود غير صالحة')
+function expected(db:Database.Database,journal?:unknown):unknown[][]{
+ let source=journal
+ if(source===undefined){
+  const root=exportStateTreeDraft(db)['shopsys-data']
+  if(!object(root)||!object(root.state))throw new Error('حالة دفتر القيود غير صالحة')
+  source=root.state.journal
+ }
+ if(!Array.isArray(source))throw new Error('حالة دفتر القيود غير صالحة')
  const rows:unknown[][]=[]
- for(const entry of root.state.journal){
+ for(const entry of source){
   if(!object(entry)||typeof entry.id!=='number'||!Number.isSafeInteger(entry.id)||!Array.isArray(entry.lines))throw new Error('قيد تاريخي غير صالح')
   entry.lines.forEach((line,position)=>{
    if(!object(line))throw new Error('سطر تاريخي غير صالح')
@@ -29,9 +35,9 @@ export function importJournalLineBranchHistoryDraft(db:Database.Database):void{
   verifyJournalLineBranchHistoryDraft(db)
  })()
 }
-export function verifyJournalLineBranchHistoryDraft(db:Database.Database):void{
+export function verifyJournalLineBranchHistoryDraft(db:Database.Database,journal?:unknown):void{
  assertDomainReadContext(db);db.transaction(()=>{
   const rows=db.prepare('SELECT entry_id,line_position,presence,branch_id FROM domain_journal_line_branch_history ORDER BY entry_id,line_position').raw().all()
-  if(!isDeepStrictEqual(rows,expected(db)))throw new Error('اختلاف فرع سطر القيد التاريخي عن المصدر')
+  if(!isDeepStrictEqual(rows,expected(db,journal)))throw new Error('اختلاف فرع سطر القيد التاريخي عن المصدر')
  })()
 }

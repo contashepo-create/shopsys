@@ -150,10 +150,12 @@ export function exportUnifiedDomainDraft(db:Database.Database):Record<Store,unkn
   verifyEmbeddedAssetDraft(db)
   verifyOwnershipDraft(db)
   verifyBusinessAccessDraft(db)
-  verifyJournalLineBranchHistoryDraft(db)
+  const accounting=exportAccountingDomainDraft(db)
+  // دليل فرع السطر يطابق اليومية العلائقية مباشرة، ولا يحتاج نسخة الدفتر من الشجرة.
+  verifyJournalLineBranchHistoryDraft(db,accounting.journal)
   verifyUnifiedMigrationEvidence(db,data,app)
   return composeVerifiedRelationalState(tree,{
-   core:exportCoreDomainDraft(db),coreOrderRecorded:hasCoreFieldOrder(db),accounting:exportAccountingDomainDraft(db),
+   core:exportCoreDomainDraft(db),coreOrderRecorded:hasCoreFieldOrder(db),accounting,
    inventory:exportInventoryDomainDraft(db),finance:exportProjectFinanceDraft(db),
    ...(hasDailyWorkSchema(db)?{daily:exportDailyWorkDraft(db)}:{}),
    ...(hasBoqSchema(db)?{boq:exportBoqDraft(db)}:{}),
