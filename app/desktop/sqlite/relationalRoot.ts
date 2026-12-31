@@ -10,12 +10,13 @@ function orderedKeys(value:unknown,label:string):string[]{
 /** يستخرج الجزء غير المصنف وترتيب الحقول دون إسقاط حقول تاريخية غير معروفة. */
 export function splitRelationalRoot(root:unknown,collectionKeys:readonly string[]):RelationalRootParts{
  if(!object(root)||!object(root.state))throw new Error('غلاف الحالة غير صالح')
+ const state=root.state
  const unique=new Set(collectionKeys)
- if(unique.size!==collectionKeys.length||collectionKeys.some(key=>!Object.hasOwn(root.state,key)))throw new Error('مجموعات غلاف الحالة غير مكتملة')
+ if(unique.size!==collectionKeys.length||collectionKeys.some(key=>!Object.hasOwn(state,key)))throw new Error('مجموعات غلاف الحالة غير مكتملة')
  const outer:Row=Object.create(null) as Row,remainder:Row=Object.create(null) as Row,collections:Row=Object.create(null) as Row
  for(const key of Object.keys(root))if(key!=='state')define(outer,key,root[key])
- for(const key of Object.keys(root.state))define(unique.has(key)?collections:remainder,key,root.state[key])
- return {rootKeys:Object.keys(root),stateKeys:Object.keys(root.state),outer,remainder,collections}
+ for(const key of Object.keys(state))define(unique.has(key)?collections:remainder,key,state[key])
+ return {rootKeys:Object.keys(root),stateKeys:Object.keys(state),outer,remainder,collections}
 }
 /** يفشل قبل الإرجاع عند تداخل الملكية أو اختفاء أي حقل من أدلة الترتيب. */
 export function composeRelationalRoot(parts:RelationalRootParts):Row{
