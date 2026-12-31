@@ -26,7 +26,7 @@ import { materializeUnifiedDomain, upgradeLegacyProjectCostProjection } from './
 import { readVerifiedUnifiedSnapshots, readVerifiedUnifiedState, readArchivedUnifiedState, type VerifiedDomainSnapshot } from './unifiedDomainReader.ts'
 import { refreshUnifiedDomain } from './unifiedDomainRefresh.ts'
 import { detectProjectTaskProgressCommand,applyProjectTaskProgressCommand,normalizeProjectTaskProgressCommand,buildVerifiedTaskProgressSession,applyProjectTaskProgressExplicit } from './projectTaskCommand.ts'
-import { normalizeDailyWorkRecordCommand,applyDailyWorkRecordExplicit } from './dailyWorkCommand.ts'
+import { normalizeDailyWorkRecordCommand,applyDailyWorkRecordExplicit,normalizeDailyWorkUpdateCommand,applyDailyWorkUpdateExplicit,normalizeDailyWorkSettleCommand,applyDailyWorkSettleExplicit } from './dailyWorkCommand.ts'
 import { optionalUnifiedDomainSql,createOptionalUnifiedDomainSql,createMissingOptionalUnifiedDomainSql,dropOptionalUnifiedDomainSql } from './optionalUnifiedDomainSql.ts'
 import { populateOptionalUnifiedDomain } from './optionalUnifiedDomainUpgrade.ts'
 import { decryptSnapshot } from '../snapshotKeyProbe.ts'
@@ -88,6 +88,12 @@ export interface SaveSnapshotInput {
   /** أمر علائقي صريح لإضافة سجل عمل يومي (المرحلة 3.4): يكتب صف السجل
    * وشجرة التوافق ودليل التكرار داخل المعاملة، بدل استبدال الحمولة كاملة. */
   dailyWorkRecordCommand?: unknown
+  /** أمر علائقي صريح لتعديل سجل عمل يومي (المرحلة 3.5): يكتب التعديل داخل
+   * المعاملة مع تحديث شجرة التوافق، بدل استبدال الحمولة كاملة. */
+  dailyWorkUpdateCommand?: unknown
+  /** أمر علائقي صريح لتسوية أجور عامل (المرحلة 3.5): يصرف الأجور غير المسددة
+   * بقيد محاسبي واحد في المعاملة، بدل استبدال الحمولة كاملة. */
+  dailyWorkSettleCommand?: unknown
 }
 
 export interface OutboxEventDto {
@@ -419,6 +425,24 @@ export class ShopsysDatabase {
           const dataPayload=verified.snapshots[1].payloadJson
           if(dataPayload===null)throw new Error('لقطة البيانات المتحقق منها مفقودة — تُرفض عملية سجل العمل اليومي')
           applyDailyWorkRecordExplicit(this.db,explicit,buildVerifiedTaskProgressSession(dataPayload))
+          return
+        }
+        if(input.storeName==='shopsys-data' && input.dailyWorkUpdateCommand!==undefined){
+          // مسار الأمر الصريح (المرحلة 3.5): تعديل سجل عمل يومي داخل المعاملة.
+          // أي فشل يلغي نشر اللقطة مع التغييرات.
+          const explicit=normalizeDailyWorkUpdateCommand(input.dailyWorkUpdateCommand)
+          const dataPayload=verified.snapshots[1].payloadJson
+          if(dataPayload===null)throw new Error('لقطة البيانات المتحقق منها مفقودة — تُرفض عملية تعديل سجل العمل اليومي')
+          applyDailyWorkUpdateExplicit(this.db,explicit,buildVerifiedTaskProgressSession(dataPayload))
+          return
+        }
+        if(input.storeName==='shopsys-data' && input.dailyWorkSettleCommand!==undefined){
+          // مسار الأمر الصريح (المرحلة 3.5): تسوية أجور عامل داخل المعاملة.
+          // أي فشل يلغي نشر اللقطة مع التغييرات.
+          const explicit=normalizeDailyWorkSettleCommand(input.dailyWorkSettleCommand)
+          const dataPayload=verified.snapshots[1].payloadJson
+          if(dataPayload===null)throw new Error('لقطة البيانات المتحقق منها مفقودة — تُرفض عملية تسوية العمل اليومي')
+          applyDailyWorkSettleExplicit(this.db,explicit,buildVerifiedTaskProgressSession(dataPayload))
           return
         }
         const stored=this.getSnapshotLegacy('shopsys-data')
