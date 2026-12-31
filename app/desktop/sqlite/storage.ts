@@ -25,6 +25,7 @@ import { projectJournalEntryLines, assertJournalLineProjectionCurrent } from './
 import { materializeUnifiedDomain, upgradeLegacyProjectCostProjection } from './unifiedDomainMigration.ts'
 import { readVerifiedUnifiedSnapshots, readVerifiedUnifiedState, readArchivedUnifiedState, type VerifiedDomainSnapshot } from './unifiedDomainReader.ts'
 import { refreshUnifiedDomain } from './unifiedDomainRefresh.ts'
+import { detectProjectTaskProgressCommand,applyProjectTaskProgressCommand } from './projectTaskCommand.ts'
 import { optionalUnifiedDomainSql,createOptionalUnifiedDomainSql,createMissingOptionalUnifiedDomainSql,dropOptionalUnifiedDomainSql } from './optionalUnifiedDomainSql.ts'
 import { populateOptionalUnifiedDomain } from './optionalUnifiedDomainUpgrade.ts'
 import { decryptSnapshot } from '../snapshotKeyProbe.ts'
@@ -392,7 +393,12 @@ export class ShopsysDatabase {
     if(input.storeName!=='shopsys-data' && input.storeName!=='shopsys-app')throw new Error('مخزن غير مدعوم في تحديث المجال')
     return this.db.transaction(()=>{
       const verified=readVerifiedUnifiedState(this.db,key)
-      const result=this.saveSnapshotLegacy(input, () => refreshUnifiedDomain(this.db,verified.roots,key,[input]))
+      const result=this.saveSnapshotLegacy(input, () => {
+        const stored=this.getSnapshotLegacy('shopsys-data')
+        const command=input.storeName==='shopsys-data' && stored.payloadJson!==null && !stored.payloadJson.startsWith('enc:') && !input.payloadJson.startsWith('enc:') && !(input.auditEvents?.length || input.journalEntries?.length)
+          ? detectProjectTaskProgressCommand(verified.roots['shopsys-data'],input.payloadJson) : null
+        if(!command || !applyProjectTaskProgressCommand(this.db,command,verified.snapshots[0].revision,verified.snapshots[1].revision))refreshUnifiedDomain(this.db,verified.roots,key,[input])
+      })
       if(!result.replayed){
         if(this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='domain_snapshot_tombstones'").get())this.db.prepare('DELETE FROM domain_snapshot_tombstones WHERE store_name=?').run(input.storeName)
         this.finalizeUnifiedDomainRevisions()

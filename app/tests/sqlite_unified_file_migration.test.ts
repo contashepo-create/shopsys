@@ -222,6 +222,31 @@ describe('تركيب اللقطات في ملف SQLite منفصل تجريبيا
    expect(reader.prepare("SELECT revision FROM snapshots WHERE store_name='shopsys-data'").get()).toEqual({revision:before.revision+1})
   }finally{reader?.close();x.close()}
  })
+ it('ينفذ أمر تقدم مهمة على الصف مباشرة ويتراجع عند فشل نشر التوافق',async()=>{
+  const x=await fixture();let runtime:ShopsysDatabase|undefined
+  try{
+   await x.database.transitionUnifiedRuntime('active');runtime=await ShopsysDatabase.open(join(x.dir,'source.db'))
+   let before=runtime.getSnapshot('shopsys-data'),data=JSON.parse(before.payloadJson!)
+   data.state.projects.push({id:200,clientId:null,code:'P-200',nameAr:'مشروع',clientName:'',contractValueMinor:1000,retentionPercent:0,startDate:'2026-01-01',status:'active',notes:''})
+   data.state.projectTasks.push({id:201,projectId:200,nameAr:'مهمة',startDate:'2026-01-01',endDate:'2026-02-01',progressPercent:0,status:'pending',boqItemId:null})
+   runtime.saveSnapshot({storeName:'shopsys-data',expectedRevision:before.revision,payloadJson:JSON.stringify(data)})
+   runtime.raw.exec("CREATE TEMP TRIGGER disallow_full_tree BEFORE DELETE ON main.domain_state_tree_nodes BEGIN SELECT RAISE(ABORT,'full-tree-rebuild'); END")
+   before=runtime.getSnapshot('shopsys-data');data=JSON.parse(before.payloadJson!)
+   data.state.projectTasks[0].progressPercent=40;data.state.projectTasks[0].status='in_progress'
+   runtime.saveSnapshot({storeName:'shopsys-data',expectedRevision:before.revision,payloadJson:JSON.stringify(data)})
+   expect(runtime.raw.prepare('SELECT progress_percent,status_utf16 FROM domain_project_tasks WHERE id=201').get()).toEqual({progress_percent:40,status_utf16:Buffer.from('in_progress','utf16le')})
+   expect(JSON.parse(runtime.getSnapshot('shopsys-data').payloadJson!).state.projectTasks[0].progressPercent).toBe(40)
+   before=runtime.getSnapshot('shopsys-data');data=JSON.parse(before.payloadJson!)
+   data.state.projectTasks[0].progressPercent=80;data.state.projectTasks[0].nameAr='تعديل آخر'
+   expect(()=>runtime!.saveSnapshot({storeName:'shopsys-data',expectedRevision:before.revision,payloadJson:JSON.stringify(data)})).toThrow(/full-tree-rebuild/)
+   expect(runtime.getSnapshot('shopsys-data')).toEqual(before)
+   runtime.raw.exec("CREATE TEMP TRIGGER reject_task_snapshot BEFORE UPDATE ON main.snapshots WHEN NEW.store_name='shopsys-data' BEGIN SELECT RAISE(ABORT,'task-snapshot-rejected'); END")
+   data=JSON.parse(before.payloadJson!);data.state.projectTasks[0].progressPercent=80
+   expect(()=>runtime!.saveSnapshot({storeName:'shopsys-data',expectedRevision:before.revision,payloadJson:JSON.stringify(data)})).toThrow(/task-snapshot-rejected/)
+   expect(runtime.getSnapshot('shopsys-data')).toEqual(before)
+   expect(runtime.raw.prepare('SELECT progress_percent FROM domain_project_tasks WHERE id=201').get()).toEqual({progress_percent:40})
+  }finally{runtime?.close();x.close()}
+ })
  it('يحدّث صف العامل مباشرة مع بقاء المفاتيح، ويعيد ترتيب الصفوف والتراجع ذرياً',async()=>{
   const x=await fixture();let runtime:ShopsysDatabase|undefined
   try{
