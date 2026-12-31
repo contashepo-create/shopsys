@@ -25,7 +25,7 @@ import { projectJournalEntryLines, assertJournalLineProjectionCurrent } from './
 import { materializeUnifiedDomain, upgradeLegacyProjectCostProjection } from './unifiedDomainMigration.ts'
 import { readVerifiedUnifiedSnapshots, readVerifiedUnifiedState, readArchivedUnifiedState, type VerifiedDomainSnapshot } from './unifiedDomainReader.ts'
 import { refreshUnifiedDomain } from './unifiedDomainRefresh.ts'
-import { detectProjectTaskProgressCommand,applyProjectTaskProgressCommand } from './projectTaskCommand.ts'
+import { detectProjectTaskProgressCommand,applyProjectTaskProgressCommand,normalizeProjectTaskProgressCommand,buildVerifiedTaskProgressSession,applyProjectTaskProgressExplicit } from './projectTaskCommand.ts'
 import { optionalUnifiedDomainSql,createOptionalUnifiedDomainSql,createMissingOptionalUnifiedDomainSql,dropOptionalUnifiedDomainSql } from './optionalUnifiedDomainSql.ts'
 import { populateOptionalUnifiedDomain } from './optionalUnifiedDomainUpgrade.ts'
 import { decryptSnapshot } from '../snapshotKeyProbe.ts'
@@ -81,6 +81,9 @@ export interface SaveSnapshotInput {
   idempotencyKey?: string
   auditEvents?: readonly AuditEventDto[]
   journalEntries?: readonly JournalEntryDto[]
+  /** أمر علائقي صريح لتقدم المهمة (المرحلة 3.3): يكتب صفوف المجال من
+   * مدخلات محددة وجلسة متحقق منها داخل المعاملة، بدل اكتشاف فرق اللقطة. */
+  projectTaskProgressCommand?: unknown
 }
 
 export interface OutboxEventDto {
@@ -394,6 +397,17 @@ export class ShopsysDatabase {
     return this.db.transaction(()=>{
       const verified=readVerifiedUnifiedState(this.db,key)
       const result=this.saveSnapshotLegacy(input, () => {
+        if(input.storeName==='shopsys-data' && input.projectTaskProgressCommand!==undefined){
+          // مسار الأمر الصريح (المرحلة 3.3): مدخلات محددة وجلسة متحقق منها في
+          // الخادم، لا اكتشاف فرق لقطة. أي فشل يلغي نشر اللقطة مع التغييرات.
+          const explicit=normalizeProjectTaskProgressCommand(input.projectTaskProgressCommand)
+          // الجلسة المتحقق منها تُبنى من لقطة البيانات المتحقق منها (المستخدمون
+          // والجلسات جزء من حالة البيانات)، لا من لقطة التطبيق ولا من الحمولة المرسلة.
+          const dataPayload=verified.snapshots[1].payloadJson
+          if(dataPayload===null)throw new Error('لقطة البيانات المتحقق منها مفقودة — تُرفض عملية المهمة')
+          applyProjectTaskProgressExplicit(this.db,explicit,buildVerifiedTaskProgressSession(dataPayload))
+          return
+        }
         const stored=this.getSnapshotLegacy('shopsys-data')
         // Compare plaintext only in memory; the snapshot itself remains exactly as
         // supplied. Invalid or unavailable keys fall through to the conservative

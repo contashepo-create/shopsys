@@ -52,21 +52,21 @@
     },
     {
       "file": "src/data/persistentStorage.ts",
-      "line": 1084,
+      "line": 1108,
       "receiver": "localStorage",
       "operation": "getItem",
       "keyExpression": "name"
     },
     {
       "file": "src/data/persistentStorage.ts",
-      "line": 1085,
+      "line": 1109,
       "receiver": "localStorage",
       "operation": "setItem",
       "keyExpression": "name"
     },
     {
       "file": "src/data/persistentStorage.ts",
-      "line": 1086,
+      "line": 1110,
       "receiver": "localStorage",
       "operation": "removeItem",
       "keyExpression": "name"
@@ -213,28 +213,28 @@
     },
     {
       "file": "src/data/syncRunner.ts",
-      "line": 119,
+      "line": 122,
       "receiver": "localStorage",
       "operation": "getItem",
       "keyExpression": "CONFLICT_SNAPSHOTS_KEY"
     },
     {
       "file": "src/data/syncRunner.ts",
-      "line": 127,
+      "line": 130,
       "receiver": "localStorage",
       "operation": "setItem",
       "keyExpression": "CONFLICT_SNAPSHOTS_KEY"
     },
     {
       "file": "src/data/syncRunner.ts",
-      "line": 168,
+      "line": 171,
       "receiver": "localStorage",
       "operation": "getItem",
       "keyExpression": "CONFLICT_SNAPSHOTS_KEY"
     },
     {
       "file": "src/data/syncRunner.ts",
-      "line": 180,
+      "line": 183,
       "receiver": "localStorage",
       "operation": "getItem",
       "keyExpression": "CONFLICT_SNAPSHOTS_KEY"
