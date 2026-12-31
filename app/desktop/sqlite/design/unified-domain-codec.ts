@@ -1,3 +1,4 @@
+import { composeRelationalRoot,splitRelationalRoot } from '../relationalRoot.ts'
 import { assertDomainReadContext } from './domain-read-context.ts'
 /** تركيب تجريبي لمسودات المجال مع شجرة القيم، في قاعدة ذاكرة واحدة فقط. ليس ترحيلاً إنتاجياً. */
 import type Database from 'better-sqlite3'
@@ -166,6 +167,13 @@ export function exportUnifiedDomainDraft(db:Database.Database):Record<Store,unkn
   // الأعداد ومجاميع القيود وكميات الأصناف تتحقق من الحالة المركبة من الصفوف
   // بعد اجتياز المطابقة، لا من نسخة المجموعات في الشجرة مباشرة.
   verifyUnifiedMigrationEvidence(db,state(result['shopsys-data']),state(result['shopsys-app']))
-  return result
+  // الغلاف النهائي يجمع الجزء غير المصنف وصفوف المجال كلّاً على حدة؛
+  // المطابقة أعلاه تبقى مطلوبة إلى اكتمال ترحيل الحاوية وحراسها.
+  const dataKeys=[...coreCollections,...inventory,...finance,'journal',
+   ...(hasDailyWorkSchema(db)?daily:[]),...(hasBoqSchema(db)?['boqItems']:[]),
+   ...(hasProjectSurveySchema(db)?['projectSurveys']:[]),...(hasVoucherSchema(db)?['vouchers']:[]),
+   ...(hasProjectTaskSchema(db)?['projectTasks']:[]),...(hasBondSchema(db)?['bonds']:[])]
+  return {'shopsys-data':composeRelationalRoot(splitRelationalRoot(result['shopsys-data'],dataKeys)),
+   'shopsys-app':composeRelationalRoot(splitRelationalRoot(result['shopsys-app'],['fiscalYears']))}
  })()
 }
