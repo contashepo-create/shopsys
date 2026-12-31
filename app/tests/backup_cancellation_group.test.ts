@@ -62,3 +62,37 @@ it('لا يغلق القاعدة أو يبدأ المثبّت إذا لم تنت
  expect(backup).not.toHaveBeenCalled();expect(close).not.toHaveBeenCalled();expect(install).not.toHaveBeenCalled();expect(exit).not.toHaveBeenCalled()
  finish!();await previous
 })
+
+it('يمنع إغلاق اتصال SQLite أثناء نسخة مسجلة حتى بعد إلغائها، ثم يسمح بعد انتهائها',async()=>{
+ const {default: Database}=await import('better-sqlite3')
+ const db=new Database(':memory:'),group=new BackupCancellationGroup()
+ db.exec('CREATE TABLE evidence (id INTEGER); INSERT INTO evidence VALUES (17)')
+ let finish:(()=>void)|undefined
+ const pending=group.run(undefined,async()=>new Promise<void>(resolve=>{finish=resolve}))
+ group.cancelAll()
+ const close=()=>{group.assertIdleBeforeClose();db.close()}
+ expect(close).toThrow(/نسخة من قاعدة البيانات لا تزال جارية/)
+ expect(db.prepare('SELECT id FROM evidence').get()).toEqual({id:17})
+ finish!();await pending;expect(close).not.toThrow()
+})
+
+it('رفض الإغلاق بسبب نسخة نشطة يلغي النقل ويستأنف الواجهة دون تغيير مؤشر القاعدة',async()=>{
+ const {moveDatabaseWithRecovery}=await import('../desktop/databaseMove.ts')
+ const group=new BackupCancellationGroup();let finish:(()=>void)|undefined
+ const pending=group.run(undefined,async()=>new Promise<void>(resolve=>{finish=resolve}))
+ const close=vi.fn(),copy=vi.fn(),point=vi.fn(),reopen=vi.fn(),resume=vi.fn()
+ await expect(moveDatabaseWithRecovery({flush:async()=>{},close:()=>{group.assertIdleBeforeClose();close()},copy,point,reopenOriginal:reopen,resume})).rejects.toThrow(/نسخة من قاعدة البيانات/)
+ expect(close).not.toHaveBeenCalled();expect(copy).not.toHaveBeenCalled();expect(point).not.toHaveBeenCalled();expect(reopen).not.toHaveBeenCalled();expect(resume).toHaveBeenCalledTimes(1)
+ finish!();await pending
+})
+
+it('منافذ الاستعادة والنقل تحرس الإغلاق، والتصدير يسجل نسخته الساخنة',async()=>{
+ const {readFileSync}=await import('node:fs')
+ const source=readFileSync(new URL('../desktop/main.ts',import.meta.url),'utf8')
+ const restore=source.slice(source.indexOf("ipcMain.handle('database:restoreFileBackup'"),source.indexOf("ipcMain.handle('database:chooseSecondaryBackupDir'"))
+ const move=source.slice(source.indexOf("ipcMain.handle('database:chooseDbLocation'"),source.indexOf('const flushRequests ='))
+ const exp=source.slice(source.indexOf("ipcMain.handle('database:exportCopy'"),source.indexOf("ipcMain.handle('keyRecovery:status'"))
+ expect(restore).toMatch(/backupJobs\.assertIdleBeforeClose\(\)\s*database\.close\(\)/)
+ expect(move).toMatch(/backupJobs\.assertIdleBeforeClose\(\); database\.close\(\)/)
+ expect(exp).toMatch(/backupJobs\.run\(undefined,[\s\S]*copyOpenDatabaseSafely\(exportDatabase\.raw/)
+})

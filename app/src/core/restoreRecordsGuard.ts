@@ -1,5 +1,5 @@
 /** منع إسقاط هويات السجلات الأساسية عند الاستعادة؛ ليس فحصاً لصحة محتواها. */
-const GROUPS = ['branches', 'customers', 'suppliers', 'projects', 'items', 'warehouses', 'sales', 'purchases', 'saleReturns', 'purchaseReturns', 'stockMoves'] as const
+const GROUPS = ['branches', 'customers', 'suppliers', 'projects', 'items', 'warehouses', 'sales', 'purchases', 'saleReturns', 'purchaseReturns', 'stockMoves', 'vouchers'] as const
 
 type Snapshot = Record<string, unknown>
 function identities(state: Snapshot, group: typeof GROUPS[number]): Set<number> {

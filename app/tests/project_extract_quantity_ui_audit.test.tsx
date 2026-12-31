@@ -27,13 +27,27 @@ it('من واجهة المستخلص الجاري ثم الختامي: يطاب�
  const close = within(dialog).getByRole('button', { name: /إغلاق/ })
  fireEvent.click(close)
  fireEvent.click(screen.getByText('إصدار مستخلص جديد (فاتورة للعميل)'))
- fireEvent.change(screen.getByLabelText('كمية البند 1'), { target: { value: '1000' } })
+ fireEvent.change(screen.getByLabelText('كمية البند 1'), { target: { value: '800' } })
  fireEvent.click(screen.getByLabelText('مستخلص ختامي للمشروع'))
  expect(screen.getAllByText(/المتبقي/).length).toBeGreaterThan(0)
  fireEvent.click(screen.getByLabelText(/راجعت حصر جميع البنود/))
  fireEvent.click(screen.getByText('اعتماد المستخلص وإصدار الفاتورة'))
  await waitFor(() => expect(S().projectExtracts[1]?.lines?.[0]).toMatchObject({ prevExecutedQty: 200, newExecutedQty: 1000 }))
  expect(S().projectExtracts[1].totals.grossMinor).toBe(80000)
+})
+
+it('يدخل كل مستخلص كمية الفترة ويحسب السابق والتراكمي وقيمة الفترة فقط', async () => {
+ const project = S().projects[0], boq = S().boqItems[0]
+ S().addProjectExtract({ projectId: project.id, description: 'سابق', payment: 'credit', vatPercent: 0, extractQtyLines: [{ boqItemId: boq.id, cumulativeQty: 100 }] })
+ render(<MemoryRouter><ProjectExtractsPage /></MemoryRouter>)
+ fireEvent.click(screen.getByText('إصدار مستخلص جديد (فاتورة للعميل)'))
+ expect(screen.getByRole('button', { name: 'كمية هذا المستخلص' }).getAttribute('aria-pressed')).toBe('true')
+ fireEvent.change(screen.getByLabelText('كمية البند 1'), { target: { value: '100' } })
+ const row = document.querySelector('[data-extract-qty-row]')!
+ expect(row.textContent).toContain('200')
+ fireEvent.click(screen.getByText('اعتماد المستخلص وإصدار الفاتورة'))
+ await waitFor(() => expect(S().projectExtracts[1]?.lines?.[0]).toMatchObject({ prevExecutedQty: 100, newExecutedQty: 200, lineValueMinor: 10000 }))
+ expect(S().projectExtracts[1].totals.grossMinor).toBe(10000)
 })
 
 it('يحافظ على الكمية عند التبديل بين الجاري والتراكمي ويرفض الزيادة ويتطلب تأكيد الختامي بعد تعديل المدخل', () => {
@@ -62,7 +76,7 @@ it('يطلب موافقة ظاهرة على تقدير الكمية عند ال�
  S().addProjectExtract({ projectId: project.id, description: 'قديم', payment: 'credit', vatPercent: 0, extractLines: [{ boqItemId: boq.id, newProgressPercent: 20 }] })
  render(<MemoryRouter><ProjectExtractsPage /></MemoryRouter>)
  fireEvent.click(screen.getByText('إصدار مستخلص جديد (فاتورة للعميل)'))
- fireEvent.change(screen.getByLabelText('كمية البند 1'), { target: { value: '856' } })
+ fireEvent.change(screen.getByLabelText('كمية البند 1'), { target: { value: '656' } })
  expect(screen.getByRole('alert').textContent).toContain('تقديرية')
  expect(S().projectExtracts).toHaveLength(1)
  fireEvent.click(screen.getByLabelText(/راجعت الكميات السابقة التقديرية/))

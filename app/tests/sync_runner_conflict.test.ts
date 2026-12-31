@@ -649,3 +649,23 @@ it('يرفض لقطة تعارض تخفض العداد ويقبل جزئية ل�
     expect((await restoreConflictSnapshot(at)).ok).toBe(true); expect(useRawDataStore.getState().letterNumberCounters['branch-2:2026']).toBe(5)
   } finally { useRawDataStore.setState({ letterNumberCounters: original }) }
 })
+
+it('استعادة JSON تنتظر دورة مزامنة جارية وتمنع بدء دورة أو استعادة تعارض جديدة', async () => {
+  const { acquireRestoreWriterBarrier } = await import('../src/data/restoreWriterBarrier.ts')
+  let finish!: (value: { action: 'noop'; newRev: number; message: string }) => void
+  syncOnceMock.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+  const running = runSyncCycle()
+  let acquired = false
+  const pending = acquireRestoreWriterBarrier().then(release => { acquired = true; return release })
+  await Promise.resolve(); expect(acquired).toBe(false)
+  finish({ action: 'noop', newRev: 1, message: 'ok' })
+  await running
+  const release = await pending
+  try {
+    const cycle = await runSyncCycle()
+    expect(cycle.ok).toBe(false); expect(cycle.message).toContain('استعادة النسخة')
+    const restore = await restoreConflictSnapshot('2026-01-01T00:00:00.000Z')
+    expect(restore.ok).toBe(false); expect(restore.message).toContain('استعادة النسخة')
+    expect(syncOnceMock).toHaveBeenCalledTimes(1)
+  } finally { release() }
+})

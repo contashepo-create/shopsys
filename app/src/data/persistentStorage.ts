@@ -3,9 +3,12 @@ import { desktopBridge, type DesktopAuditEvent, type DesktopDatabaseBridge, type
 import { secureStorage } from './secureStorage.ts'
 import { assertQuantityChangeLinks } from '../core/projectExtractQuantity.ts'
 import { assertFinancialEntityProfiles, type FinancialEntityProfile } from '../core/financialEntities.ts'
+import { assertDailyWorkHistoryPreserved } from '../core/dailyWorkHistoryGuard.ts'
+import { assertBondHistoryPreserved } from '../core/bondHistoryGuard.ts'
 import { assertContactHistoriesPreserved } from '../core/customerProfile.ts'
 import { assertLetterCountersPreserved } from '../core/letterCounterHistoryGuard.ts'
 import { assertMaterialIssueHistoryPreserved } from '../core/materialIssueHistoryGuard.ts'
+import { assertProjectSurveyHistoryPreserved } from '../core/projectSurveyHistoryGuard.ts'
 import { assertProjectDocumentHistoryPreserved } from '../core/projectDocumentHistoryGuard.ts'
 import { assertProjectOperationalHistoryPreserved } from '../core/projectOperationalHistoryGuard.ts'
 import { assertProjectFinalHistoryPreserved, assertProjectFinancialHistoryPreserved } from '../core/projectFinancialHistoryGuard.ts'
@@ -190,6 +193,11 @@ export function mergeConcurrentSnapshots(base: string | null, local: string, rem
   const materialChanged = (side: Record<string, unknown>) => hasChanged(side, 'materialRequisitions')
   const materialBasisChanged = (side: Record<string, unknown>) => ['materialRequisitions', 'items', 'warehouses', 'transfers', 'purchases', 'sales', 'saleReturns', 'purchaseReturns', 'productionOrders', 'processingOrders', 'serials', 'batches', 'wastages', 'consumptions', 'stockMoves', 'journal', 'projectCosts', 'projects', 'employees', 'approvalFlows', 'approvalRequests', 'branches', 'activeBranchId', 'appUsers', 'currentUserId', 'loggedOut', 'roleOverrides', 'branchRoleOverrides', 'customRoles', 'customAccounts'].some(key => hasChanged(side, key))
   if (!jsonEqual(parseJsonValue(local), parseJsonValue(remote)) && ((materialChanged(localState) && materialBasisChanged(remoteState)) || (materialChanged(remoteState) && materialBasisChanged(localState)))) throw new Error('تعارض صرف المواد مع تعديل متزامن في أساس المخزون أو المشروع — أعد التحميل وراجع الإذن')
+  // تسوية اليومية تعتمد على العامل وسجلاته والخزينة والقيد وتكلفة المشروع؛
+  // دمج التعديلات المستقلة شكلياً قد يعتمد رصيداً أو أجراً تغير أثناء الصرف.
+  const dailyChanged = (side: Record<string, unknown>) => hasChanged(side, 'dailyWorkers') || hasChanged(side, 'dailyWorkRecords')
+  const dailyBasisChanged = (side: Record<string, unknown>) => ['dailyWorkers','dailyWorkRecords','journal','projectCosts','projects','treasuries','branches','activeBranchId','appUsers','currentUserId','loggedOut','roleOverrides','branchRoleOverrides','customRoles'].some(key => hasChanged(side, key))
+  if (!jsonEqual(parseJsonValue(local), parseJsonValue(remote)) && ((dailyChanged(localState) && dailyBasisChanged(remoteState)) || (dailyChanged(remoteState) && dailyBasisChanged(localState)))) throw new Error('تعارض أجور اليومية مع تغيير متزامن في أساس الصرف — أعد التحميل وراجع الأجور')
   const merged = mergeJson(parseJsonValue(base), parseJsonValue(local), parseJsonValue(remote))
   // 1.0.80 — الفروع المُصفَّرة (سجلاتها في اللقطة المدمجة) لا يُعدّ غياب صفوفها إسقاطاً للتاريخ في الحرّاس أدناه
   const wipedMerge = wipedBranchIds(persistedState(JSON.stringify(merged))?.branchWipeRecords)
@@ -205,9 +213,12 @@ export function mergeConcurrentSnapshots(base: string | null, local: string, rem
       if (previous) {
         const prior = wipedMerge.size ? withoutWipedBranchRows(previous, wipedMerge) : previous
         assertContactHistoriesPreserved(prior, state)
+        assertDailyWorkHistoryPreserved(prior, state)
+        assertBondHistoryPreserved(prior, state)
         assertLetterCountersPreserved(prior, state)
         assertMaterialIssueHistoryPreserved(prior, state)
         assertProjectDocumentHistoryPreserved(prior, state)
+        assertProjectSurveyHistoryPreserved(prior, state)
         assertProjectFinancialHistoryPreserved(prior, state)
         assertIfrsHistoryPreserved(prior, state)
         assertPayrollProjectHistoryPreserved(prior, state)
@@ -546,6 +557,19 @@ export function newJournalEntries(nextPayloadJson: string, previousPayloadJson: 
   if (next) assertPurchaseExpenseCancellationsSafe(next)
   if (next) assertPurchaseExpenseReversalsSafe(next)
   if (next) assertProjectContractFieldsSafe(next as unknown as Record<string, unknown>)
+  if (previousForGuards && JSON.stringify(previousForGuards.bonds) !== JSON.stringify(next?.bonds)) {
+    if (!next) throw new Error('تعذّر قراءة اللقطة الجديدة للتحقق من خطابات الضمان')
+    assertBondHistoryPreserved(previousForGuards, next)
+  }
+  // لا يجوز إسقاط تخصيص أجر معروف حتى عند حفظ لقطة بلا تعارض مراجعات.
+  if (previousForGuards && Array.isArray(previousForGuards.dailyWorkRecords)) {
+    if (!next) throw new Error('تعذّر قراءة اللقطة الجديدة للتحقق من أجور اليومية — لم يُحفظ التغيير')
+    if (JSON.stringify(previousForGuards.dailyWorkRecords) !== JSON.stringify(next.dailyWorkRecords) || JSON.stringify(previousForGuards.journal) !== JSON.stringify(next.journal)) assertDailyWorkHistoryPreserved(previousForGuards, next)
+  }
+  if (previousForGuards && Array.isArray(previousForGuards.projectSurveys) && previousForGuards.projectSurveys.length > 0) {
+    if (!next) throw new Error('تعذّر قراءة اللقطة الجديدة للتحقق من تاريخ الحصر')
+    if (JSON.stringify(previousForGuards.projectSurveys) !== JSON.stringify(next.projectSurveys) || JSON.stringify(previousForGuards.surveyDeletionRecords) !== JSON.stringify(next.surveyDeletionRecords)) assertProjectSurveyHistoryPreserved(previousForGuards, next)
+  }
   // حماية ختامي محفوظ عند كتابة لقطة غير متعارضة أيضاً، لا عند الدمج فقط.
   // لا نختلق أساساً للسجلات القديمة، ونراجع أيضاً تغيّر جدول الكميات.
   if (previousForGuards && Array.isArray(previousForGuards.projectExtracts) && previousForGuards.projectExtracts.some(row => row && typeof row === 'object' && row.isFinal === true)) {
@@ -663,17 +687,30 @@ export function newJournalEntries(nextPayloadJson: string, previousPayloadJson: 
    العملية الرئيسية تبثّ «database:snapshot-changed» بعد كل حفظ ناجح. هنا
    نُبطل الذاكرة الوسيطة ونعيد القراءة في طابور المتجر نفسه، ثم نستدعي
    المطبّقات المسجلة من المتاجر (persist.rehydrate) فتظهر أحدث حالة فوراً. */
-const externalSnapshotAppliers = new Set<(storeName: string) => void>()
+const externalSnapshotAppliers = new Set<(storeName: string) => void | PromiseLike<void>>()
+const pendingExternalSnapshotApplies = new Map<string, number>()
+const failedExternalSnapshotApplies = new Set<string>()
 
 /** تسجيل مطبّق يستدعى بعد إبطال ذاكرة لقطة واردة وإعادة قراءتها */
-export function registerExternalSnapshotApplier(applier: (storeName: string) => void): void {
+export function registerExternalSnapshotApplier(applier: (storeName: string) => void | PromiseLike<void>): void {
   externalSnapshotAppliers.add(applier)
 }
 
 function notifyExternalSnapshotAppliers(storeName: string): void {
+  // تبدأ المراقبة قبل استدعاء أي مطبّق، حتى لا تُحضّر استعادة على مراجعة
+  // جديدة فيما إعادة ترطيب الحالة الحية لا تزال جارية أو فشلت.
+  pendingExternalSnapshotApplies.set(storeName, (pendingExternalSnapshotApplies.get(storeName) ?? 0) + 1)
+  const tasks: Promise<void>[] = []
   for (const applier of externalSnapshotAppliers) {
-    try { applier(storeName) } catch { /* مطبّق معطّل لا يكسر مزامنة النوافذ */ }
+    try { tasks.push(Promise.resolve(applier(storeName))) }
+    catch { failedExternalSnapshotApplies.add(storeName) }
   }
+  void Promise.allSettled(tasks).then(results => {
+    if (results.some(result => result.status === 'rejected')) failedExternalSnapshotApplies.add(storeName)
+    const remaining = (pendingExternalSnapshotApplies.get(storeName) ?? 1) - 1
+    if (remaining) pendingExternalSnapshotApplies.set(storeName, remaining)
+    else pendingExternalSnapshotApplies.delete(storeName)
+  })
 }
 
 export class DesktopStateStorage implements StateStorage {
@@ -834,13 +871,45 @@ export class DesktopStateStorage implements StateStorage {
       return loaded.revision !== prev?.revision || loaded.payloadJson !== prev?.payloadJson
     }).then(
       (changed) => { if (changed) notifyExternalSnapshotAppliers(name) },
-      () => undefined, /* فشل القراءة سيظهر عند أول getItem قادم بالمسار المعتاد */
+      // لا يكفي أن تنجح قراءة لاحقة: الحالة الحية ربما لم تطبّق اللقطة
+      // التي فشل تحميلها، لذا تبقى الاستعادة محجوبة في هذه النافذة.
+      () => { failedExternalSnapshotApplies.add(name) },
     )
   }
 
   setItem(name: string, value: string): Promise<void> {
     if (this.paused) return Promise.reject(new Error('جارٍ حفظ البيانات وإغلاق البرنامج'))
     return this.enqueue(name, () => this.write(name, value), true)
+  }
+
+  /** مراجعة ثابتة للاستعادة: لا ندمج كتابة متزامنة ولا نؤجلها بلا جلسة. */
+  prepareRestoreRevision(name: string): Promise<number> {
+    if (this.paused) return Promise.reject(new Error('التخزين متوقف — لم تبدأ الاستعادة'))
+    return this.enqueue(name, async () => {
+      if (failedStores.has(name) || this.deferredWrites.has(name)) throw new Error('تعذر إثبات حالة المخزن أو توجد كتابة مؤجلة — لم تبدأ الاستعادة')
+      if (pendingExternalSnapshotApplies.has(name) || failedExternalSnapshotApplies.has(name)) throw new Error('لم يكتمل تطبيق تحديث نافذة أخرى أو تعذّر تطبيقه — لم تبدأ الاستعادة؛ أعد فتح البرنامج عند استمرار المشكلة')
+      return (await this.load(name)).revision
+    })
+  }
+
+  /** يبني إدخال دفعة الاستعادة من نفس المراجعة والأدلة المستعملة في الحفظ المفرد. لا يكتب شيئاً. */
+  prepareRestorePairItem(name: 'shopsys-app' | 'shopsys-data', value: string, expectedRevision: number): Promise<{
+    storeName: string; expectedRevision: number; payloadJson: string; auditEvents?: readonly DesktopAuditEvent[]; journalEntries?: readonly DesktopJournalEntry[]
+  }> {
+    if (this.paused) return Promise.reject(new Error('التخزين متوقف — لم تبدأ الاستعادة'))
+    return this.enqueue(name, async () => {
+      if (failedStores.has(name) || this.deferredWrites.has(name) || this.queueFailures.has(name)) throw new Error('تعذر إثبات حالة المخزن أو توجد كتابة مؤجلة — لم تبدأ الاستعادة')
+      if (pendingExternalSnapshotApplies.has(name) || failedExternalSnapshotApplies.has(name)) throw new Error('لم يكتمل تطبيق تحديث نافذة أخرى أو تعذّر تطبيقه — لم تبدأ الاستعادة')
+      const current = await this.load(name)
+      if (current.revision !== expectedRevision) throw new Error('تغير إصدار المخزن أثناء الاستعادة — لم تُكتب اللقطة')
+      if (name === 'shopsys-app') return { storeName: name, expectedRevision, payloadJson: value }
+      return { storeName: name, expectedRevision, payloadJson: value, auditEvents: newAuditEvents(value, current.payloadJson), journalEntries: newJournalEntries(value, current.payloadJson) }
+    })
+  }
+
+  setRestoreItem(name: string, value: string, expectedRevision: number): Promise<void> {
+    if (this.paused) return Promise.reject(new Error('التخزين متوقف — لم تبدأ الكتابة'))
+    return this.enqueue(name, () => this.write(name, value, expectedRevision), true)
   }
 
   /**
@@ -865,17 +934,19 @@ export class DesktopStateStorage implements StateStorage {
     }
   }
 
-  private async write(name: string, value: string): Promise<void> {
+  private async write(name: string, value: string, restoreRevision?: number): Promise<void> {
       if (failedStores.has(name)) {
         throw new Error(`لم تُحمَّل بيانات «${name}» — منع الحفظ حتى لا تُكتب فوقها. ${failedStores.get(name)}`)
       }
       // قيمة أحدث من المكوّن تحل محل أي لقطة مؤجَّلة أقدم للمتجر نفسه
-      this.deferredWrites.delete(name)
+      if (restoreRevision !== undefined && this.deferredWrites.has(name)) throw new Error('توجد كتابة مؤجلة — لم تُكتب الاستعادة')
+      if (restoreRevision === undefined) this.deferredWrites.delete(name)
       const current = await this.load(name)
+      if (restoreRevision !== undefined && current.revision !== restoreRevision) throw new Error('تغير إصدار المخزن أثناء الاستعادة — لم تُكتب هذه اللقطة')
       /* حارس الصدى (نوافذ الأقمار): قيمة مطابقة حرفياً لما في القاعدة تعني أن
          «الحفظ» مجرد انعكاس لتطبيق لقطة واردة من نافذة أخرى — تمريرها كان
          سيبثّ «تغيّرت اللقطة» من جديد في حلقة لا نهائية بين النوافذ. */
-      if (current.payloadJson === value) return
+      if (restoreRevision === undefined && current.payloadJson === value) return
       // تخزين SQLite النصي مقصود: لا تعتمد البيانات الجديدة على مفتاح جهاز
       // أو safeStorage. اللقطات القديمة تُفك وتُرحَّل تلقائيًا عند أول قراءة.
       const saveFrom = async (base: CachedSnapshot) => this.database.saveSnapshot({
@@ -890,6 +961,9 @@ export class DesktopStateStorage implements StateStorage {
       try {
         result = await saveFrom(current)
       } catch (error) {
+        // الاستعادة ليست كتابة ترطيب عادية: أي رفض أو تعارض يفشل صراحةً،
+        // ولا يجوز دمجها أو اعتبار تأجيلها نجاحاً.
+        if (restoreRevision !== undefined) throw error
         if (isUnauthorizedWriteError(error)) { this.deferredWrites.set(name, value); return }
         /* تعارض مراجعة: نعيد قراءة اللقطة الأحدث ثم ندمج حقول/سجلات مستقلة
            وفق قاعدة ثلاثية. لا نختار فائزاً صامتاً إذا عدّل الطرفان الحقل نفسه. */

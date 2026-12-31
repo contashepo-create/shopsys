@@ -6,6 +6,7 @@
  * - تطبيق المسحوب يتم دفعة واحدة setState ولا يلمس المحلي إلا بعد نجاح كل التحقق
  * - كل الدورات متسلسلة (قفل داخلي) — لا دورتان متوازيتان من نفس الجهاز
  */
+import { enterRestoreSensitiveWriter } from './restoreWriterBarrier.ts'
 import { useRawDataStore } from './repo.ts'
 import { useAppStore } from '../stores/app.store.ts'
 import { syncOnce, validateSyncConfig, type SyncConfig } from './syncClient.ts'
@@ -14,9 +15,12 @@ import { assertJournalSnapshotSafe } from '../core/ledgerSnapshotGuard.ts'
 import { assertJournalHistoryPreserved } from '../core/ledgerHistoryGuard.ts'
 import { reapplyBranchWipes, wipedBranchIds, withoutWipedBranchRows } from '../core/branchWipe.ts'
 import { assertProjectDeletionSnapshotSafe } from '../core/projectDeletionSnapshotGuard.ts'
+import { assertDailyWorkHistoryPreserved } from '../core/dailyWorkHistoryGuard.ts'
+import { assertBondHistoryPreserved } from '../core/bondHistoryGuard.ts'
 import { assertContactHistoriesPreserved } from '../core/customerProfile.ts'
 import { assertLetterCountersPreserved } from '../core/letterCounterHistoryGuard.ts'
 import { assertMaterialIssueHistoryPreserved } from '../core/materialIssueHistoryGuard.ts'
+import { assertProjectSurveyHistoryPreserved } from '../core/projectSurveyHistoryGuard.ts'
 import { assertProjectDocumentHistoryPreserved } from '../core/projectDocumentHistoryGuard.ts'
 import { assertProjectFinancialHistoryPreserved } from '../core/projectFinancialHistoryGuard.ts'
 import { assertPayrollProjectHistoryPreserved } from '../core/payrollProjectHistoryGuard.ts'
@@ -190,6 +194,8 @@ export async function getConflictSnapshotData(at: string): Promise<string | null
  * وبعده يُرفع علم dirty كي تُدفع الحالة المسترجعة للسحابة في الدورة التالية.
  */
 export async function restoreConflictSnapshot(at: string): Promise<{ ok: boolean; message: string }> {
+  const leaveWriter = enterRestoreSensitiveWriter()
+  if (!leaveWriter) return { ok: false, message: 'استعادة النسخة جارية — لم تُستعد لقطة التعارض' }
   const access = conflictSnapshotAccess()
   try {
     if (!access.valid()) return { ok: false, message: 'تنزيل لقطات التعارض واستعادتها متاح للمالك فقط' }
@@ -222,8 +228,11 @@ export async function restoreConflictSnapshot(at: string): Promise<{ ok: boolean
       const effective = { ...currentForGuards, ...reapplied }
       assertProjectDeletionSnapshotSafe(current, effective)
       assertContactHistoriesPreserved(currentForGuards, reapplied)
+      assertDailyWorkHistoryPreserved(currentForGuards, effective)
+      assertBondHistoryPreserved(currentForGuards, effective)
       assertMaterialIssueHistoryPreserved(currentForGuards, reapplied)
       assertProjectDocumentHistoryPreserved(currentForGuards, effective)
+      assertProjectSurveyHistoryPreserved(currentForGuards, effective)
       assertProjectFinancialHistoryPreserved(currentForGuards, effective)
       assertPayrollProjectHistoryPreserved(currentForGuards, effective)
       assertLetterCountersPreserved(currentForGuards, effective)
@@ -235,7 +244,7 @@ export async function restoreConflictSnapshot(at: string): Promise<{ ok: boolean
     const app = useAppStore.getState()
     if (app.sync.enabled && !app.sync.dirty) app.updateSync({ dirty: true })
     return { ok: true, message: 'استُرجعت اللقطة ✅ — ستُدفع للسحابة في المزامنة التالية' }
-  } finally { access.release() }
+  } finally { access.release(); leaveWriter() }
 }
 
 /**
@@ -250,6 +259,8 @@ export async function runSyncCycle(): Promise<CycleResult> {
   const errors = validateSyncConfig(config)
   if (errors.length) return { ok: false, message: errors[0] }
   if (cycleRunning) return { ok: false, message: 'دورة مزامنة جارية بالفعل' }
+  const leaveWriter = enterRestoreSensitiveWriter()
+  if (!leaveWriter) return { ok: false, message: 'استعادة النسخة جارية — لم تبدأ المزامنة' }
   cycleRunning = true
   try {
     const sentData = serializeStore()
@@ -290,8 +301,11 @@ export async function runSyncCycle(): Promise<CycleResult> {
         assertProjectDeletionSnapshotSafe(localNow, parsed)
         assertProjectDeletionSnapshotSafe(localNow, { ...localNow, ...parsed })
         assertContactHistoriesPreserved(localForGuards, parsed)
+        assertDailyWorkHistoryPreserved(localForGuards, { ...localForGuards, ...parsed })
+        assertBondHistoryPreserved(localForGuards, { ...localForGuards, ...parsed })
         assertMaterialIssueHistoryPreserved(localForGuards, parsed)
         assertProjectDocumentHistoryPreserved(localForGuards, { ...localForGuards, ...parsed })
+        assertProjectSurveyHistoryPreserved(localForGuards, { ...localForGuards, ...parsed })
         assertProjectFinancialHistoryPreserved(localForGuards, { ...localForGuards, ...parsed })
         assertPayrollProjectHistoryPreserved(localForGuards, { ...localForGuards, ...parsed })
         assertLetterCountersPreserved(localForGuards, { ...localForGuards, ...parsed })
@@ -323,5 +337,6 @@ export async function runSyncCycle(): Promise<CycleResult> {
     return { ok: false, message }
   } finally {
     cycleRunning = false
+    leaveWriter()
   }
 }

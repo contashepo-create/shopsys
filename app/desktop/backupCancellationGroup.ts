@@ -5,6 +5,11 @@ export class BackupCancellationGroup {
 
   get hasActive(): boolean { return this.active.size > 0 }
 
+  /** Must be called synchronously immediately before closing the connection. */
+  assertIdleBeforeClose(): void {
+    if (this.hasActive) throw new Error('نسخة من قاعدة البيانات لا تزال جارية — لم تُغلق القاعدة. انتظر انتهاء النسخ ثم أعد المحاولة')
+  }
+
   async run<T>(parent: AbortSignal | undefined, operation: (signal: AbortSignal) => Promise<T>): Promise<T> {
     parent?.throwIfAborted()
     const controller = new AbortController()

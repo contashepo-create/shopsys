@@ -76,6 +76,7 @@ export function ProjectExpenseWindowView() {
 
   const activeProjects = useMemo(() => projects.filter((p) => p.status === 'active' && (p.operationalStatus == null || p.operationalStatus === 'running')), [projects])
   const [selectedProjectId, setSelectedProjectId] = useState<string>(() => {
+    if (host?.props.preselectProjectId === 0) return ''
     const pre = activeProjects.find((p) => p.id === preselectProjectId)
     return pre ? String(pre.id) : activeProjects[0] ? String(activeProjects[0].id) : ''
   })
@@ -175,19 +176,22 @@ export function ProjectExpenseWindowView() {
      محتمل ظاهر داخل النافذة قبل الضغط، والضغط مع وجود مانع يفتح اللوحة بدل
      رسالة عابرة. المحرك يبقى الحكم الأخير — هذه مرآته المبكرة. */
   const prePostIssues: PrePostIssue[] = []
-  if (!selectedProject) {
-    prePostIssues.push({ id: 'no-project', level: 'blocking', text: 'لم تختر المشروع المحمَّل عليه المصروف', focus: '[data-expense-project-select]' })
-  } else if (selectedProject.status === 'completed') {
+  if (selectedProjectId && !selectedProject) {
+    prePostIssues.push({ id: 'no-project', level: 'blocking', text: 'المشروع المختار غير متاح', focus: '[data-expense-project-select]' })
+  } else if (selectedProject?.status === 'completed') {
     prePostIssues.push({ id: 'project-completed', level: 'blocking', text: `المشروع «${selectedProject.nameAr}» مقفل — لا تكاليف جديدة عليه`, focus: '[data-expense-project-select]' })
   }
   if (computedPreview.pendingOther) {
     prePostIssues.push({ id: 'pending-other', level: 'blocking', text: 'يوجد تصنيف جديد من «أخرى…» لم تُكمل إضافته للقائمة', hint: 'اكتب اسم التصنيف واضغط «إضافة للقائمة» أو اختر تصنيفاً موجوداً', focus: '[data-expense-other-name]' })
   }
-  for (const { draft, computed } of computedPreview.rows) {
+  for (const { draft, computed, hasCategory } of computedPreview.rows) {
     const hasDesc = draft.description.trim().length > 0
     const hasValue = computed.grossMinor > 0
-    if (hasValue && !hasDesc) prePostIssues.push({ id: `line-nodesc-${draft.id}`, level: 'blocking', text: 'يوجد بند بقيمة بلا بيان — البيان إلزامي للمراجعة', focus: '[data-expense-line-desc]' })
-    else if (hasDesc && !hasValue && draft.categoryId !== OTHER_CATEGORY_VALUE) prePostIssues.push({ id: `line-novalue-${draft.id}`, level: 'blocking', text: `البند «${draft.description.trim()}» بلا قيمة موجبة (كمية × سعر)`, focus: '[data-expense-line-price]' })
+    // لا تسقط صفاً بدأ المستخدم إدخاله لمجرد أن حاصله صفر أو غير صالح.
+    const started = hasDesc || draft.unitPrice.trim() !== '' || (draft.qty.trim() !== '' && draft.qty.trim() !== '1') || !!draft.boqItemId || !!draft.otherName.trim()
+    if (started && !hasDesc) prePostIssues.push({ id: `line-nodesc-${draft.id}`, level: 'blocking', text: 'يوجد بند غير مكتمل بلا بيان — أكمله أو احذفه', focus: '[data-expense-line-desc]' })
+    else if (started && !hasValue && draft.categoryId !== OTHER_CATEGORY_VALUE) prePostIssues.push({ id: `line-novalue-${draft.id}`, level: 'blocking', text: `البند «${draft.description.trim()}» بلا قيمة موجبة (كمية × سعر)`, focus: '[data-expense-line-price]' })
+    else if (started && !hasCategory && draft.categoryId !== OTHER_CATEGORY_VALUE) prePostIssues.push({ id: `line-category-${draft.id}`, level: 'blocking', text: 'تصنيف البند غير متاح — اختر تصنيفاً صالحاً', focus: '[data-expense-line-category]' })
     if (prePostIssues.length > 8) break
   }
   if (computedPreview.valid.length === 0 && !prePostIssues.some((i) => i.id.startsWith('line-'))) {
@@ -226,7 +230,7 @@ export function ProjectExpenseWindowView() {
   const blockingCount = prePostIssues.filter((i) => i.level === 'blocking').length
 
   const saveExpenseInvoice = async () => {
-    if (!selectedProject) { toast.show('اختر المشروع أولاً', 'error'); return }
+    if (selectedProjectId && !selectedProject) { toast.show('المشروع المختار غير متاح', 'error'); return }
     if (computedPreview.pendingOther) { toast.show('أكمل إضافة التصنيف الجديد بزر «إضافة للقائمة» أو اختر تصنيفاً موجوداً للبند', 'error'); return }
     if (computedPreview.valid.length === 0) { toast.show('أدخل بند مصروف واحداً على الأقل ببيان وسعر موجب', 'error'); return }
     if (posting.current || requiresReview.current) return
@@ -234,7 +238,7 @@ export function ProjectExpenseWindowView() {
     const scope = { branch: useRawDataStore.getState().activeBranchId, user: useRawDataStore.getState().currentUserId }
     let committed = false
     try {
-      if (taxMode !== 'none' && (!vatPercent.trim() || !Number.isFinite(Number(vatPercent)) || Number(vatPercent) < 0 || Number(vatPercent) > 100)) throw new Error('أدخل نسبة ضريبة صحيحة بين صفر و100')
+      if (taxMode !== 'none' && taxMode !== 'exempt' && (!vatPercent.trim() || !Number.isFinite(Number(vatPercent)) || Number(vatPercent) < 0 || Number(vatPercent) > 100)) throw new Error('أدخل نسبة ضريبة صحيحة بين صفر و100')
       const grossMinor = computedPreview.grossMinor
       const paidMinor = paidNowMinor
       if (!Number.isInteger(paidMinor) || paidMinor < 0 || paidMinor > grossMinor) {
@@ -251,7 +255,7 @@ export function ProjectExpenseWindowView() {
         const data = useRawDataStore.getState()
         if (data.activeBranchId !== scope.branch || data.currentUserId !== scope.user) throw new Error('تغير المستخدم أو الفرع أثناء انتظار الترحيل — راجع المصروف')
         const result = data.addProjectCost({
-        projectId: selectedProject.id,
+        projectId: selectedProject?.id ?? null,
         payment: dueMinor === 0 ? 'cash' : paidMinor === 0 ? 'credit' : 'mixed',
         paidMinor,
         supplierId: supplierId || null,
@@ -277,7 +281,7 @@ export function ProjectExpenseWindowView() {
         return result
       })
       toast.show(
-        `سُجّلت فاتورة مصروفات المشروع ${created.expenseNumber ?? `#${created.id}`} على «${selectedProject.nameAr}» — إجمالي ${fmt(created.grossMinor ?? created.amountMinor)}، مدفوع ${fmt(created.paidMinor ?? 0)}، وآجل ${fmt(created.dueMinor ?? 0)} ✅`,
+        `سُجّلت فاتورة مصروفات المشروع ${created.expenseNumber ?? `#${created.id}`} على «${selectedProject?.nameAr ?? 'المصروف العام'}» — إجمالي ${fmt(created.grossMinor ?? created.amountMinor)}، مدفوع ${fmt(created.paidMinor ?? 0)}، وآجل ${fmt(created.dueMinor ?? 0)} ✅`,
       )
       host?.setDirty(false)
       host?.close()
@@ -287,14 +291,6 @@ export function ProjectExpenseWindowView() {
     } finally { posting.current = false; setIsPosting(false) }
   }
 
-  if (activeProjects.length === 0) {
-    return (
-      <div className="p-8 text-center text-sm text-slate-500" data-window-view="project-expense">
-        لا مشروعات نشطة حالياً — أنشئ مشروعاً من قسم المشروعات ثم سجّل مصروفاته من هنا.
-      </div>
-    )
-  }
-
   const completionPct = selectedProject && selectedProject.contractValueMinor > 0 && selectedProjectProfit
     ? Math.round((selectedProjectProfit.extractedMinor / selectedProject.contractValueMinor) * 100)
     : 0
@@ -302,13 +298,13 @@ export function ProjectExpenseWindowView() {
   return (
     <div className="space-y-4 p-5" data-window-view="project-expense" data-project-expense-window>
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-slate-50 p-3 dark:bg-slate-800/50">
-        <div><b>{advanced ? 'إدخال متقدم' : 'إدخال مبسط'}</b><p className="text-xs text-slate-500">اختر المشروع، أدخل البنود، ثم حدد المبلغ المدفوع والضريبة عند الحاجة.</p></div>
+        <div><b>{advanced ? 'إدخال متقدم' : 'إدخال مبسط'}</b><p className="text-xs text-slate-500">اختر مشروعاً أو مصروفاً عاماً، ثم أدخل البنود والسداد والضريبة.</p></div>
         <button type="button" aria-pressed={advanced} data-expense-advanced-toggle onClick={() => setAdvanced((value) => !value)} className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-bold">{advanced ? 'العودة للمبسط' : 'خيارات متقدمة'}</button>
       </div>
       {!advanced && (costCenterId != null || generalNotes.trim() || lines.some((line) => line.boqItemId)) && <p className="text-xs text-amber-700">توجد خيارات متقدمة مدخلة وستبقى محفوظة عند الترحيل؛ افتح الخيارات المتقدمة لمراجعتها.</p>}
       {/* حقول علوية واسعة: المشروع والمورد — بلا خنق للأسماء الطويلة */}
       <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
-        <Field label="المشروع المحمَّل عليه المصروف *">
+        <Field label="تحميل المصروف">
           <select
             value={selectedProjectId}
             onChange={(e) => {
@@ -329,7 +325,7 @@ export function ProjectExpenseWindowView() {
             })}
             data-expense-project-select
           >
-            <option value="">— اختر المشروع —</option>
+            <option value="">مصروف عام للشركة (دون مشروع)</option>
             {activeProjects.map((p) => (
               <option key={p.id} value={p.id}>{p.code} — {p.nameAr} ({p.clientName || 'بدون عميل'})</option>
             ))}
@@ -528,6 +524,7 @@ export function ProjectExpenseWindowView() {
         <div className="flex items-center gap-1 rounded-xl border border-slate-200 p-1 dark:border-slate-700" data-expense-tax-mode role="group" aria-label="طريقة احتساب ضريبة المدخلات">
           {([
             ['none', 'بدون ضريبة'],
+            ['exempt', 'معفى'],
             ['exclusive', 'ضريبة فوق الصافي'],
             ['inclusive', 'الأسعار شاملة الضريبة'],
           ] as [ExpenseTaxMode, string][]).map(([mode, label]) => (
@@ -542,7 +539,7 @@ export function ProjectExpenseWindowView() {
             </button>
           ))}
         </div>
-        {taxMode !== 'none' && (
+        {taxMode !== 'none' && taxMode !== 'exempt' && (
           <label className="flex items-center gap-1.5 text-[11.5px] font-bold text-slate-500">
             ض.ق.م المدخلات ٪ (تُسترد 2102)
             <input value={vatPercent} onChange={(e) => { setVatPercent(e.target.value); touch() }} inputMode="decimal" dir="ltr" className={`${inputCls} w-20 text-center`} />
@@ -556,14 +553,14 @@ export function ProjectExpenseWindowView() {
       <div className="space-y-3 rounded-2xl border-2 border-rose-500/30 bg-rose-500/5 p-4" data-expense-summary-box>
         <div className="grid grid-cols-1 gap-3 text-center sm:grid-cols-3">
           <div className="rounded-xl border border-rose-500/20 bg-white p-3 dark:bg-slate-900">
-            <div className="text-[11px] text-slate-500">صافي المصروف المحمّل على المشروع (5110)</div>
+            <div className="text-[11px] text-slate-500">{selectedProject ? 'صافي المصروف المحمّل على المشروع (5110)' : 'صافي المصروف العام (5108)'}</div>
             <div className="text-lg font-black text-rose-600" data-expense-total-net>{fmt(computedPreview.netMinor)} {cur.symbol}</div>
-            <div className="text-[10px] text-slate-400">يُخصم مباشرة من صافي ربح المشروع</div>
+            <div className="text-[10px] text-slate-400">{selectedProject ? 'يُخصم مباشرة من صافي ربح المشروع' : 'مصروف عام لا يُحمّل على مشروع'}</div>
           </div>
           <div className="rounded-xl border border-sky-500/20 bg-white p-3 dark:bg-slate-900">
-            <div className="text-[11px] text-slate-500">ضريبة مدخلات مستردة (2102)</div>
+            <div className="text-[11px] text-slate-500">ضريبة مدخلات (2102)</div>
             <div className="text-lg font-black text-sky-600" data-expense-total-vat>{fmt(computedPreview.vatMinor)} {cur.symbol}</div>
-            <div className="text-[10px] text-slate-400">تُسترد ضريبياً ولا تُحمَّل على تكلفة المشروع</div>
+            <div className="text-[10px] text-slate-400">تُقيد كضريبة مدخلات؛ تخضع أهليتها للمراجعة</div>
           </div>
           <div className="rounded-xl bg-rose-600 p-3 text-white">
             <div className="text-[11px] opacity-90">الإجمالي الشامل</div>
@@ -589,7 +586,7 @@ export function ProjectExpenseWindowView() {
         )}
       </div>
 
-      <DocOutcome>الأثر: <b>5110 تكاليف مشروعات مقاولات</b> مديناً بالصافي {fmt(computedPreview.netMinor)} · <b>2102</b> مديناً بالضريبة {fmt(computedPreview.vatMinor)}{paidNowValid && paidNowMinor > 0 ? <> · <b>{paySource.kind === 'custody' ? '1108 عهد الموظف' : `الخزينة/البنك ${paySource.treasury}`}</b> دائناً بالمدفوع {fmt(paidNowMinor)}</> : null}{dueNowMinor > 0 ? <> · <b>2101 المورد/الجهة المختارة</b> دائناً بالمتبقي الآجل {fmt(dueNowMinor)}</> : null}.</DocOutcome>
+      <DocOutcome>الأثر: <b>{selectedProject ? '5110 تكاليف مشروعات مقاولات' : '5108 مصروفات عمومية'}</b> مديناً بالصافي {fmt(computedPreview.netMinor)} · <b>2102</b> مديناً بالضريبة {fmt(computedPreview.vatMinor)}{paidNowValid && paidNowMinor > 0 ? <> · <b>{paySource.kind === 'custody' ? '1108 عهد الموظف' : `الخزينة/البنك ${paySource.treasury}`}</b> دائناً بالمدفوع {fmt(paidNowMinor)}</> : null}{dueNowMinor > 0 ? <> · <b>2101 المورد/الجهة المختارة</b> دائناً بالمتبقي الآجل {fmt(dueNowMinor)}</> : null}.</DocOutcome>
 
       <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 pt-3 dark:border-slate-700">
         <span className="text-[11px] text-slate-400">تصنيفاتك الحرة محفوظة وتعود معك كل مرة</span>
@@ -615,7 +612,7 @@ export function ProjectExpenseWindowView() {
             }}
             shortcut="F9"
             data-save-project-expense
-            disabled={!selectedProject || isPosting || needsReview}
+            disabled={isPosting || needsReview}
           >
             <Hammer className="h-4 w-4" /> ✔ تسجيل المصروف
           </Btn>

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { assertRestoreRecordsPreserved } from '../src/core/restoreRecordsGuard.ts'
 
-const groups = ['branches', 'customers', 'suppliers', 'projects', 'items', 'warehouses', 'sales', 'purchases', 'saleReturns', 'purchaseReturns', 'stockMoves']
+const groups = ['branches', 'customers', 'suppliers', 'projects', 'items', 'warehouses', 'sales', 'purchases', 'saleReturns', 'purchaseReturns', 'stockMoves', 'vouchers']
 describe('حماية السجلات الأساسية من الإسقاط في الاستعادة', () => {
   it.each(groups)('يرفض إسقاط سجل من %s', group => {
     expect(() => assertRestoreRecordsPreserved({ [group]: [{ id: 1 }] }, { [group]: [] })).toThrow(/تسقط سجلاً/)

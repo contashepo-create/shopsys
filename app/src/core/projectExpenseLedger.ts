@@ -238,6 +238,7 @@ function paymentSourceLabel(cost: ProjectCostLike, s: ExpenseSettlement, lookups
 }
 
 function taxLabelOf(line: ProjectExpenseLineComputed): string {
+  if (line.taxMode === 'exempt') return 'معفى'
   if (line.taxMode === 'inclusive') return `شاملة الضريبة (${line.vatPercent}٪)`
   if (line.taxMode === 'exclusive') return `+ضريبة ${line.vatPercent}٪`
   return 'بدون ضريبة'

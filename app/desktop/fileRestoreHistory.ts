@@ -4,10 +4,12 @@ import type { FiscalYear } from '../src/core/fiscal.ts'
 import type { JournalEntry } from '../src/core/ledger.ts'
 import { assertFiscalYearsPreserved, assertJournalHistoryPreserved } from '../src/core/ledgerHistoryGuard.ts'
 import { assertProjectDeletionSnapshotSafe } from '../src/core/projectDeletionSnapshotGuard.ts'
+import { assertProjectSurveyHistoryPreserved } from '../src/core/projectSurveyHistoryGuard.ts'
 import { assertProjectDocumentHistoryPreserved } from '../src/core/projectDocumentHistoryGuard.ts'
 import { assertProjectFinancialHistoryPreserved } from '../src/core/projectFinancialHistoryGuard.ts'
 import { assertPayrollProjectHistoryPreserved } from '../src/core/payrollProjectHistoryGuard.ts'
 import { assertMaterialIssueHistoryPreserved } from '../src/core/materialIssueHistoryGuard.ts'
+import { assertDailyWorkHistoryPreserved } from '../src/core/dailyWorkHistoryGuard.ts'
 import { assertContactHistoriesPreserved } from '../src/core/customerProfile.ts'
 import { assertLetterCountersPreserved } from '../src/core/letterCounterHistoryGuard.ts'
 import { decryptSnapshot } from './snapshotKeyProbe.ts'
@@ -125,10 +127,12 @@ export function assertFileRestoreHistory(current: Database.Database, stagedPath:
       }
       assertProjectDeletionSnapshotSafe(oldData, nextData)
       assertProjectDocumentHistoryPreserved(oldData, nextData)
+      assertProjectSurveyHistoryPreserved(oldData, nextData)
       assertProjectFinancialHistoryPreserved(oldData, nextData)
       assertPayrollProjectHistoryPreserved(oldData, nextData)
       assertMaterialIssueHistoryPreserved(oldData, nextData)
       assertContactHistoriesPreserved(oldData, nextData)
+      assertDailyWorkHistoryPreserved(oldData, nextData)
       assertLetterCountersPreserved(oldData, nextData)
       assertSqlEvidence(current, incoming)
       assertRestoreRecordsPreserved(oldData, nextData)

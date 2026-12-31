@@ -583,7 +583,7 @@ export function supplierUnitDocs(args: {
   }[]
   /** تكاليف مشاريع المقاولات الآجلة على مورد/مقاول باطن مسجل */
   projectCosts?: readonly {
-    date: string; description: string; kind?: string
+    date: string; description: string; kind?: string; projectId?: number | null; grossMinor?: number
     supplierId?: number | null; amountMinor: Minor; paidMinor?: number; dueMinor?: number
   }[]
   /** تسمية السيارة لعرضها في وصف سطر التجهيز */
@@ -614,8 +614,8 @@ export function supplierUnitDocs(args: {
     const due = cost.dueMinor ?? 0
     if (cost.supplierId !== args.supplierId || due <= 0) continue
     rows.push({
-      docLabel: `تكلفة مشروع: ${cost.description || 'بند تكلفة'}${(cost.paidMinor ?? 0) > 0 ? ' — دفعة وباقٍ آجل' : ' آجل'}`,
-      date: cost.date.slice(0, 10), operationMinor: cost.amountMinor, debitMinor: 0, creditMinor: due,
+      docLabel: `${cost.projectId === null ? 'مصروف عام' : 'تكلفة مشروع'}: ${cost.description || 'بند تكلفة'}${(cost.paidMinor ?? 0) > 0 ? ' — دفعة وباقٍ آجل' : ' آجل'}`,
+      date: cost.date.slice(0, 10), operationMinor: cost.grossMinor ?? cost.amountMinor, debitMinor: 0, creditMinor: due,
     })
   }
   for (const prep of args.carPrepCosts ?? []) {

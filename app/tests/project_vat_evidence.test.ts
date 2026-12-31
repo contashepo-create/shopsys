@@ -40,10 +40,12 @@ it('يقيد فاتورة مشروع 100 زائد 15 مدخلات مع المر�
  expect(S().journal.find(row => row.id === cost.journalEntryId)?.lines.map(l => [l.accountCode, l.debit, l.credit])).toEqual([['5110', 10000, 0], ['2102', 1500, 0], ['1101', 0, 11500]])
  expect(vatReport(S().journal, { from: '2026-01-01', to: '2026-12-31' })).toMatchObject({ inputVatMinor: 1500, outputVatMinor: 0, netDueMinor: -1500 })
 })
-it('يرفض خصم المدخلات بلا مرجع أو عند منع الصفة الضريبية، دون كتابة جزئية', () => {
- const p = project(), base = args(p.id), before = S()
- expect(() => S().addProjectCost({ ...base, invoiceRef: ' ' })).toThrow(/مرجع/)
- const setup = { ...useAppStore.getState().companySetup, taxRegistrationStatus: 'exempt' as const }; useAppStore.setState({ companySetup: setup, setup })
+it('لا يختلق مرجعاً مفقوداً ويرفض خصم المدخلات عند منع صفة المنشأة', () => {
+ const p = project(), base = args(p.id)
+ const cost = S().addProjectCost({ ...base, invoiceRef: ' ' })
+ expect(cost.invoiceRef).toBeUndefined()
+ expect(cost.recoverableVatConfirmed).toBeUndefined()
+ const before = S(), setup = { ...useAppStore.getState().companySetup, taxRegistrationStatus: 'exempt' as const }; useAppStore.setState({ companySetup: setup, setup })
  expect(() => S().addProjectCost(base)).toThrow(/غير مؤهلة/)
  expect(S()).toBe(before)
 })

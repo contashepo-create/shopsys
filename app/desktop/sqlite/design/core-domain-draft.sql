@@ -150,3 +150,8 @@ CREATE TABLE domain_purchase_lines (
   extension_json TEXT NOT NULL CHECK(json_valid(extension_json) AND json_type(extension_json)='object'),
   PRIMARY KEY(document_id,position)
 );
+-- دليل عدد المجموعات يكشف فقد آخر سجل، لكنه ليس دليلاً ضد تعديل متزامن له وللبيانات.
+CREATE TABLE domain_core_manifest (
+  collection TEXT PRIMARY KEY CHECK(collection IN ('branches','customers','warehouses','suppliers','items','projects','sales','purchases')),
+  row_count INTEGER NOT NULL CHECK(row_count >= 0)
+) STRICT;

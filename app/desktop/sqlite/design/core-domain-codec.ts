@@ -1,3 +1,4 @@
+import { assertDomainReadContext } from './domain-read-context.ts'
 /**
  * محوّل تصميم محصور في SQLite بالذاكرة لا قاعدة العميل. ليس ترحيلاً إنتاجياً.
  * يرفض البيانات أو العلاقات التي لا يمثلها المخطط بدلاً من تصحيحها أو تخمينها.
@@ -21,6 +22,21 @@ const specs: Spec[] = [
  { source:'sales', table:'domain_sales', fields:[commonId,f('branchId','branch_id','int',false,true),f('customerId','customer_id','int',false,true),f('projectId','project_id','int',false,true),f('warehouseId','warehouse_id','int',false,true),f('invoiceNumber','invoice_number','text'),f('refCode','ref_code','text'),f('date','sale_date','text',true),f('payment','payment','text'),f('paidMinor','paid_minor','int'),f('invoiceDiscountPercent','invoice_discount_percent','number'),f('journalEntryId','journal_entry_id','int',false,true),f('taxPercent','tax_percent','number'),f('taxInclusive','tax_inclusive','bool')], child:{table:'domain_sale_lines',fields:[f('itemId','item_id','int'),f('warehouseId','warehouse_id','int',false,true),f('nameAr','name_ar','text'),f('qty','qty','number'),f('unitPriceMinor','unit_price_minor','int'),f('unitCostMinor','unit_cost_minor','int'),f('discountPercent','discount_percent','number'),f('soldByWeight','sold_by_weight','bool')]} },
  { source:'purchases', table:'domain_purchases', fields:[commonId,f('branchId','branch_id','int',false,true),f('supplierId','supplier_id','int',false,true),f('projectId','project_id','int',false,true),f('warehouseId','warehouse_id','int',false,true),f('invoiceNumber','invoice_number','text'),f('refCode','ref_code','text'),f('date','purchase_date','text',true),f('goodsTotalMinor','goods_total_minor','int'),f('expensesTotalMinor','expenses_total_minor','int'),f('grandTotalMinor','grand_total_minor','int'),f('supplierDueMinor','supplier_due_minor','int'),f('paidMinor','paid_minor','int'),f('journalEntryId','journal_entry_id','int',false,true)], child:{table:'domain_purchase_lines',fields:[f('itemId','item_id','int'),f('warehouseId','warehouse_id','int',false,true),f('qty','qty','number'),f('orderedQty','ordered_qty','number'),f('rejectedQty','rejected_qty','number'),f('unitPriceMinor','unit_price_minor','int'),f('expenseShareMinor','expense_share_minor','int'),f('landedUnitCostMinor','landed_unit_cost_minor','int')]} },
 ]
+/** حصر الحقول الحالية التي تبقى في الامتداد، لا اعتماداً لتصميمها النهائي. */
+export function coreDraftKnownFieldGroups(): Record<string,{columns:string[];extra:string[];special:string[];legacy:string[]}> {
+ const extras:Record<string,string[]>={
+  branches:[],warehouses:[],customers:[],suppliers:[],
+  items:['barcodes','extraUnits','tareGrams','variantColors','variantSizes','oemNumbers','fitment','activeIngredient','grade','vatOverride','minSalePriceMinor','proteinPercent','energyKcalPerKg','isControlled','requiresPrescription','isActive'],
+  projects:['engineerName','customerContactHistory','legacyCustomerResolution','operationalStatusHistory','tags','boqSections','contractGrossMinor','contractVatPercent','contractType','quantityTolerancePercent','costPlusMargins','costPlusCeilingMinor'],
+  sales:['salesRepEmployeeId','sourceDraftId','sourceDraftEvidence','sourceQuotationId','cashReceivedMinor','cashRoundingMinor','treasury','paymentAllocations','serialExpiryBatches','saleExpiryBatches','saleExpiryItemIds','fxCorrectionHistory','fxReconstructionEvidence','fxMemoDateHistory','roundingVersion','saleLineKindVersion','totals','expiryOverrideBy','creditLimitOverrideBy','partyKind','partyId','partyName','approvedBy','shiftId','editHistory','internalExpenses','customerCharges','customerReference','dueDate','notes','taxQrPayload','fx','projectBilling','extractIds','prescription'],
+  purchases:['sourceDraftId','sourceDraftEvidence','supplierInvoiceNumber','purchaseOrderNumber','sourcePurchaseOrderId','receiptStatus','dueDate','approvedBy','purchaseExpiryBatches','expenses','discountMinor','discountPercent','paymentAllocations','treasury','custodyFileId','inputVatMinor','notes','fx','fxOutBookValueMinor','fxRepairHistory','editHistory'],
+  salesLines:['lineTotalOverrideMinor','costTotalMinor','isServiceAtSale','serials','variantColor','variantSize','vatPercentOverride','notes','unitFactor','unitLabel','extendedWarrantyMonths','extendedWarrantyProvider','vatExemptPerUnitMinor','priceManual'],
+  purchasesLines:['shippedQty','moisturePercent','vatPercent','inputVatMinor','notes','serials'],
+ }
+ const groups:Record<string,{columns:string[];extra:string[];special:string[];legacy:string[]}>=Object.fromEntries(specs.map(spec=>[spec.source,{columns:spec.fields.map(field=>field.key),extra:extras[spec.source],special:spec.source==='branches'?['enabledModules']:spec.child?['lines']:[],legacy:['sales','projects','purchases'].includes(spec.source)?['branchId']:[] }]))
+ for(const spec of specs)if(spec.child)groups[`${spec.source}Lines`]={columns:spec.child.fields.map(field=>field.key),extra:extras[`${spec.source}Lines`],special:[],legacy:[]}
+ return groups
+}
 const object = (value: unknown): value is Obj => !!value && typeof value === 'object' && !Array.isArray(value)
 const own = (value: Obj, key: string): boolean => Object.hasOwn(value, key)
 function encode(field: Field, row: Obj): string | number | null {
@@ -32,6 +48,20 @@ function encode(field: Field, row: Obj): string | number | null {
  if (field.kind === 'int' && typeof value === 'number' && Number.isSafeInteger(value)) return value
  if (field.kind === 'number' && typeof value === 'number' && Number.isFinite(value)) return value
  throw new Error(`نوع حقل غير مدعوم في ${field.key}`)
+}
+/** ترتيب المفاتيح يُخزن مع الصفوف الجديدة؛ الصفوف القديمة تبقى قابلة للقراءة. */
+function applyRecordedOrder(row:Obj,order:unknown):Obj {
+ if(order===undefined)return row
+ if(!Array.isArray(order)||!order.every(key=>typeof key==='string')||new Set(order).size!==order.length||order.length!==Object.keys(row).length||order.some(key=>!Object.hasOwn(row,key)))throw new Error('دليل ترتيب حقول المجال غير صالح')
+ const result:Obj={}
+ for(const key of order)Object.defineProperty(result,key,{value:row[key],enumerable:true,writable:true,configurable:true})
+ return result
+}
+/** لا يدّعي اكتمال الترتيب عندما توجد صفوف قديمة بلا دليل. */
+export function hasCoreFieldOrder(db:Database.Database):boolean {
+ assertDomainReadContext(db)
+ const tables=[...specs.map(spec=>spec.table),...specs.flatMap(spec=>spec.child?[spec.child.table]:[])]
+ return tables.every(table=>!(db.prepare(`SELECT 1 FROM ${table} WHERE json_type(extension_json,'$.order') IS NOT 'array' LIMIT 1`).get()))
 }
 function assertIsolated(db: Database.Database): void {
  if (db.name !== ':memory:' || db.readonly || db.pragma('foreign_keys', {simple:true}) !== 1) throw new Error('يتطلب اختبار المخطط قاعدة ذاكرة مستقلة ومفاتيح خارجية مفعلة')
@@ -45,6 +75,7 @@ export function importCoreDomainDraft(db: Database.Database, snapshot: string): 
  const state=own(parsed,'state') ? parsed.state : parsed
  if (!object(state)) throw new Error('حالة غير صالحة')
  db.transaction(()=>{
+  if ((db.prepare('SELECT COUNT(*) AS n FROM domain_core_manifest').get() as {n:number}).n !== 0) throw new Error('هدف التصميم ليس فارغاً')
   for (const spec of specs) {
    if ((db.prepare(`SELECT COUNT(*) AS n FROM ${spec.table}`).get() as {n:number}).n !== 0) throw new Error('هدف التصميم ليس فارغاً')
    const list=state[spec.source]
@@ -62,28 +93,34 @@ export function importCoreDomainDraft(db: Database.Database, snapshot: string): 
      modules=row.enabledModules;present.push('enabledModules')
     }
     if (spec.child) { if (!Array.isArray(row.lines) || !row.lines.every(object)) throw new Error('أسطر المستند غير صالحة'); present.push('lines') }
-    insert.run(position,...values,JSON.stringify({present,extra,...(spec.child ? {lineCount:(row.lines as Obj[]).length} : {}),...(modules ? {moduleCount:modules.length} : {})}))
+    insert.run(position,...values,JSON.stringify({present,extra,order:Object.keys(row),...(spec.child ? {lineCount:(row.lines as Obj[]).length} : {}),...(modules ? {moduleCount:modules.length} : {})}))
     if (spec.child) {
      const child=spec.child, names=['document_id','position',...child.fields.map(field=>field.column),'extension_json']
      const add=db.prepare(`INSERT INTO ${child.table} (${names.join(',')}) VALUES (${names.map(()=>'?').join(',')})`)
      for (const [linePosition,line] of (row.lines as Obj[]).entries()) {
       const keys=new Set(child.fields.map(field=>field.key)), present=child.fields.filter(field=>own(line,field.key)).map(field=>field.key)
       const extra=Object.fromEntries(Object.entries(line).filter(([key])=>!keys.has(key)))
-      add.run(row.id,linePosition,...child.fields.map(field=>encode(field,line)),JSON.stringify({present,extra}))
+      add.run(row.id,linePosition,...child.fields.map(field=>encode(field,line)),JSON.stringify({present,extra,order:Object.keys(line)}))
      }
     }
     if(modules) {const add=db.prepare('INSERT INTO domain_branch_modules(branch_id,position,module) VALUES(?,?,?)'); modules.forEach((module,index)=>add.run(row.id,index,module))}
    }
   }
+  const insertManifest = db.prepare('INSERT INTO domain_core_manifest(collection,row_count) VALUES(?,?)')
+  for (const spec of specs) insertManifest.run(spec.source,(state[spec.source] as Obj[]).length)
   const roundTrip = exportCoreDomainDraft(db)
   if (specs.some(spec => !isDeepStrictEqual(roundTrip[spec.source], state[spec.source]))) throw new Error('استعادة سجلات التصميم غير مطابقة للمصدر')
  })()
 }
 /** استرجاع تجريبي يحافظ على الترتيب وغياب الحقل مقابل null والحقول غير المعروفة. */
 export function exportCoreDomainDraft(db: Database.Database): Record<string, Obj[]> {
- assertIsolated(db)
- return db.transaction(()=>Object.fromEntries(specs.map(spec=>{
+ assertDomainReadContext(db)
+ return db.transaction(()=>{
+  const manifest=db.prepare('SELECT collection,row_count FROM domain_core_manifest').all() as {collection:string;row_count:number}[]
+  if(manifest.length!==specs.length || manifest.some(item=>!specs.some(spec=>spec.source===item.collection))) throw new Error('دليل مجموعات التصميم غير صالح')
+  return Object.fromEntries(specs.map(spec=>{
   const rows=db.prepare(`SELECT * FROM ${spec.table} ORDER BY position`).all() as Obj[]
+  if(manifest.find(item=>item.collection===spec.source)?.row_count!==rows.length) throw new Error(`عدد سجلات التصميم لا يطابق الدليل: ${spec.source}`)
   return [spec.source,rows.map((row,index)=>{
    if (row.position !== index) throw new Error('ترتيب سجلات التصميم غير متصل')
    const metadata: unknown=JSON.parse(String(row.extension_json))
@@ -113,7 +150,7 @@ export function exportCoreDomainDraft(db: Database.Database): Record<string, Obj
       else if(line[field.column]!==null) throw new Error('حقل سطر غير معلن')
       encode(field,decoded)
      }
-     return decoded
+     return applyRecordedOrder(decoded,meta.order)
     })
    }
    if(spec.source==='branches') {
@@ -121,7 +158,7 @@ export function exportCoreDomainDraft(db: Database.Database): Record<string, Obj
     if (modules.some((entry,index)=>entry.position!==index) || (!present.has('enabledModules') && modules.length) || (present.has('enabledModules') && (!Number.isSafeInteger(metadata.moduleCount) || metadata.moduleCount!==modules.length))) throw new Error('عدد أو ترتيب أقسام الفرع غير صالح')
     if(present.has('enabledModules')) result.enabledModules=modules.map(x=>x.module)
    }
-   return result
+   return applyRecordedOrder(result,metadata.order)
   })]
- })))()
+ }))})()
 }

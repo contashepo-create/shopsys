@@ -65,6 +65,11 @@ export interface DesktopDatabaseBridge {
   getEncryptionKey?(): Promise<Uint8Array | null>
   getSnapshot(storeName: string): Promise<DesktopSnapshot>
   getSnapshotPair?(): Promise<readonly [DesktopSnapshot, DesktopSnapshot]>
+  migrateUnifiedSnapshots?(): Promise<{ backupPath: string; tables: number; rows: number }>
+  unifiedRuntimeStatus?(): Promise<'active' | 'legacy'>
+  transitionUnifiedRuntime?(input: { userId: number | null; pin: string; mode: 'active' | 'legacy' }): Promise<{ ok: true; backupPath: string } | { ok: false; error: string }>
+  checkRestoreReady?(): Promise<boolean>
+  restoreSnapshotPair?(input: { userId: number | null; pin: string; request: import('./desktopRestorePairTrial.ts').RestorePairRequest }): Promise<{ ok: true; results: { storeName: string; revision: number; updatedAt: string }[]; replayed: boolean } | { ok: false; error: string }>
   saveSnapshot(input: { storeName: string; expectedRevision: number; payloadJson: string; idempotencyKey?: string; auditEvents?: readonly DesktopAuditEvent[]; journalEntries?: readonly DesktopJournalEntry[] }): Promise<{ revision: number; updatedAt: string; replayed?: boolean }>
   deleteSnapshot?(input: { storeName: string; expectedRevision: number }): Promise<{ revision: number; updatedAt: string }>
   enqueueOutbox(input: { id: string; aggregateType: string; aggregateId: string; eventType: string; payloadJson: string }): Promise<{ created: boolean }>

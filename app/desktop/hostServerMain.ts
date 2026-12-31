@@ -47,6 +47,8 @@ export function lanAddresses(): string[] {
   return out
 }
 
+export function lanHostIsRunning(): boolean { return server !== null }
+
 function currentStatus(): LanHostServerStatus {
   const port = server ? (server.address() as { port: number }).port : null
   return {
@@ -67,8 +69,9 @@ function stopServer(): void {
 }
 
 /** تفعيل جسور ipc — يستدعى مرة عند إنشاء النافذة الرئيسية. */
-export function initLanHostIpc(getWindow: () => BrowserWindow | null): void {
+export function initLanHostIpc(getWindow: () => BrowserWindow | null, canStart: () => boolean = () => true): void {
   ipcMain.handle('lan-host:start', (_e, opts: { port: number }) => {
+    if (!canStart()) throw new Error('استعادة أو صيانة قاعدة البيانات جارية — لم يبدأ خادم الشبكة')
     stopServer()
     const win = getWindow()
     if (!win) return { running: false, port: null, addresses: [] } satisfies LanHostServerStatus

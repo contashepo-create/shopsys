@@ -35,6 +35,8 @@ export interface SatelliteDeps {
   log: (tag: string, message: string) => void
   /** بوابة مصادقة العملية الرئيسية، وليست علماً يرسله المصيّر */
   isSenderAuthorized?: (webContentsId: number) => boolean
+  /** يمنع نوافذ جديدة أثناء حجز صيانة قاعدة البيانات. */
+  canOpenWindow?: () => boolean
   authorizeSatellite?: (webContentsId: number) => void
   forgetSatellite?: (webContentsId: number) => void
 }
@@ -342,6 +344,7 @@ export function initSatelliteWindows(d: SatelliteDeps): void {
 
   ipcMain.handle('windows:open', (event, input: Record<string, unknown>) => {
     if (d.isSenderAuthorized && !d.isSenderAuthorized(event.sender.id)) return { ok: false, error: 'auth-required' }
+    if (d.canOpenWindow && !d.canOpenWindow()) return { ok: false, error: 'database-busy' }
     const windowId = String(input.windowId ?? '')
     if (!windowId) return { ok: false }
     const dedupeKey = typeof input.dedupeKey === 'string' && input.dedupeKey ? input.dedupeKey : null
@@ -381,6 +384,7 @@ export function initSatelliteWindows(d: SatelliteDeps): void {
 
   ipcMain.handle('windows:open-section', (event, input: { path?: unknown; title?: unknown }) => {
     if (d.isSenderAuthorized && !d.isSenderAuthorized(event.sender.id)) return { ok: false, error: 'auth-required' }
+    if (d.canOpenWindow && !d.canOpenWindow()) return { ok: false, error: 'database-busy' }
     const normalized = normalizeSectionPath(input.path)
     if (normalized === '/') {
       const main = d.getMainWindow()

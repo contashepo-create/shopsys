@@ -32,7 +32,7 @@ describe('عقد تصميم جداول المجالات - لا يُطبق على
  })
 })
 
-import { importCoreDomainDraft, exportCoreDomainDraft } from '../desktop/sqlite/design/core-domain-codec.ts'
+import { importCoreDomainDraft, exportCoreDomainDraft, hasCoreFieldOrder } from '../desktop/sqlite/design/core-domain-codec.ts'
 const state = () => ({
  branches:[{id:1,nameAr:'فرع',isMain:true,warehouseId:4,treasuryCode:'1101',active:true,enabledModules:['sales','inventory'],unknownBranch:{tag:'قديم'}},{id:9,nameAr:'فرع آخر',isMain:false,warehouseId:8,treasuryCode:'1102',active:false}],
  warehouses:[{id:4,nameAr:'المستودع',isMain:true,branchId:1,unknown:'قديم'},{id:8,nameAr:'مخزن',isMain:false}],
@@ -49,6 +49,20 @@ describe('اختبار تحويل حقول المجالات الثلاثة دو�
    importCoreDomainDraft(db,JSON.stringify({state:original})); expect(exportCoreDomainDraft(db)).toEqual(original)
    expect(db.prepare('SELECT contract_value_minor,client_id,branch_id FROM domain_projects').get()).toEqual({contract_value_minor:12345,client_id:2,branch_id:1})
   } finally {db.close()}
+ })
+ it('يستعيد ترتيب مفاتيح السجلات والأسطر من صفوفها ويتعامل مع الدليل القديم',()=>{
+  const db=database(),original=state()
+  try{
+   importCoreDomainDraft(db,JSON.stringify(original))
+   expect(hasCoreFieldOrder(db)).toBe(true)
+   const restored=exportCoreDomainDraft(db)
+   for(const key of Object.keys(original) as (keyof typeof original)[])expect(JSON.stringify(restored[key])).toBe(JSON.stringify(original[key]))
+   db.exec("UPDATE domain_customers SET extension_json=json_remove(extension_json,'$.order')")
+   expect(hasCoreFieldOrder(db)).toBe(false)
+   expect(exportCoreDomainDraft(db)).toEqual(original)
+   db.exec("UPDATE domain_customers SET extension_json=json_set(extension_json,'$.order',json('[\"id\"]'))")
+   expect(()=>exportCoreDomainDraft(db)).toThrow(/دليل ترتيب/)
+  }finally{db.close()}
  })
  it('يرفض علاقة يتيمة ويتراجع عن مجموعات الفرع والعميل والمشروع معاً',()=>{
   const db=database(), original=state();original.projects[0].clientId=999
@@ -114,5 +128,42 @@ it('يكتشف فقد أو تلاعب ترتيب أسطر المستند بدل 
 it('يكشف فقد آخر سطر أو قسم في المسودة باستخدام دليل العدد',()=>{
  for(const sql of ['DELETE FROM domain_sale_lines WHERE document_id=12','DELETE FROM domain_branch_modules WHERE branch_id=1 AND position=1']) {
   const db=database();try{importCoreDomainDraft(db,JSON.stringify(state()));db.exec(sql);expect(()=>exportCoreDomainDraft(db)).toThrow(/عدد/)}finally{db.close()}
+ }
+})
+
+it('يكشف فقد آخر سجل مجموعة أو دليل مجموعتها دون استرجاع لقطة منقوصة',()=>{
+ for(const sql of ["DELETE FROM domain_purchase_lines WHERE document_id=13; DELETE FROM domain_purchases WHERE id=13", "DELETE FROM domain_core_manifest WHERE collection='suppliers'"]) {
+  const db=database();try{importCoreDomainDraft(db,JSON.stringify(state()));db.exec(sql);expect(()=>exportCoreDomainDraft(db)).toThrow(/دليل/)}finally{db.close()}
+ }
+})
+
+import { coreDraftKnownFieldGroups } from '../desktop/sqlite/design/core-domain-codec.ts'
+import ts from 'typescript'
+import { fileURLToPath } from 'node:url'
+it('يحصي كل حقل حالي لمجالات النواة وأسطُر الفواتير في عمود أو امتداد معلن',()=>{
+ const path=fileURLToPath(new URL('../src/data/repo.ts',import.meta.url))
+ const program=ts.createProgram([path],{noEmit:true,allowImportingTsExtensions:true,target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext,moduleResolution:ts.ModuleResolutionKind.Bundler,skipLibCheck:true,jsx:ts.JsxEmit.ReactJSX})
+ const checker=program.getTypeChecker(),source=program.getSourceFile(path)
+ const state=source?.statements.find(node=>ts.isInterfaceDeclaration(node)&&node.name.text==='DataState')
+ if(!source||!state||!ts.isInterfaceDeclaration(state))throw new Error('مخزن البيانات مفقود')
+ const groups=coreDraftKnownFieldGroups()
+ for(const group of ['branches','warehouses','customers','suppliers','items','projects','sales','purchases']) {
+  const member=state.members.find(node=>ts.isPropertySignature(node)&&node.name.getText(source)===group)
+  if(!member)throw new Error(`مجموعة مفقودة: ${group}`)
+  const rowType=checker.getTypeArguments(checker.getTypeAtLocation(member) as ts.TypeReference)[0]
+  if(!rowType)throw new Error(`نوع قائمة غير صالح: ${group}`)
+  const verify=(key:string,type:ts.Type)=>{
+   const entry=groups[key],all=[...entry.columns,...entry.special,...entry.extra]
+   expect(new Set(all).size).toBe(all.length)
+   expect(all.filter(field=>!entry.legacy.includes(field)).sort()).toEqual(checker.getPropertiesOfType(type).map(property=>property.name).sort())
+   expect(entry.legacy.every(field=>entry.columns.includes(field))).toBe(true)
+  }
+  verify(group,rowType)
+  if(group==='sales'||group==='purchases'){
+   const lines=checker.getPropertyOfType(rowType,'lines');if(!lines||!lines.valueDeclaration)throw new Error('الأسطر مفقودة')
+   const lineType=checker.getTypeArguments(checker.getTypeOfSymbolAtLocation(lines,lines.valueDeclaration) as ts.TypeReference)[0]
+   if(!lineType)throw new Error('نوع الأسطر غير صالح')
+   verify(`${group}Lines`,lineType)
+  }
  }
 })

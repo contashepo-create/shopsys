@@ -47,7 +47,7 @@ export function ExtractWizardWindowView() {
   const [gross, setGross] = useState('')
   const [documentDate, setDocumentDate] = useState(todayLocalIso())
   const [linePct, setLinePct] = useState<Record<number, string>>({})
-  const [qtyMode, setQtyMode] = useState<QuantityEntryMode>('cumulative')
+  const [qtyMode, setQtyMode] = useState<QuantityEntryMode>('current')
   const [qtyValues, setQtyValues] = useState<QuantityDraft>({})
   const [acceptEstimate, setAcceptEstimate] = useState(false)
   const [confirmedFinal, setConfirmedFinal] = useState('')
@@ -129,7 +129,7 @@ export function ExtractWizardWindowView() {
   }
 
   const reset = () => {
-    setStep(1); setPosted(null); setDocumentDate(todayLocalIso()); setGross(''); setLinePct({}); setQtyValues({}); setAcceptEstimate(false); setConfirmedFinal(''); setDesc(''); setRecovery(''); setIsFinal(false)
+    setStep(1); setPosted(null); setDocumentDate(todayLocalIso()); setGross(''); setLinePct({}); setQtyMode('current'); setQtyValues({}); setAcceptEstimate(false); setConfirmedFinal(''); setDesc(''); setRecovery(''); setIsFinal(false)
   }
 
   const submitting = useRef(false)

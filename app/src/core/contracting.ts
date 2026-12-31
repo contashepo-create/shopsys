@@ -64,6 +64,7 @@ export interface Project {
   location?: string // موقع التنفيذ
   expectedEndDate?: string // تاريخ التسليم المتوقع
   managerEmployeeId?: number | null // مدير المشروع من سجل الموظفين
+  engineerName?: string // المهندس المسؤول كما أُدخل عند إنشاء المشروع
   tags?: string[] // وسوم حرة للتصنيف والفلترة
   /** أقسام جدول الكميات للعرض والتنظيم، لا تمثل بنوداً مالية. */
   boqSections?: { id: string; nameAr: string }[]
@@ -1054,6 +1055,8 @@ export interface BoqItem {
   /** ربط اختياري بقسم المشروع، لا يغيّر قيمة البند. */
   sectionId?: string | null
   code: string // ترقيم البند: 1-1، 2-3…
+  nameAr?: string // اسم مختصر اختياري للبند
+  notes?: string // ملاحظات البند الاختيارية
   descriptionAr: string
   unit: string // م2، م3، طن، مقطوعية…
   qty: number
@@ -1879,7 +1882,7 @@ export function clientContractingCard(rows: readonly ClientProjectRow[]): Client
 
 /* ═══ §96: فواتير مصروفات المشروعات متعددة البنود (شامل / غير شامل / بدون ضريبة) ═══ */
 
-export type ExpenseTaxMode = 'none' | 'exclusive' | 'inclusive'
+export type ExpenseTaxMode = 'none' | 'exempt' | 'exclusive' | 'inclusive'
 
 export interface ProjectExpenseLineInput {
   description: string
@@ -1923,7 +1926,7 @@ export function computeProjectExpenseLine(
   const unitPriceMinor = Number.isInteger(input.unitPriceMinor) && input.unitPriceMinor > 0 ? input.unitPriceMinor : 0
   const lineRaw = Math.round(qty * unitPriceMinor)
   const taxMode: ExpenseTaxMode = input.taxMode ?? 'none'
-  const vatPercent = taxMode === 'none' ? 0 : (input.vatPercent ?? defaultVatPercent)
+  const vatPercent = taxMode === 'none' || taxMode === 'exempt' ? 0 : (input.vatPercent ?? defaultVatPercent)
   let netMinor = lineRaw
   let vatMinor = 0
   let grossMinor = lineRaw

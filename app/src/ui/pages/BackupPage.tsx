@@ -10,9 +10,12 @@ import { useDataStore, useRawDataStore, DATA_VERSION } from '../../data/repo.ts'
 import { buildBackup, parseBackup, summarizeBackup, backupFileName, type BackupSummary } from '../../core/backup.ts'
 import { BACKUP_INTERVAL_CHOICES } from '../../core/security.ts'
 import { assertJournalSnapshotSafe } from '../../core/ledgerSnapshotGuard.ts'
+import { assertDailyWorkHistoryPreserved } from '../../core/dailyWorkHistoryGuard.ts'
+import { assertBondHistoryPreserved } from '../../core/bondHistoryGuard.ts'
 import { assertContactHistoriesPreserved } from '../../core/customerProfile.ts'
 import { assertLetterCountersPreserved } from '../../core/letterCounterHistoryGuard.ts'
 import { assertMaterialIssueHistoryPreserved } from '../../core/materialIssueHistoryGuard.ts'
+import { assertProjectSurveyHistoryPreserved } from '../../core/projectSurveyHistoryGuard.ts'
 import { assertProjectDocumentHistoryPreserved } from '../../core/projectDocumentHistoryGuard.ts'
 import { assertProjectFinancialHistoryPreserved } from '../../core/projectFinancialHistoryGuard.ts'
 import { assertPayrollProjectHistoryPreserved } from '../../core/payrollProjectHistoryGuard.ts'
@@ -21,12 +24,15 @@ import { wipedBranchIds, withoutWipedBranchRows } from '../../core/branchWipe.ts
 import { assertProjectDeletionSnapshotSafe } from '../../core/projectDeletionSnapshotGuard.ts'
 import { assertRestoreRecordsPreserved } from '../../core/restoreRecordsGuard.ts'
 import { assertAttachmentRestorePreserved } from '../../core/attachmentRestoreGuard.ts'
-import { appStorage, settingsAppStorage, flushPendingDesktopSnapshots, readDesktopBackupPair } from '../../data/persistentStorage.ts'
+import { appStorage, settingsAppStorage, flushPendingDesktopSnapshots, readDesktopBackupPair, DesktopStateStorage } from '../../data/persistentStorage.ts'
 import { readBackupSnapshot } from '../../data/backupSnapshot.ts'
+import { prepareDesktopRestorePairTrial } from '../../data/desktopRestorePairTrial.ts'
+import { acquireRestoreWriterBarrier, sealRestoreLocalWrites } from '../../data/restoreWriterBarrier.ts'
 import { listPreWipeBackups, readPreWipeBackup, type PreWipeBackupMeta } from '../../data/preWipeBackup.ts'
-import { desktopDatabaseStorage, desktopBackupNow, isElectronRuntime, desktopKeyRecoveryBridge } from '../../data/desktopBridge.ts'
+import { desktopBridge, desktopDatabaseStorage, desktopBackupNow, isElectronRuntime, desktopKeyRecoveryBridge } from '../../data/desktopBridge.ts'
 import { Btn, Modal, inputCls, useToast } from '../components/ui.tsx'
 import { DesktopKeyRecoveryCard } from '../components/DesktopKeyRecovery.tsx'
+import { UnifiedDatabaseCard } from '../components/UnifiedDatabaseCard.tsx'
 import { flushSecureStorageWrites, getDeviceSecret, isStorageSealed, setDeviceSecret, storageWriteGeneration } from '../../data/secureStorage.ts'
 import { wrapSecretWithPassword, unwrapSecretWithPassword, parseKeyFile, keyFileName, type SecretKeyFile } from '../../core/secretTransfer.ts'
 import { buildFullExportSheets, sheetsToExcelXml, sheetToCsv, downloadTextFile, exportFileName, type ExportSheet } from '../../core/fullExport.ts'
@@ -42,6 +48,7 @@ export function BackupPage() {
   const fileRef2 = useRef<HTMLInputElement>(null)
   const [pending, setPending] = useState<{ raw: string; summary: BackupSummary } | null>(null)
   const [confirmText, setConfirmText] = useState('')
+  const [restorePin, setRestorePin] = useState('')
   const [restoringJson, setRestoringJson] = useState(false)
   const [partialRestoreWarning, setPartialRestoreWarning] = useState('')
   const restoringJsonRef = useRef(false)
@@ -173,8 +180,35 @@ export function BackupPage() {
     let restoreComplete = false
     let unsubscribeData: (() => void) | undefined
     let unsubscribeApp: (() => void) | undefined
+    let releaseWriterBarrier: (() => void) | undefined
     try {
+      releaseWriterBarrier = await acquireRestoreWriterBarrier()
       if (isStorageSealed()) throw new Error('التخزين مختوم بعد استيراد المفتاح — أعد تشغيل التطبيق قبل الاستعادة')
+      // ابدأ المراقبة قبل أي انتظار وقبل تثبيت المراجعات، ثم افحص الحراس
+      // على الحالة الحية بعد التصريف. لا يثبت ذلك تطبيق إشعار أقدم لم يصل بعد.
+      let liveChanged = false
+      const generation = storageWriteGeneration()
+      const observe = (next: unknown, previous: unknown) => {
+        try { if (JSON.stringify(next) !== JSON.stringify(previous)) liveChanged = true } catch { liveChanged = true }
+      }
+      unsubscribeData = useRawDataStore.subscribe(observe)
+      unsubscribeApp = useAppStore.subscribe(observe)
+      const assertRestoreBasis = () => {
+        if (isStorageSealed() || storageWriteGeneration() !== generation) throw new Error('تغير مفتاح التخزين أو خُتم أثناء الاستعادة')
+        if (liveChanged) throw new Error('تغيرت البيانات أو الإعدادات أثناء الاستعادة')
+      }
+      if (isElectronRuntime() && useAppStore.getState().lanClient.enabled) throw new Error('أوقف وضع عميل الشبكة ثم أعد تشغيل البرنامج قبل استعادة النسخة المحلية')
+      const dataStorage = appStorage(), appSettingsStorage = settingsAppStorage()
+      let dataRestoreRevision: number | undefined
+      let appRestoreRevision: number | undefined
+      if (isElectronRuntime()) {
+        if (!(dataStorage instanceof DesktopStateStorage) || !(appSettingsStorage instanceof DesktopStateStorage)) throw new Error('جسر التخزين الآمن للاستعادة غير متاح — لم تبدأ الكتابة')
+        await flushPendingDesktopSnapshots()
+        assertRestoreBasis()
+        dataRestoreRevision = await dataStorage.prepareRestoreRevision('shopsys-data')
+        appRestoreRevision = await appSettingsStorage.prepareRestoreRevision('shopsys-app')
+        assertRestoreBasis()
+      }
       const backup = parseBackup(pending.raw) // تحقق ثانٍ لحظة التنفيذ
       const unwrapPersisted = (value: unknown, live: Record<string, unknown>): Record<string, unknown> => {
         if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('لقطة المتجر أو الإعدادات ليست كائناً صالحاً')
@@ -197,6 +231,11 @@ export function BackupPage() {
       if (backup.data.app != null) {
         const appEnvelope = backup.data.app as Record<string, unknown>
         const appEnvelopeState = (Object.hasOwn(appEnvelope, 'state') ? appEnvelope.state : appEnvelope) as Record<string, unknown>
+        // إعداد الشبكة هوية تشغيل الجهاز الحالي، لا نستورد اتصال جهاز آخر.
+        appEnvelopeState.lanClient = useAppStore.getState().lanClient
+        appEnvelopeState.lanHost = useAppStore.getState().lanHost
+        restoredApp.lanClient = appEnvelopeState.lanClient
+        restoredApp.lanHost = appEnvelopeState.lanHost
         const fixedSync = syncSliceAfterRestore(useAppStore.getState().sync, appEnvelopeState.sync)
         if (fixedSync) { appEnvelopeState.sync = fixedSync; restoredApp.sync = fixedSync }
       }
@@ -230,9 +269,12 @@ export function BackupPage() {
       const restoredForGuards = wipedRestore.size ? withoutWipedBranchRows(restoredStore, wipedRestore) : restoredStore
       assertProjectDeletionSnapshotSafe(localForGuards, restoredStore)
       assertContactHistoriesPreserved(localForGuards, restoredForGuards)
+      assertDailyWorkHistoryPreserved(localForGuards, restoredForGuards)
+      assertBondHistoryPreserved(localForGuards, restoredForGuards)
       assertLetterCountersPreserved(localForGuards, restoredStore)
       assertMaterialIssueHistoryPreserved(localForGuards, restoredForGuards)
       assertProjectDocumentHistoryPreserved(localForGuards, restoredForGuards)
+      assertProjectSurveyHistoryPreserved(localForGuards, restoredForGuards)
       assertProjectFinancialHistoryPreserved(localForGuards, restoredForGuards)
       assertPayrollProjectHistoryPreserved(localForGuards, restoredForGuards)
       assertRestoreRecordsPreserved(localForGuards, restoredForGuards)
@@ -243,54 +285,52 @@ export function BackupPage() {
          localStorage المباشر كان يكتب في المكان الخطأ في النسخة المثبتة (persist
          يقرأ من SQLite) فلا تنجح الاستعادة. الترقيم المتفائل في DesktopStateStorage
          يمنع أي حفظ متأخر من المتجر القديم من الكتابة فوق النسخة المستعادة. */
-      // كشف تغيير الحالة المحلية أو السر أثناء الكتابات غير الذرية. لا يمنع
-      // كاتباً خارج هذا السياق، وقد تكون الكتابة قد بدأت؛ لذلك لا نُرجع نجاحاً.
-      let liveChanged = false
-      const generation = storageWriteGeneration()
-      const observe = (next: unknown, previous: unknown) => {
-        try { if (JSON.stringify(next) !== JSON.stringify(previous)) liveChanged = true } catch { liveChanged = true }
-      }
-      unsubscribeData = useRawDataStore.subscribe(observe)
-      unsubscribeApp = useAppStore.subscribe(observe)
-      const assertRestoreBasis = () => {
-        if (isStorageSealed() || storageWriteGeneration() !== generation) throw new Error('تغير مفتاح التخزين أو خُتم أثناء الاستعادة')
-        if (liveChanged) throw new Error('تغيرت البيانات أو الإعدادات أثناء الاستعادة')
-      }
       assertRestoreBasis()
       if (isElectronRuntime()) {
-        // قبل بدء الكتابتين غير الذريتين، صفِّ الطوابير المحلية وخذ نسخة
-        // ملفية متحققة. هذا لا يقفل نافذة أو عملية أخرى ولا يجعل الاستعادة ذرية.
-        // سجّل المخزنين قبل التصريف حتى لا يُغفل مخزن لم يُنشأ بعد.
-        settingsAppStorage()
-        appStorage()
-        await flushPendingDesktopSnapshots()
+        const bridge = desktopBridge()?.database
+        const restorePair = bridge?.restoreSnapshotPair
+        if (!bridge?.checkRestoreReady || !restorePair || !(appSettingsStorage instanceof DesktopStateStorage) || !(dataStorage instanceof DesktopStateStorage) || appRestoreRevision === undefined || dataRestoreRevision === undefined) throw new Error('جسر الاستعادة الذرية غير متاح — لم تبدأ الكتابة؛ حدّث نسخة سطح المكتب')
+        if (!restorePin.trim()) throw new Error('أدخل الرقم السري لحساب يملك صلاحية النسخ الاحتياطي')
+        if (!await bridge.checkRestoreReady()) throw new Error('تعذر تأكيد جاهزية الاستعادة')
         assertRestoreBasis()
-        const takeBackup = desktopBackupNow()
-        if (!takeBackup) throw new Error('جسر النسخ الاحتياطي غير متاح — لم تبدأ الاستعادة')
-        const paths = await takeBackup()
+        const appPayload = backup.data.app == null ? await appSettingsStorage.getItem('shopsys-app') : JSON.stringify(backup.data.app)
+        if (appPayload == null) throw new Error('لقطة الإعدادات الحالية غير متاحة — لم تبدأ الاستعادة')
+        await flushSecureStorageWrites()
         assertRestoreBasis()
-        if (!Array.isArray(paths) || paths.length < 2) throw new Error('لم تكتمل نسخة الأمان قبل الاستعادة في المكانين — لم تبدأ الاستعادة. راجع النسخ المتاحة ومساحة التخزين')
+        sealRestoreLocalWrites()
+        const request = await prepareDesktopRestorePairTrial({ app: appSettingsStorage, data: dataStorage, appPayload, dataPayload: JSON.stringify(restoredPersistedStore), appRevision: appRestoreRevision, dataRevision: dataRestoreRevision, idempotencyKey: `restore:${crypto.randomUUID()}` })
+        assertRestoreBasis()
+        restoreWriteStarted = true
+        const result = await restorePair({ userId: useRawDataStore.getState().currentUserId, pin: restorePin, request })
+        setRestorePin('')
+        if (!result.ok) { restoreWriteStarted = false; throw new Error(result.error) }
+        // العملية الرئيسية تعيد تشغيل التطبيق كاملاً بعد الحفظ ولا تفك الحجز.
+        restoreComplete = true
+      } else {
+        sealRestoreLocalWrites()
+        restoreWriteStarted = true
+        if (backup.data.app != null) { await appSettingsStorage.setItem('shopsys-app', JSON.stringify(backup.data.app)); assertRestoreBasis() }
+        await dataStorage.setItem('shopsys-data', JSON.stringify(restoredPersistedStore))
+        assertRestoreBasis()
+        window.location.reload()
+        restoreComplete = true
       }
-      restoreWriteStarted = true
-      if (backup.data.app != null) {
-        await settingsAppStorage().setItem('shopsys-app', JSON.stringify(backup.data.app))
-        assertRestoreBasis()
-      }
-      await appStorage().setItem('shopsys-data', JSON.stringify(restoredPersistedStore))
-      assertRestoreBasis()
-      // لا نترك مهلة تفاعلية بين التحقق وإعادة التحميل، حيث قد يحفظ
-      // المتجر القديم لقطةً فوق المستعادة. لا يغني هذا عن قفل الكتّاب.
-      window.location.reload()
-      restoreComplete = true
     } catch (err) {
       if (restoreWriteStarted) {
-        const warning = `تعذر تأكيد الاستعادة بعد بدء الكتابة. قد تكون الإعدادات أو البيانات قد تغيرت جزئياً؛ لا تتابع العمل أو تعِد المحاولة قبل مراجعة النسخ والمخزنين. السبب: ${(err as Error).message}`
+        const warning = isElectronRuntime()
+          ? `تعذر تأكيد الاستعادة أو إعادة التشغيل. قد تكون المعاملة اكتملت أو رُفضت؛ لا تتابع العمل أو تعِد المحاولة قبل إعادة تشغيل البرنامج ومراجعة النسخ والمخزنين. السبب: ${(err as Error).message}`
+          : `تعذر تأكيد الاستعادة بعد بدء الكتابة. قد تكون الإعدادات أو البيانات قد تغيرت جزئياً؛ لا تتابع العمل أو تعِد المحاولة قبل مراجعة النسخ والمخزنين. حُظرت إجراءات المخزنين وطلبات الشبكة والمزامنة في هذه النافذة حتى إعادة تشغيلها، ولا يحمي ذلك النوافذ الأخرى أو المسارات التي تتجاوز الحارس. السبب: ${(err as Error).message}`
         setPartialRestoreWarning(warning)
         toast.show(warning, 'error')
       } else toast.show((err as Error).message, 'error')
     } finally {
+      setRestorePin('')
       unsubscribeData?.()
       unsubscribeApp?.()
+      // بعد بدء الكتابة، حتى الفشل قد يعني استعادة جزئية أو ردّاً مفقوداً.
+      // لا نعيد تفعيل كتّاب هذه النافذة حتى إعادة تشغيلها ومراجعة البيانات.
+      // لا يحجز هذا الحاجز النوافذ أو العمليات الأخرى ولا يجعل الكتابة ذرية.
+      if (!restoreComplete && !restoreWriteStarted) releaseWriterBarrier?.()
       if (!restoreComplete) {
         restoringJsonRef.current = false
         setRestoringJson(false)
@@ -383,6 +423,8 @@ export function BackupPage() {
         <div className="text-[11px] text-slate-500">الفحص لا يستعيد النسخة ولا يثبت سلامة البيانات أو اكتمالها. قد تتغير المخازن من نافذة أو جهاز آخر؛ احتفظ بنسخ مستقلة واختبر الاستعادة في بيئة معزولة.</div>
         {lastVerification && <div className="rounded-xl bg-emerald-500/10 p-3 text-xs text-emerald-700">آخر فحص صيغة وبصمة: {lastVerification.at.slice(0,16).replace('T',' ')} · حجم النسخة {lastVerification.bytes.toLocaleString('ar-EG')} بايت</div>}
       </div>
+
+      <UnifiedDatabaseCard />
 
       {/* 1.0.80: نسخ تلقائية قبل تصفير بيانات فرع */}
       <div className={`anim-up ${card} space-y-3`} data-pre-wipe-card>
@@ -672,6 +714,9 @@ export function BackupPage() {
                 className="w-full px-3 py-2 rounded-xl border border-rose-300 dark:border-rose-800 bg-transparent text-[13px] outline-none focus:border-rose-500"
                 placeholder="اكتب هنا…"
               />
+              {isElectronRuntime() && <label className="block text-[11.5px] text-slate-500">الرقم السري لحسابك المخوّل بالنسخ الاحتياطي
+                <input type="password" autoComplete="off" value={restorePin} onChange={(event) => setRestorePin(event.target.value)} className="mt-1 w-full px-3 py-2 rounded-xl border border-rose-300 dark:border-rose-800 bg-transparent text-[13px]" />
+              </label>}
             </div>
 
             <div className="flex gap-2">
