@@ -146,15 +146,14 @@ export function importUnifiedDomainDraft(db:Database.Database,raw:Record<Store,s
 export function exportUnifiedDomainDraft(db:Database.Database):Record<Store,unknown>{
  assertDomainReadContext(db)
  return db.transaction(()=>{
-  const tree=exportStateTreeDraft(db),data=state(tree['shopsys-data']),app=state(tree['shopsys-app'])
+  const tree=exportStateTreeDraft(db)
   verifyEmbeddedAssetDraft(db)
   verifyOwnershipDraft(db)
   verifyBusinessAccessDraft(db)
   const accounting=exportAccountingDomainDraft(db)
   // دليل فرع السطر يطابق اليومية العلائقية مباشرة، ولا يحتاج نسخة الدفتر من الشجرة.
   verifyJournalLineBranchHistoryDraft(db,accounting.journal)
-  verifyUnifiedMigrationEvidence(db,data,app)
-  return composeVerifiedRelationalState(tree,{
+  const result=composeVerifiedRelationalState(tree,{
    core:exportCoreDomainDraft(db),coreOrderRecorded:hasCoreFieldOrder(db),accounting,
    inventory:exportInventoryDomainDraft(db),finance:exportProjectFinanceDraft(db),
    ...(hasDailyWorkSchema(db)?{daily:exportDailyWorkDraft(db)}:{}),
@@ -164,5 +163,9 @@ export function exportUnifiedDomainDraft(db:Database.Database):Record<Store,unkn
    ...(hasProjectTaskSchema(db)?{tasks:exportProjectTaskDraft(db)}:{}),
    ...(hasBondSchema(db)?{bonds:exportBondDraft(db)}:{}),
   })
+  // الأعداد ومجاميع القيود وكميات الأصناف تتحقق من الحالة المركبة من الصفوف
+  // بعد اجتياز المطابقة، لا من نسخة المجموعات في الشجرة مباشرة.
+  verifyUnifiedMigrationEvidence(db,state(result['shopsys-data']),state(result['shopsys-app']))
+  return result
  })()
 }
