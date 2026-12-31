@@ -26,6 +26,7 @@ import { materializeUnifiedDomain, upgradeLegacyProjectCostProjection } from './
 import { readVerifiedUnifiedSnapshots, readVerifiedUnifiedState, readArchivedUnifiedState, type VerifiedDomainSnapshot } from './unifiedDomainReader.ts'
 import { refreshUnifiedDomain } from './unifiedDomainRefresh.ts'
 import { detectProjectTaskProgressCommand,applyProjectTaskProgressCommand,normalizeProjectTaskProgressCommand,buildVerifiedTaskProgressSession,applyProjectTaskProgressExplicit } from './projectTaskCommand.ts'
+import { normalizeDailyWorkRecordCommand,applyDailyWorkRecordExplicit } from './dailyWorkCommand.ts'
 import { optionalUnifiedDomainSql,createOptionalUnifiedDomainSql,createMissingOptionalUnifiedDomainSql,dropOptionalUnifiedDomainSql } from './optionalUnifiedDomainSql.ts'
 import { populateOptionalUnifiedDomain } from './optionalUnifiedDomainUpgrade.ts'
 import { decryptSnapshot } from '../snapshotKeyProbe.ts'
@@ -84,6 +85,9 @@ export interface SaveSnapshotInput {
   /** أمر علائقي صريح لتقدم المهمة (المرحلة 3.3): يكتب صفوف المجال من
    * مدخلات محددة وجلسة متحقق منها داخل المعاملة، بدل اكتشاف فرق اللقطة. */
   projectTaskProgressCommand?: unknown
+  /** أمر علائقي صريح لإضافة سجل عمل يومي (المرحلة 3.4): يكتب صف السجل
+   * وشجرة التوافق ودليل التكرار داخل المعاملة، بدل استبدال الحمولة كاملة. */
+  dailyWorkRecordCommand?: unknown
 }
 
 export interface OutboxEventDto {
@@ -406,6 +410,15 @@ export class ShopsysDatabase {
           const dataPayload=verified.snapshots[1].payloadJson
           if(dataPayload===null)throw new Error('لقطة البيانات المتحقق منها مفقودة — تُرفض عملية المهمة')
           applyProjectTaskProgressExplicit(this.db,explicit,buildVerifiedTaskProgressSession(dataPayload))
+          return
+        }
+        if(input.storeName==='shopsys-data' && input.dailyWorkRecordCommand!==undefined){
+          // مسار الأمر الصريح (المرحلة 3.4): مدخلات محددة وجلسة متحقق منها في
+          // الخادم. أي فشل يلغي نشر اللقطة مع التغييرات.
+          const explicit=normalizeDailyWorkRecordCommand(input.dailyWorkRecordCommand)
+          const dataPayload=verified.snapshots[1].payloadJson
+          if(dataPayload===null)throw new Error('لقطة البيانات المتحقق منها مفقودة — تُرفض عملية سجل العمل اليومي')
+          applyDailyWorkRecordExplicit(this.db,explicit,buildVerifiedTaskProgressSession(dataPayload))
           return
         }
         const stored=this.getSnapshotLegacy('shopsys-data')
