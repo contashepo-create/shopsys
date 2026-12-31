@@ -395,8 +395,15 @@ export class ShopsysDatabase {
       const verified=readVerifiedUnifiedState(this.db,key)
       const result=this.saveSnapshotLegacy(input, () => {
         const stored=this.getSnapshotLegacy('shopsys-data')
-        const command=input.storeName==='shopsys-data' && stored.payloadJson!==null && !stored.payloadJson.startsWith('enc:') && !input.payloadJson.startsWith('enc:') && !(input.auditEvents?.length || input.journalEntries?.length)
-          ? detectProjectTaskProgressCommand(verified.roots['shopsys-data'],input.payloadJson) : null
+        // Compare plaintext only in memory; the snapshot itself remains exactly as
+        // supplied. Invalid or unavailable keys fall through to the conservative
+        // refresh path, which fails closed with its normal diagnostic.
+        let candidate=input.payloadJson
+        if(candidate.startsWith('enc:')){
+          try { candidate=key ? decryptSnapshot(candidate,key) : '' } catch { candidate='' }
+        }
+        const command=input.storeName==='shopsys-data' && stored.payloadJson!==null && !(input.auditEvents?.length || input.journalEntries?.length)
+          ? detectProjectTaskProgressCommand(verified.roots['shopsys-data'],candidate) : null
         if(!command || !applyProjectTaskProgressCommand(this.db,command,verified.snapshots[0].revision,verified.snapshots[1].revision))refreshUnifiedDomain(this.db,verified.roots,key,[input])
       })
       if(!result.replayed){

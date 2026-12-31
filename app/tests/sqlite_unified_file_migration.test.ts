@@ -247,6 +247,34 @@ describe('تركيب اللقطات في ملف SQLite منفصل تجريبيا
    expect(runtime.raw.prepare('SELECT progress_percent FROM domain_project_tasks WHERE id=201').get()).toEqual({progress_percent:40})
   }finally{runtime?.close();x.close()}
  })
+ it('يقبل لقطة مهمة مشفرة بمفتاحها مع بقاء التغيير والرجوع ذريين',async()=>{
+  const x=await fixture();let runtime:ShopsysDatabase|undefined
+  const key=randomBytes(32)
+  const encrypt=(payload:string,secret:Buffer)=>{
+   const iv=randomBytes(12),cipher=createCipheriv('aes-256-gcm',secret,iv)
+   const bytes=Buffer.concat([cipher.update(payload,'utf8'),cipher.final(),cipher.getAuthTag()])
+   return `enc:v1:${iv.toString('base64url')}:${bytes.toString('base64url')}`
+  }
+  try{
+   await x.database.transitionUnifiedRuntime('active');runtime=await ShopsysDatabase.open(join(x.dir,'source.db'),{unifiedRuntimeKey:key})
+   let before=runtime.getSnapshot('shopsys-data'),data=JSON.parse(before.payloadJson!)
+   data.state.projects.push({id:200,clientId:null,code:'P-200',nameAr:'مشروع',clientName:'',contractValueMinor:1000,retentionPercent:0,startDate:'2026-01-01',status:'active',notes:''})
+   data.state.projectTasks.push({id:201,projectId:200,nameAr:'مهمة',startDate:'2026-01-01',endDate:'2026-02-01',progressPercent:0,status:'pending',boqItemId:null})
+   runtime.saveSnapshot({storeName:'shopsys-data',expectedRevision:before.revision,payloadJson:JSON.stringify(data)})
+   runtime.raw.exec("CREATE TEMP TRIGGER disallow_encrypted_tree_rebuild BEFORE DELETE ON main.domain_state_tree_nodes BEGIN SELECT RAISE(ABORT,'encrypted-tree-rebuild'); END")
+   before=runtime.getSnapshot('shopsys-data');data=JSON.parse(before.payloadJson!)
+   data.state.projectTasks[0].progressPercent=40;data.state.projectTasks[0].status='in_progress'
+   const encrypted=encrypt(JSON.stringify(data),key)
+   expect(()=>runtime!.saveSnapshot({storeName:'shopsys-data',expectedRevision:before.revision,payloadJson:encrypt(JSON.stringify(data),randomBytes(32))})).toThrow(/فك اللقطة/)
+   expect(runtime.getSnapshot('shopsys-data')).toEqual(before)
+   runtime.saveSnapshot({storeName:'shopsys-data',expectedRevision:before.revision,payloadJson:encrypted})
+   expect(runtime.raw.prepare("SELECT payload_json FROM snapshots WHERE store_name='shopsys-data'").get()).toEqual({payload_json:encrypted})
+   expect(runtime.raw.prepare('SELECT progress_percent FROM domain_project_tasks WHERE id=201').get()).toEqual({progress_percent:40})
+   before=runtime.getSnapshot('shopsys-data');data=JSON.parse(before.payloadJson!);data.state.projectTasks[0].progressPercent=80
+   runtime.saveSnapshot({storeName:'shopsys-data',expectedRevision:before.revision,payloadJson:JSON.stringify(data)})
+   expect(runtime.raw.prepare('SELECT progress_percent FROM domain_project_tasks WHERE id=201').get()).toEqual({progress_percent:80})
+  }finally{runtime?.close();x.close()}
+ })
  it('يحدّث صف العامل مباشرة مع بقاء المفاتيح، ويعيد ترتيب الصفوف والتراجع ذرياً',async()=>{
   const x=await fixture();let runtime:ShopsysDatabase|undefined
   try{
