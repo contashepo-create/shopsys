@@ -27,6 +27,7 @@ import { readVerifiedUnifiedSnapshots, readVerifiedUnifiedState, readArchivedUni
 import { refreshUnifiedDomain } from './unifiedDomainRefresh.ts'
 import { detectProjectTaskProgressCommand,applyProjectTaskProgressCommand,normalizeProjectTaskProgressCommand,buildVerifiedTaskProgressSession,applyProjectTaskProgressExplicit } from './projectTaskCommand.ts'
 import { normalizeDailyWorkRecordCommand,applyDailyWorkRecordExplicit,normalizeDailyWorkUpdateCommand,applyDailyWorkUpdateExplicit,normalizeDailyWorkSettleCommand,applyDailyWorkSettleExplicit } from './dailyWorkCommand.ts'
+import { normalizeBoqAddCommand,applyBoqAddExplicit,normalizeBoqUpdateCommand,applyBoqUpdateExplicit } from './boqCommand.ts'
 import { optionalUnifiedDomainSql,createOptionalUnifiedDomainSql,createMissingOptionalUnifiedDomainSql,dropOptionalUnifiedDomainSql } from './optionalUnifiedDomainSql.ts'
 import { populateOptionalUnifiedDomain } from './optionalUnifiedDomainUpgrade.ts'
 import { decryptSnapshot } from '../snapshotKeyProbe.ts'
@@ -94,6 +95,12 @@ export interface SaveSnapshotInput {
   /** أمر علائقي صريح لتسوية أجور عامل (المرحلة 3.5): يصرف الأجور غير المسددة
    * بقيد محاسبي واحد في المعاملة، بدل استبدال الحمولة كاملة. */
   dailyWorkSettleCommand?: unknown
+  /** أمر علائقي صريح لإضافة بند كميات (المرحلة 3.6): يكتب صف البند وشجرة
+   * التوافق ودليل التكرار داخل المعاملة، بدل استبدال الحمولة كاملة. */
+  boqAddCommand?: unknown
+  /** أمر علائقي صريح لتعديل بند كميات (المرحلة 3.6): يكتب التعديل داخل
+   * المعاملة مع تحديث شجرة التوافق، بدل استبدال الحمولة كاملة. */
+  boqUpdateCommand?: unknown
 }
 
 export interface OutboxEventDto {
@@ -443,6 +450,24 @@ export class ShopsysDatabase {
           const dataPayload=verified.snapshots[1].payloadJson
           if(dataPayload===null)throw new Error('لقطة البيانات المتحقق منها مفقودة — تُرفض عملية تسوية العمل اليومي')
           applyDailyWorkSettleExplicit(this.db,explicit,buildVerifiedTaskProgressSession(dataPayload))
+          return
+        }
+        if(input.storeName==='shopsys-data' && input.boqAddCommand!==undefined){
+          // مسار الأمر الصريح (المرحلة 3.6): إضافة بند كميات داخل المعاملة.
+          // أي فشل يلغي نشر اللقطة مع التغييرات.
+          const explicit=normalizeBoqAddCommand(input.boqAddCommand)
+          const dataPayload=verified.snapshots[1].payloadJson
+          if(dataPayload===null)throw new Error('لقطة البيانات المتحقق منها مفقودة — تُرفض عملية إضافة بند الكميات')
+          applyBoqAddExplicit(this.db,explicit,buildVerifiedTaskProgressSession(dataPayload))
+          return
+        }
+        if(input.storeName==='shopsys-data' && input.boqUpdateCommand!==undefined){
+          // مسار الأمر الصريح (المرحلة 3.6): تعديل بند كميات داخل المعاملة.
+          // أي فشل يلغي نشر اللقطة مع التغييرات.
+          const explicit=normalizeBoqUpdateCommand(input.boqUpdateCommand)
+          const dataPayload=verified.snapshots[1].payloadJson
+          if(dataPayload===null)throw new Error('لقطة البيانات المتحقق منها مفقودة — تُرفض عملية تعديل بند الكميات')
+          applyBoqUpdateExplicit(this.db,explicit,buildVerifiedTaskProgressSession(dataPayload))
           return
         }
         const stored=this.getSnapshotLegacy('shopsys-data')
