@@ -73,7 +73,7 @@ function memoryDb(){
   return db
 }
 
-const verifiedOwner={userId:1,roleId:'owner',branchId:null,employeeId:null,branchScopeId:null}
+const verifiedOwner={userId:1,roleId:'owner',branchId:null,employeeId:null,branchScopeId:null,fiscalYears:[]}
 
 describe('تطبيع أمر إضافة بند الكميات (المرحلة 3.6)',()=>{
  it('يقبل المدخلات المحددة',()=>{

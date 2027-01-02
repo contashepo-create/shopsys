@@ -28,6 +28,7 @@ import { refreshUnifiedDomain } from './unifiedDomainRefresh.ts'
 import { detectProjectTaskProgressCommand,applyProjectTaskProgressCommand,normalizeProjectTaskProgressCommand,buildVerifiedTaskProgressSession,applyProjectTaskProgressExplicit } from './projectTaskCommand.ts'
 import { normalizeDailyWorkRecordCommand,applyDailyWorkRecordExplicit,normalizeDailyWorkUpdateCommand,applyDailyWorkUpdateExplicit,normalizeDailyWorkSettleCommand,applyDailyWorkSettleExplicit } from './dailyWorkCommand.ts'
 import { normalizeBoqAddCommand,applyBoqAddExplicit,normalizeBoqUpdateCommand,applyBoqUpdateExplicit } from './boqCommand.ts'
+import { normalizeBondIssueCommand,applyBondIssueExplicit,normalizeBondUpdateCommand,applyBondUpdateExplicit,normalizeBondSettleCommand,applyBondSettleExplicit } from './bondCommand.ts'
 import { optionalUnifiedDomainSql,createOptionalUnifiedDomainSql,createMissingOptionalUnifiedDomainSql,dropOptionalUnifiedDomainSql } from './optionalUnifiedDomainSql.ts'
 import { populateOptionalUnifiedDomain } from './optionalUnifiedDomainUpgrade.ts'
 import { decryptSnapshot } from '../snapshotKeyProbe.ts'
@@ -101,6 +102,15 @@ export interface SaveSnapshotInput {
   /** أمر علائقي صريح لتعديل بند كميات (المرحلة 3.6): يكتب التعديل داخل
    * المعاملة مع تحديث شجرة التوافق، بدل استبدال الحمولة كاملة. */
   boqUpdateCommand?: unknown
+  /** أمر علائقي صريح لإصدار خطاب ضمان (المرحلة 3.7): يكتب قيد الإصدار وصف
+   * الخطاب وشجرة التوافق ودليل التكرار داخل المعاملة، بدل استبدال الحمولة كاملة. */
+  bondIssueCommand?: unknown
+  /** أمر علائقي صريح لتعديل خطاب ضمان نشط (المرحلة 3.7): يكتب التعديل داخل
+   * المعاملة مع تحديث شجرة التوافق، بدل استبدال الحمولة كاملة. */
+  bondUpdateCommand?: unknown
+  /** أمر علائقي صريح لتسوية خطاب ضمان (المرحلة 3.7): يكتب قيد التسوية (إن
+   * وُجد هامش) وتحديث الحالة وشجرة التوافق داخل المعاملة، بدل استبدال الحمولة كاملة. */
+  bondSettleCommand?: unknown
 }
 
 export interface OutboxEventDto {
@@ -422,7 +432,7 @@ export class ShopsysDatabase {
           // والجلسات جزء من حالة البيانات)، لا من لقطة التطبيق ولا من الحمولة المرسلة.
           const dataPayload=verified.snapshots[1].payloadJson
           if(dataPayload===null)throw new Error('لقطة البيانات المتحقق منها مفقودة — تُرفض عملية المهمة')
-          applyProjectTaskProgressExplicit(this.db,explicit,buildVerifiedTaskProgressSession(dataPayload))
+          applyProjectTaskProgressExplicit(this.db,explicit,buildVerifiedTaskProgressSession(dataPayload,verified.snapshots[0].payloadJson))
           return
         }
         if(input.storeName==='shopsys-data' && input.dailyWorkRecordCommand!==undefined){
@@ -431,7 +441,7 @@ export class ShopsysDatabase {
           const explicit=normalizeDailyWorkRecordCommand(input.dailyWorkRecordCommand)
           const dataPayload=verified.snapshots[1].payloadJson
           if(dataPayload===null)throw new Error('لقطة البيانات المتحقق منها مفقودة — تُرفض عملية سجل العمل اليومي')
-          applyDailyWorkRecordExplicit(this.db,explicit,buildVerifiedTaskProgressSession(dataPayload))
+          applyDailyWorkRecordExplicit(this.db,explicit,buildVerifiedTaskProgressSession(dataPayload,verified.snapshots[0].payloadJson))
           return
         }
         if(input.storeName==='shopsys-data' && input.dailyWorkUpdateCommand!==undefined){
@@ -440,7 +450,7 @@ export class ShopsysDatabase {
           const explicit=normalizeDailyWorkUpdateCommand(input.dailyWorkUpdateCommand)
           const dataPayload=verified.snapshots[1].payloadJson
           if(dataPayload===null)throw new Error('لقطة البيانات المتحقق منها مفقودة — تُرفض عملية تعديل سجل العمل اليومي')
-          applyDailyWorkUpdateExplicit(this.db,explicit,buildVerifiedTaskProgressSession(dataPayload))
+          applyDailyWorkUpdateExplicit(this.db,explicit,buildVerifiedTaskProgressSession(dataPayload,verified.snapshots[0].payloadJson))
           return
         }
         if(input.storeName==='shopsys-data' && input.dailyWorkSettleCommand!==undefined){
@@ -449,7 +459,7 @@ export class ShopsysDatabase {
           const explicit=normalizeDailyWorkSettleCommand(input.dailyWorkSettleCommand)
           const dataPayload=verified.snapshots[1].payloadJson
           if(dataPayload===null)throw new Error('لقطة البيانات المتحقق منها مفقودة — تُرفض عملية تسوية العمل اليومي')
-          applyDailyWorkSettleExplicit(this.db,explicit,buildVerifiedTaskProgressSession(dataPayload))
+          applyDailyWorkSettleExplicit(this.db,explicit,buildVerifiedTaskProgressSession(dataPayload,verified.snapshots[0].payloadJson))
           return
         }
         if(input.storeName==='shopsys-data' && input.boqAddCommand!==undefined){
@@ -458,7 +468,7 @@ export class ShopsysDatabase {
           const explicit=normalizeBoqAddCommand(input.boqAddCommand)
           const dataPayload=verified.snapshots[1].payloadJson
           if(dataPayload===null)throw new Error('لقطة البيانات المتحقق منها مفقودة — تُرفض عملية إضافة بند الكميات')
-          applyBoqAddExplicit(this.db,explicit,buildVerifiedTaskProgressSession(dataPayload))
+          applyBoqAddExplicit(this.db,explicit,buildVerifiedTaskProgressSession(dataPayload,verified.snapshots[0].payloadJson))
           return
         }
         if(input.storeName==='shopsys-data' && input.boqUpdateCommand!==undefined){
@@ -467,7 +477,34 @@ export class ShopsysDatabase {
           const explicit=normalizeBoqUpdateCommand(input.boqUpdateCommand)
           const dataPayload=verified.snapshots[1].payloadJson
           if(dataPayload===null)throw new Error('لقطة البيانات المتحقق منها مفقودة — تُرفض عملية تعديل بند الكميات')
-          applyBoqUpdateExplicit(this.db,explicit,buildVerifiedTaskProgressSession(dataPayload))
+          applyBoqUpdateExplicit(this.db,explicit,buildVerifiedTaskProgressSession(dataPayload,verified.snapshots[0].payloadJson))
+          return
+        }
+        if(input.storeName==='shopsys-data' && input.bondIssueCommand!==undefined){
+          // مسار الأمر الصريح (المرحلة 3.7): إصدار خطاب ضمان داخل المعاملة.
+          // أي فشل يلغي نشر اللقطة مع التغييرات.
+          const explicit=normalizeBondIssueCommand(input.bondIssueCommand)
+          const dataPayload=verified.snapshots[1].payloadJson
+          if(dataPayload===null)throw new Error('لقطة البيانات المتحقق منها مفقودة — تُرفض عملية إصدار خطاب الضمان')
+          applyBondIssueExplicit(this.db,explicit,buildVerifiedTaskProgressSession(dataPayload,verified.snapshots[0].payloadJson))
+          return
+        }
+        if(input.storeName==='shopsys-data' && input.bondUpdateCommand!==undefined){
+          // مسار الأمر الصريح (المرحلة 3.7): تعديل خطاب ضمان نشط داخل المعاملة.
+          // أي فشل يلغي نشر اللقطة مع التغييرات.
+          const explicit=normalizeBondUpdateCommand(input.bondUpdateCommand)
+          const dataPayload=verified.snapshots[1].payloadJson
+          if(dataPayload===null)throw new Error('لقطة البيانات المتحقق منها مفقودة — تُرفض عملية تعديل خطاب الضمان')
+          applyBondUpdateExplicit(this.db,explicit,buildVerifiedTaskProgressSession(dataPayload,verified.snapshots[0].payloadJson))
+          return
+        }
+        if(input.storeName==='shopsys-data' && input.bondSettleCommand!==undefined){
+          // مسار الأمر الصريح (المرحلة 3.7): تسوية خطاب ضمان داخل المعاملة.
+          // أي فشل يلغي نشر اللقطة مع التغييرات.
+          const explicit=normalizeBondSettleCommand(input.bondSettleCommand)
+          const dataPayload=verified.snapshots[1].payloadJson
+          if(dataPayload===null)throw new Error('لقطة البيانات المتحقق منها مفقودة — تُرفض عملية تسوية خطاب الضمان')
+          applyBondSettleExplicit(this.db,explicit,buildVerifiedTaskProgressSession(dataPayload,verified.snapshots[0].payloadJson))
           return
         }
         const stored=this.getSnapshotLegacy('shopsys-data')

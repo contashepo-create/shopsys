@@ -99,7 +99,7 @@ describe('بناء الجلسة المتحقق منها في الخادم',()=>{
  const appPayload=(state:Record<string,unknown>)=>JSON.stringify({state,version:0})
  it('يعطي المالك نطاقاً غير مقيد',()=>{
   const session=buildVerifiedTaskProgressSession(appPayload({appUsers:[{id:1,roleId:'owner',active:true}],currentUserId:1}))
-  expect(session).toEqual({userId:1,roleId:'owner',branchId:null,employeeId:null,branchScopeId:null})
+  expect(session).toMatchObject({userId:1,roleId:'owner',branchId:null,employeeId:null,branchScopeId:null})
  })
  it('يحصر المستخدم التابع بنطاقه في الفرع',()=>{
   const session=buildVerifiedTaskProgressSession(appPayload({appUsers:[{id:2,roleId:'manager',active:true,branchId:7}],currentUserId:2}))
@@ -123,7 +123,7 @@ describe('تطبيق الأمر الصريح في معاملة واحدة',()=>{
  it('يكتب صف المهمة والتوافق ودليل التكرار ويرفع المراجعة',()=>{
   const db=memoryDb()
   const command=normalizeProjectTaskProgressCommand(commandInput())
-  const result=db.transaction(()=>applyProjectTaskProgressExplicit(db,command,{userId:1,roleId:'owner',branchId:null,employeeId:null,branchScopeId:null}))()
+  const result=db.transaction(()=>applyProjectTaskProgressExplicit(db,command,{userId:1,roleId:'owner',branchId:null,employeeId:null,branchScopeId:null,fiscalYears:[]}))()
   expect(result).toEqual({taskId:1,projectId:1,previousProgress:20,progress:100,status:'done',dataRevision:4,replayed:false})
   expect(db.prepare('SELECT progress_percent,status_utf16 FROM domain_project_tasks WHERE id=1').get()).toEqual({progress_percent:100,status_utf16:Buffer.from('done','utf16le')})
   const expectedNumber=Buffer.alloc(8);expectedNumber.writeDoubleBE(100)
@@ -135,7 +135,7 @@ describe('تطبيق الأمر الصريح في معاملة واحدة',()=>{
  it('يعيد النتيجة نفسها عند إعادة المحاولة بنفس المفتاح دون تكرار الكتابة',()=>{
   const db=memoryDb()
   const command=normalizeProjectTaskProgressCommand(commandInput())
-  const session={userId:1,roleId:'owner',branchId:null,employeeId:null,branchScopeId:null}
+  const session={userId:1,roleId:'owner',branchId:null,employeeId:null,branchScopeId:null,fiscalYears:[]}
   const first=db.transaction(()=>applyProjectTaskProgressExplicit(db,command,session))()
   db.prepare('UPDATE domain_migration_info SET data_revision=4').run()
   const second=db.transaction(()=>applyProjectTaskProgressExplicit(db,command,session))()
@@ -145,13 +145,13 @@ describe('تطبيق الأمر الصريح في معاملة واحدة',()=>{
   })
  it('يرفض مفتاح التكرار مع أمر مختلف',()=>{
   const db=memoryDb()
-  const session={userId:1,roleId:'owner',branchId:null,employeeId:null,branchScopeId:null}
+  const session={userId:1,roleId:'owner',branchId:null,employeeId:null,branchScopeId:null,fiscalYears:[]}
   db.transaction(()=>applyProjectTaskProgressExplicit(db,normalizeProjectTaskProgressCommand(commandInput()),session))()
   expect(()=>db.transaction(()=>applyProjectTaskProgressExplicit(db,normalizeProjectTaskProgressCommand(commandInput({taskId:2})),session))()).toThrow(/لا يطابق الأمر السابق/)
  })
  it('يرفض المراجعة المتوقعة غير المتطابقة والتراجع والمشروع غير النشط',()=>{
   const db=memoryDb()
-  const session={userId:1,roleId:'owner',branchId:null,employeeId:null,branchScopeId:null}
+  const session={userId:1,roleId:'owner',branchId:null,employeeId:null,branchScopeId:null,fiscalYears:[]}
   expect(()=>db.transaction(()=>applyProjectTaskProgressExplicit(db,normalizeProjectTaskProgressCommand(commandInput({expectedDataRevision:9})),session))()).toThrow(/مراجعة المجال/)
   expect(()=>db.transaction(()=>applyProjectTaskProgressExplicit(db,normalizeProjectTaskProgressCommand(commandInput({expectedPreviousProgress:50})),session))()).toThrow(/مراجعة المهمة/)
   expect(()=>db.transaction(()=>applyProjectTaskProgressExplicit(db,normalizeProjectTaskProgressCommand(commandInput({progress:10})),session))()).toThrow(/تراكم/)
@@ -160,16 +160,16 @@ describe('تطبيق الأمر الصريح في معاملة واحدة',()=>{
  })
  it('يرفض هوية الجلسة غير المطابقة والمهمة خارج نطاق الفرع',()=>{
   const db=memoryDb()
-  const owner={userId:1,roleId:'owner',branchId:null,employeeId:null,branchScopeId:null}
+  const owner={userId:1,roleId:'owner',branchId:null,employeeId:null,branchScopeId:null,fiscalYears:[]}
   expect(()=>db.transaction(()=>applyProjectTaskProgressExplicit(db,normalizeProjectTaskProgressCommand(commandInput({session:{userId:9,roleId:'owner',branchId:null,employeeId:null}})),owner))()).toThrow(/الجلسة المتحقق منها/)
   const branchDb=memoryDb(20,'in_progress','active',null,9)
-  const branchSession={userId:2,roleId:'manager',branchId:7,employeeId:null,branchScopeId:7}
+  const branchSession={userId:2,roleId:'manager',branchId:7,employeeId:null,branchScopeId:7,fiscalYears:[]}
   expect(()=>branchDb.transaction(()=>applyProjectTaskProgressExplicit(branchDb,normalizeProjectTaskProgressCommand(commandInput({session:{userId:2,roleId:'manager',branchId:7,employeeId:null}})),branchSession))()).toThrow(/خارج نطاق الجلسة/)
  })
  it('يرفض خارج معاملة كتابة أو مع مفاتيح خارجية معطلة',()=>{
   const db=memoryDb()
   const command=normalizeProjectTaskProgressCommand(commandInput())
-  const session={userId:1,roleId:'owner',branchId:null,employeeId:null,branchScopeId:null}
+  const session={userId:1,roleId:'owner',branchId:null,employeeId:null,branchScopeId:null,fiscalYears:[]}
   expect(()=>applyProjectTaskProgressExplicit(db,command,session)).toThrow(/معاملة كتابة/)
  })
 })

@@ -2,6 +2,7 @@
 import type Database from 'better-sqlite3'
 import { isDeepStrictEqual } from 'node:util'
 import { parseLosslessStateJson } from './design/state-tree-domain-codec.ts'
+import type { FiscalYear } from '../../src/core/fiscal.ts'
 
 type Row=Record<string,unknown>
 export type ProjectTaskProgressCommand={id:number;position:number;projectId:number;previous:number;progress:number;oldStatus:string;status:string}
@@ -17,7 +18,7 @@ const object=(value:unknown):value is Row=>value!==null&&typeof value==='object'
 export interface ProjectTaskProgressSessionClaims{userId:number|null;roleId:string;branchId:number|null;employeeId:number|null}
 export interface ProjectTaskProgressCommandInput{taskId:number;projectId:number;progress:number;idempotencyKey:string;session:ProjectTaskProgressSessionClaims;expectedAppRevision:number;expectedDataRevision:number;expectedPreviousProgress:number}
 export interface ProjectTaskProgressExplicitCommand extends ProjectTaskProgressCommandInput{status:string}
-export interface VerifiedTaskProgressSession{userId:number|null;roleId:string;branchId:number|null;employeeId:number|null;branchScopeId:number|null}
+export interface VerifiedTaskProgressSession{userId:number|null;roleId:string;branchId:number|null;employeeId:number|null;branchScopeId:number|null;fiscalYears:FiscalYear[]}
 export interface ProjectTaskProgressResult{taskId:number;projectId:number;previousProgress:number;progress:number;status:string;dataRevision:number;replayed:boolean}
 const MAX_IDEMPOTENCY_KEY_LENGTH=200
 
@@ -52,8 +53,9 @@ export function normalizeProjectTaskProgressCommand(input:unknown):ProjectTaskPr
 
 /** يبني جلسة متحقق منها من لقطة التطبيق المتحقق منها في الخادم؛ لا تؤخذ
  * سلطة العميل من الحمولة وحدها. المالك له نطاق غير مقيد، والمستخدم
- * التابع يُحصر بنطاقه في الفرع المتحقق منه. */
-export function buildVerifiedTaskProgressSession(appPayloadJson:string):VerifiedTaskProgressSession{
+ * التابع يُحصر بنطاقه في الفرع المتحقق منه. يُمرَّر لقطة مخزن التطبيق
+ * (shopsys-app) بشكل اختياري لقراءة السنوات المالية المقفلة. */
+export function buildVerifiedTaskProgressSession(appPayloadJson:string,appStorePayloadJson?:string|null):VerifiedTaskProgressSession{
  let parsed:unknown
  try{parsed=JSON.parse(appPayloadJson)}catch{throw new Error('لقطة التطبيق المتحقق منها غير قابلة للتحليل')}
  if(!object(parsed))throw new Error('لقطة التطبيق المتحقق منها غير صالحة')
@@ -62,20 +64,36 @@ export function buildVerifiedTaskProgressSession(appPayloadJson:string):Verified
  const users=Array.isArray(state.appUsers)?state.appUsers:[]
  const branches=Array.isArray(state.branches)?state.branches:[]
  const currentUserId=typeof state.currentUserId==='number'?state.currentUserId:null
- if(currentUserId===null)return {userId:null,roleId:'owner',branchId:null,employeeId:null,branchScopeId:null}
+ let fiscalYears:FiscalYear[]=[]
+ if(appStorePayloadJson){
+  try{
+   const parsedApp=JSON.parse(appStorePayloadJson)
+   if(object(parsedApp)){
+    const wrappedApp=parsedApp as {state?:unknown}
+    const appState=wrappedApp.state&&typeof wrappedApp.state==='object'&&!Array.isArray(wrappedApp.state)?wrappedApp.state as Record<string,unknown>:parsedApp as Record<string,unknown>
+    const years=Array.isArray(appState.fiscalYears)?appState.fiscalYears:[]
+    fiscalYears=years.filter((row):row is FiscalYear=>object(row)).map((row)=>({
+     id:Number(row.id),branchId:typeof row.branchId==='number'?row.branchId:undefined,
+     nameAr:String(row.nameAr),startDate:String(row.startDate),endDate:String(row.endDate),
+     status:row.status==='closed'?'closed':'open',
+    }))
+   }
+  }catch{fiscalYears=[]}
+ }
+ if(currentUserId===null)return {userId:null,roleId:'owner',branchId:null,employeeId:null,branchScopeId:null,fiscalYears}
  const user=users.find((row):row is Record<string,unknown>=>object(row)&&row.id===currentUserId)
  if(!user)throw new Error('المستخدم الحالي غير موجود في لقطة التطبيق المتحقق منها')
  if(user.active!==true)throw new Error('المستخدم الحالي غير نشط — تُرفض العملية')
  const roleId=typeof user.roleId==='string'&&user.roleId.length>0?user.roleId:'owner'
- if(roleId==='owner')return {userId:currentUserId,roleId,branchId:typeof user.branchId==='number'?user.branchId:null,employeeId:typeof user.employeeId==='number'?user.employeeId:null,branchScopeId:null}
+ if(roleId==='owner')return {userId:currentUserId,roleId,branchId:typeof user.branchId==='number'?user.branchId:null,employeeId:typeof user.employeeId==='number'?user.employeeId:null,branchScopeId:null,fiscalYears}
  const branchId=typeof user.branchId==='number'?user.branchId:null
- if(branchId!==null)return {userId:currentUserId,roleId,branchId,employeeId:typeof user.employeeId==='number'?user.employeeId:null,branchScopeId:branchId}
+ if(branchId!==null)return {userId:currentUserId,roleId,branchId,employeeId:typeof user.employeeId==='number'?user.employeeId:null,branchScopeId:branchId,fiscalYears}
  const employeeId=typeof user.employeeId==='number'?user.employeeId:null
  if(employeeId!==null){const employee=Array.isArray(state.employees)?state.employees.find((row):row is Record<string,unknown>=>object(row)&&row.id===employeeId):null
-  if(employee&&typeof employee.branchId==='number')return {userId:currentUserId,roleId,branchId:null,employeeId,branchScopeId:employee.branchId}}
+  if(employee&&typeof employee.branchId==='number')return {userId:currentUserId,roleId,branchId:null,employeeId,branchScopeId:employee.branchId,fiscalYears}}
  const activeBranch=branches.find((row):row is Record<string,unknown>=>object(row)&&row.id===state.activeBranchId)
- if(activeBranch&&activeBranch.isMain===true&&typeof activeBranch.id==='number')return {userId:currentUserId,roleId,branchId:null,employeeId,branchScopeId:activeBranch.id}
- return {userId:currentUserId,roleId,branchId:null,employeeId,branchScopeId:null}
+ if(activeBranch&&activeBranch.isMain===true&&typeof activeBranch.id==='number')return {userId:currentUserId,roleId,branchId:null,employeeId,branchScopeId:activeBranch.id,fiscalYears}
+ return {userId:currentUserId,roleId,branchId:null,employeeId,branchScopeId:null,fiscalYears}
 }
 
 const LEDGER_SCHEMA=`CREATE TABLE IF NOT EXISTS domain_task_progress_ledger (

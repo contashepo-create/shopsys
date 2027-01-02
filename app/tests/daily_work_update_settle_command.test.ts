@@ -98,7 +98,7 @@ function memoryDb(){
   return db
 }
 
-const verifiedOwner={userId:1,roleId:'owner',branchId:null,employeeId:null,branchScopeId:null}
+const verifiedOwner={userId:1,roleId:'owner',branchId:null,employeeId:null,branchScopeId:null,fiscalYears:[]}
 
 describe('تطبيع أمر تعديل سجل العمل اليومي (المرحلة 3.5)',()=>{
  it('يقبل المدخلات المحددة ويشتق القيم الافتراضية',()=>{
